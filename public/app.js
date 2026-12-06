@@ -3778,11 +3778,124 @@ function skillPopKey(e) {
   return false;
 }
 
+/* ------------------------------------------------------------------ quote */
+
+let quoteTimer = 0;
+let quoteText = '';
+let composerSel = { start: 0, end: 0 };
+
+function noteComposerSelection() {
+  const input = $('#input');
+  if (!input) return;
+  composerSel = { start: input.selectionStart ?? 0, end: input.selectionEnd ?? 0 };
+}
+
+function hideQuotePop() {
+  const pop = $('#quote-pop');
+  if (pop) pop.hidden = true;
+  quoteText = '';
+}
+
+function scheduleQuoteCheck() {
+  clearTimeout(quoteTimer);
+  quoteTimer = setTimeout(checkQuoteSelection, 40);
+}
+
+function checkQuoteSelection() {
+  const pop = $('#quote-pop');
+  const root = $('#messages');
+  if (!pop || !root) return;
+  const sel = document.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) { hideQuotePop(); return; }
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) { hideQuotePop(); return; }
+
+  const startEl = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
+  const endEl = range.endContainer.nodeType === 3 ? range.endContainer.parentElement : range.endContainer;
+  if (startEl?.closest('button, .msg-role, .msg-actions, .card-head, .diff-head, .out-fold > summary') ||
+      endEl?.closest('button, .msg-role, .msg-actions, .card-head, .diff-head, .out-fold > summary')) {
+    hideQuotePop();
+    return;
+  }
+
+  const text = range.toString();
+  if (!text.trim()) { hideQuotePop(); return; }
+  const rect = range.getBoundingClientRect();
+  if (!rect || (!rect.width && !rect.height)) { hideQuotePop(); return; }
+  if (rect.bottom < 0 || rect.top > window.innerHeight) { hideQuotePop(); return; }
+
+  quoteText = text;
+  pop.hidden = false;
+  const half = (pop.offsetWidth || 56) / 2;
+  const below = rect.top < 58;
+  let x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, rect.left + rect.width / 2));
+  const y = below ? Math.min(window.innerHeight - 8, rect.bottom + 8) : Math.max(8, rect.top - 8);
+  // 选中消息第一行时，气泡默认会压住上方的「你 / CODEX」标签，向右让开。
+  const role = startEl?.closest('.item')?.querySelector('.msg-role');
+  if (role) {
+    const labelRange = document.createRange();
+    labelRange.selectNodeContents(role.firstChild || role);
+    const rr = labelRange.getBoundingClientRect();
+    const popTop = rect.top - 36;
+    const popBottom = rect.top - 8;
+    if (popTop < rr.bottom && popBottom > rr.top) x = Math.max(x, rr.right + half + 8);
+  }
+  x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, x));
+  pop.classList.toggle('below', below);
+  pop.style.left = `${x}px`;
+  pop.style.top = `${y}px`;
+}
+
+function applyQuote() {
+  const text = quoteText.trim();
+  if (!text) return;
+  const input = $('#input');
+  const start = composerSel.start;
+  const end = composerSel.end;
+  const safeStart = Math.min(start, input.value.length);
+  const safeEnd = Math.min(Math.max(end, safeStart), input.value.length);
+  const before = input.value.slice(0, safeStart);
+  const after = input.value.slice(safeEnd);
+  const block = text.replace(/\r/g, '').split('\n')
+    .map((line) => (line.trim() ? `> ${line.replace(/\s+$/, '')}` : '>'))
+    .join('\n');
+  const lead = before && !before.endsWith('\n') ? '\n' : '';
+  const insert = `${lead}${block}\n\n`;
+  input.value = before + insert + after;
+  const pos = (before + insert).length;
+  composerSel = { start: pos, end: pos };
+  hideQuotePop();
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  noteComposerSelection();
+  input.scrollTop = input.scrollHeight;
+  autosize();
+  saveDraft();
+  updateSendEnabled();
+  updateSkillPop();
+  updateFilePop();
+}
+
 /* ------------------------------------------------------------------ wiring */
 
 function wireUI() {
   const input = $('#input');
-  input.addEventListener('input', () => { autosize(); saveDraft(); updateSkillPop(); updateFilePop(); updateSendEnabled(); });
+  const quotePop = $('#quote-pop');
+  quotePop.addEventListener('mousedown', (e) => e.preventDefault());
+  quotePop.addEventListener('click', applyQuote);
+  document.addEventListener('selectionchange', scheduleQuoteCheck);
+  $('#messages').addEventListener('scroll', hideQuotePop, { passive: true });
+  window.addEventListener('resize', hideQuotePop);
+  window.addEventListener('blur', hideQuotePop);
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('#quote-pop')) hideQuotePop();
+  }, true);
+  input.addEventListener('input', () => { autosize(); noteComposerSelection(); saveDraft(); updateSkillPop(); updateFilePop(); updateSendEnabled(); });
+  input.addEventListener('keyup', noteComposerSelection);
+  input.addEventListener('click', noteComposerSelection);
+  input.addEventListener('select', noteComposerSelection);
+  input.addEventListener('focus', noteComposerSelection);
+  input.addEventListener('blur', noteComposerSelection);
   input.addEventListener('keydown', (e) => {
     if (skillPopKey(e)) return;
     if (filePopKey(e)) return;
