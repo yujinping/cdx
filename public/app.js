@@ -22,6 +22,15 @@ function withBase(path) {
 
 /* ------------------------------------------------------------------ utils */
 
+function cwdAllowed(p) {
+  if (!p) return false;
+  const roots = [state.boot?.cwd, ...(state.workspaces || []).map((w) => w.path)].filter(Boolean);
+  return roots.some((root) => {
+    const base = String(root).replace(/\/+$/, '');
+    return p === base || p.startsWith(base + '/');
+  });
+}
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -268,7 +277,8 @@ async function boot() {
   state.workspaces = Array.isArray(j.workspaces?.workspaces) ? j.workspaces.workspaces : [];
   state.hidden = Array.isArray(j.workspaces?.hidden) ? j.workspaces.hidden : [];
   state.expanded = LS.get('ws-expanded', {}) || {};
-  state.cwd = LS.get('cwd', '') || state.workspaces[0]?.path || j.cwd;
+  const storedCwd = LS.get('cwd', '');
+  state.cwd = cwdAllowed(storedCwd) ? storedCwd : (state.workspaces[0]?.path || j.cwd);
   state.rateLimits = j.rateLimits || null;
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
 
@@ -3401,9 +3411,12 @@ function openAttach() {
   attachPick.open = true;
   $('#attach-modal').hidden = false;
   const start = state.cwd || state.boot?.cwd || '';
-  loadAttachDir(start).catch((err) => {
-    $('#attach-empty').hidden = false;
-    $('#attach-empty').textContent = err.message || '读取目录失败';
+  const fallback = state.boot?.cwd || '';
+  loadAttachDir(start).catch(async (err) => {
+    if (fallback && start !== fallback) {
+      try { await loadAttachDir(fallback); return; } catch (err2) { err = err2; }
+    }
+    paintAttachError(err.message || '读取目录失败');
   });
   $('.attach-panel').focus();
 }
@@ -3433,9 +3446,22 @@ async function loadAttachDir(path) {
     attachPick.dirs = j.dirs || [];
     attachPick.images = j.images || [];
     paintAttach();
+  } catch (err) {
+    paintAttachError(err.message || '读取目录失败');
+    throw err;
   } finally {
     attachPick.loading = false;
   }
+}
+
+function paintAttachError(message) {
+  const grid = $('#attach-grid');
+  grid.innerHTML = '';
+  const empty = $('#attach-empty');
+  empty.hidden = false;
+  empty.textContent = message;
+  $('#attach-path-text').textContent = shortPath(attachPick.path || '');
+  $('#attach-up').disabled = true;
 }
 
 function paintAttach() {
