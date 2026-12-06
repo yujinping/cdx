@@ -9,7 +9,7 @@ const read = (p) => readFileSync(path.join(root, p), 'utf8');
 
 test('index.html ships the file tree, capsule and theme controls', () => {
   const html = read('public/index.html');
-  for (const id of ['filepanel', 'fp-tree', 'fp-refresh', 'fp-close', 'btn-files', 'capsule', 'btn-collapse', 'ctx-menu', 'btn-theme']) {
+  for (const id of ['filepanel', 'fp-tree', 'fp-refresh', 'fp-close', 'btn-files', 'capsule', 'btn-collapse', 'ctx-menu', 'btn-theme', 'turn-rail', 'rail-track', 'rail-preview']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   }
   for (const removed of ['term-modal', 'settings-modal']) {
@@ -21,7 +21,7 @@ test('index.html ships the file tree, capsule and theme controls', () => {
 
 test('app.js keeps the file tree, context menu and collapse entry points', () => {
   const js = read('public/app.js');
-  for (const fn of ['editAndResend', 'linkifyFileRefs', 'openFileRef', 'toggleFilePanel', 'insertMention', 'openCtxMenu', 'setSidebarCollapsed', 'otherTabBusy']) {
+  for (const fn of ['editAndResend', 'linkifyFileRefs', 'openFileRef', 'toggleFilePanel', 'insertMention', 'openCtxMenu', 'setSidebarCollapsed', 'otherTabBusy', 'renderTurnRail', 'jumpToTurn', 'showRailPreview']) {
     assert.ok(js.includes(`function ${fn}`) || js.includes(`async function ${fn}`), `missing ${fn}`);
   }
   assert.ok(js.includes("BroadcastChannel('codex-web')"));

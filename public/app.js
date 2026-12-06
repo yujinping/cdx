@@ -1750,6 +1750,7 @@ const EMPTY_HTML = `
 
 function showEmpty() {
   $('#messages').innerHTML = EMPTY_HTML;
+  scheduleRailRender();
 }
 
 function updateEmpty() {
@@ -1775,6 +1776,7 @@ function rebuildFromThread(thread) {
   }
   rebuilding = false;
   updateEmpty();
+  scheduleRailRender();
 }
 
 function mergeItem(prev, item, final) {
@@ -1822,6 +1824,7 @@ function upsertItem(item, { final = false } = {}) {
     $('#messages').appendChild(node);
     updateEmpty();
     paintItem(merged, true);
+    if (!rebuilding && merged.type === 'userMessage') scheduleRailRender();
   } else {
     schedulePaint(merged);
   }
@@ -2347,6 +2350,160 @@ function updateLatest() {
   if (!box || !btn) return;
   const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
   btn.hidden = dist < 160 || state.order.length === 0;
+}
+
+/* ---------------------------------------------------------------- turn rail */
+
+/* 一轮一条横线：悬停显示这一轮的提问/回答预览，点击跳到该轮。 */
+let railSig = '';
+let railActive = -1;
+let railRaf = 0;
+let railActiveRaf = 0;
+
+function turnGroups() {
+  const groups = [];
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (!it) continue;
+    if (it.type === 'userMessage') {
+      const text = (it.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+      groups.push({ itemId: id, title: text.replace(/\s+/g, ' ').trim(), answer: '' });
+    } else if (it.type === 'agentMessage' && groups.length) {
+      const g = groups[groups.length - 1];
+      if (!g.answer) g.answer = (it.text || '').replace(/\s+/g, ' ').trim();
+    }
+  }
+  return groups;
+}
+
+function railNode(id) {
+  return $(`#messages .item[data-id="${cssEsc(id)}"]`);
+}
+
+function scheduleRailRender() {
+  if (railRaf) return;
+  railRaf = requestAnimationFrame(() => {
+    railRaf = 0;
+    renderTurnRail();
+  });
+}
+
+function renderTurnRail() {
+  const track = $('#rail-track');
+  if (!track) return;
+  const groups = turnGroups();
+  if (groups.length < 2) {
+    track.innerHTML = '';
+    railSig = '';
+    railActive = -1;
+    hideRailPreview();
+    return;
+  }
+  const sig = groups.map((g) => g.itemId).join('|');
+  if (sig !== railSig) {
+    railSig = sig;
+    railActive = -1;
+    track.innerHTML = groups.map((g, i) => {
+      const label = `跳到第 ${i + 1} 轮：${(g.title || '空消息').slice(0, 60)}`;
+      return `<button type="button" class="rail-mark" data-i="${i}" aria-label="${esc(label)}" aria-current="false"></button>`;
+    }).join('');
+  }
+  updateRailActive();
+}
+
+function scheduleRailActive() {
+  if (railActiveRaf) return;
+  railActiveRaf = requestAnimationFrame(() => {
+    railActiveRaf = 0;
+    updateRailActive();
+  });
+}
+
+function updateRailActive() {
+  const track = $('#rail-track');
+  const box = $('#messages');
+  if (!track || !box || !track.children.length) return;
+  const groups = turnGroups();
+  const st = box.scrollTop;
+  const top = box.getBoundingClientRect().top;
+  let active = 0;
+  for (let i = 0; i < groups.length; i++) {
+    const el = railNode(groups[i].itemId);
+    if (!el) continue;
+    const rel = el.getBoundingClientRect().top - top + st;
+    if (rel <= st + 140) active = i;
+  }
+  if (box.scrollHeight - st - box.clientHeight < 60) active = groups.length - 1;
+  if (active === railActive) return;
+  railActive = active;
+  for (let i = 0; i < track.children.length; i++) {
+    track.children[i].classList.toggle('active', i === active);
+    track.children[i].setAttribute('aria-current', i === active ? 'true' : 'false');
+  }
+}
+
+function hideRailPreview() {
+  const p = $('#rail-preview');
+  if (p) { p.hidden = true; p.innerHTML = ''; }
+}
+
+function showRailPreview(index, mark) {
+  const p = $('#rail-preview');
+  const rail = $('#turn-rail');
+  const g = turnGroups()[index];
+  if (!p || !rail || !g || !mark) return;
+  p.innerHTML = `<div class="rp-turn">第 ${index + 1} 轮</div>` +
+    `<div class="rp-title">${esc(g.title || '（无文字消息）')}</div>` +
+    (g.answer ? `<div class="rp-text">${esc(g.answer.slice(0, 240))}</div>` : '');
+  p.hidden = false;
+  const rr = rail.getBoundingClientRect();
+  const mr = mark.getBoundingClientRect();
+  const center = mr.top - rr.top + mr.height / 2;
+  p.style.top = '0px';
+  requestAnimationFrame(() => {
+    if (p.hidden) return;
+    const ph = p.offsetHeight || 90;
+    p.style.top = `${Math.max(6, Math.min(center - ph / 2, rr.height - ph - 6))}px`;
+  });
+}
+
+function jumpToTurn(index) {
+  const g = turnGroups()[index];
+  const box = $('#messages');
+  if (!g || !box) return;
+  const el = railNode(g.itemId);
+  if (!el) return;
+  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  box.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' });
+  state.nearBottom = false;
+  hideRailPreview();
+}
+
+function initTurnRail() {
+  const track = $('#rail-track');
+  const box = $('#messages');
+  if (!track || !box) return;
+  track.addEventListener('pointerover', (e) => {
+    const m = e.target.closest('.rail-mark');
+    if (m) showRailPreview(Number(m.dataset.i), m);
+  });
+  track.addEventListener('pointerleave', hideRailPreview);
+  track.addEventListener('scroll', hideRailPreview, { passive: true });
+  track.addEventListener('focusin', (e) => {
+    const m = e.target.closest('.rail-mark');
+    if (m) showRailPreview(Number(m.dataset.i), m);
+  });
+  track.addEventListener('focusout', () => {
+    setTimeout(() => { if (!track.contains(document.activeElement)) hideRailPreview(); }, 60);
+  });
+  track.addEventListener('click', (e) => {
+    const m = e.target.closest('.rail-mark');
+    if (m) jumpToTurn(Number(m.dataset.i));
+  });
+  box.addEventListener('scroll', scheduleRailActive, { passive: true });
+  window.addEventListener('resize', scheduleRailRender);
+  if ('ResizeObserver' in window) new ResizeObserver(() => scheduleRailRender()).observe(box);
 }
 
 function renderBanner() {
@@ -3096,4 +3253,4 @@ function wireUI() {
 
 /* ------------------------------------------------------------------ entry */
 
-boot().then(() => { initFileTree(); initSidebarCollapse(); }).catch((err) => showFatal(err.message || String(err)));
+boot().then(() => { initFileTree(); initSidebarCollapse(); initTurnRail(); }).catch((err) => showFatal(err.message || String(err)));
