@@ -604,7 +604,7 @@ function paintUsage() {
 
 /* -------------------------------------------- 上下文占比与生成速度 */
 
-const stats = { start: 0, chars: 0, est: 0, tokens: 0, value: 0, lastPaint: 0, keep: false };
+const stats = { start: 0, last: 0, activeMs: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false };
 
 function contextStat() {
   const u = state.usage;
@@ -632,22 +632,22 @@ function paintStats() {
   spEl.hidden = !show;
   if (show) {
     spEl.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '整回合输出速度：输出 token ÷ 首字到结束时间；工具等待和隐藏推理会拉低这个数，不等同于你看到的打字速度';
+    spEl.title = '可见文字输出速度：只统计文字流式生成的时间，命令执行和工具等待不计入；token 数按字符估算';
   }
 }
 
 function resetStats(clear = true) {
-  stats.start = 0; stats.chars = 0; stats.est = 0; stats.tokens = 0; stats.value = 0;
+  stats.start = 0; stats.last = 0; stats.activeMs = 0;
+  stats.chars = 0; stats.est = 0; stats.value = 0;
   stats.lastPaint = 0; stats.keep = false;
   if (clear) paintStats();
 }
 
-function updateSpeed(now = performance.now()) {
-  if (!stats.start) return;
-  const sec = (now - stats.start) / 1000;
-  if (sec < 0.35) return;
-  const tokens = stats.tokens > 0 ? stats.tokens : stats.est;
-  stats.value = tokens / sec;
+function updateSpeed() {
+  if (!stats.est) return;
+  const sec = stats.activeMs / 1000;
+  if (sec < 0.05) return;
+  stats.value = stats.est / sec;
 }
 
 // 流式阶段的 token 估算：中日韩字符按 1 token，其余按 3.6 字符/token。
@@ -659,12 +659,21 @@ function estimateTokens(text) {
 
 function bumpStats(text) {
   const now = performance.now();
-  if (!stats.start) stats.start = now;
+  if (!stats.start) {
+    stats.start = now;
+    stats.last = now;
+    stats.activeMs = 0;
+  } else {
+    const gap = now - stats.last;
+    // 只累计“正在连续吐字”的时间；超过 1.2s 视为命令执行/工具等待/模型停顿。
+    if (gap > 0 && gap <= 1200) stats.activeMs += gap;
+    stats.last = now;
+  }
   stats.chars += (text || '').length;
   stats.est += estimateTokens(text);
   if (now - stats.lastPaint < 320) return;
   stats.lastPaint = now;
-  updateSpeed(now);
+  updateSpeed();
   paintStats();
 }
 
@@ -949,14 +958,6 @@ function onNotification(method, p, tid) {
         paintUsage();
         if (state.threadId) {
           try { LS.set('usage:' + state.threadId, p.tokenUsage); } catch { /* 配额满时忽略 */ }
-        }
-        if (state.running) {
-          const out = Number(p.tokenUsage.last?.outputTokens || 0);
-          if (out > 0) {
-            stats.tokens = out;
-            if (!stats.start) stats.start = performance.now();
-            updateSpeed();
-          }
         }
         paintStats();
       }
