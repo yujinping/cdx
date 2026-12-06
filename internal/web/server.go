@@ -857,12 +857,34 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error(), "method": method}})
 		return
 	}
-	raw, err := s.cfg.Client.Call(ctx, method, params, time.Duration(timeout)*time.Millisecond)
+	raw, err := s.callRPC(ctx, method, params, time.Duration(timeout)*time.Millisecond)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error(), "method": method}})
 		return
 	}
 	sendJSON(w, 200, map[string]any{"ok": true, "result": raw})
+}
+
+// callRPC 兜底处理 app-server 重启后的 turn/start：
+// 新进程还没把旧会话加载进内存时，先 thread/resume 再重试一次。
+// 这样即使浏览器仍缓存着旧前端，也不会再报 thread not found。
+func (s *Server) callRPC(ctx context.Context, method string, params json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
+	raw, err := s.cfg.Client.Call(ctx, method, params, timeout)
+	if err == nil || method != "turn/start" || !strings.Contains(err.Error(), "thread not found") {
+		return raw, err
+	}
+	var p map[string]any
+	if json.Unmarshal(params, &p) != nil {
+		return raw, err
+	}
+	threadID := str(p["threadId"])
+	if threadID == "" {
+		return raw, err
+	}
+	if _, rerr := s.cfg.Client.Call(ctx, "thread/resume", map[string]any{"threadId": threadID}, 30*time.Second); rerr != nil {
+		return raw, err
+	}
+	return s.cfg.Client.Call(ctx, method, params, timeout)
 }
 
 func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
