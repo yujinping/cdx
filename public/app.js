@@ -720,6 +720,21 @@ function applySseFrame(data) {
   handleEvent(ev);
 }
 
+let threadResumePromise = null;
+
+// codex app-server 重启后，thread/list 还能列出旧会话，但当前会话并没有被
+// 加载进新进程；此时直接 turn/start 会报 "thread not found"。这里静默 resume
+// 一次，让页面在 SSE 自动重连后不发刷新也能继续发消息。
+function ensureThreadLoaded() {
+  const tid = state.threadId;
+  if (!tid) return Promise.resolve();
+  if (threadResumePromise) return threadResumePromise;
+  threadResumePromise = rpc('thread/resume', { threadId: tid })
+    .catch(() => {})
+    .finally(() => { threadResumePromise = null; });
+  return threadResumePromise;
+}
+
 function onStreamUp() {
   const wasDown = !state.connected;
   state.connected = true;
@@ -728,6 +743,7 @@ function onStreamUp() {
   paintConn(true);
   maybeFinishBoot();
   if (wasDown) {
+    if (state.threadNeedsResume) { state.threadNeedsResume = false; ensureThreadLoaded(); }
     refreshPending().catch(() => {});
     syncActiveThread().catch(() => {});
     loadThreads({ reset: true }).catch(() => {});
@@ -862,6 +878,7 @@ function handleEvent(ev) {
       toast(ev.message || 'codex 启动失败', 8000);
     } else if (ev.event === 'ready') {
       toast('codex app-server 已就绪', 2500);
+      ensureThreadLoaded();
       refreshBootstrap().catch(() => {});
     } else if (ev.event === 'log') {
       if (/error|错误|failed/i.test(ev.line || '')) console.warn('[codex]', ev.line);
@@ -3479,7 +3496,7 @@ async function startTurn(msg) {
       paintHeader();
       paintWorkspaces();
     }
-    const res = await rpc('turn/start', {
+    const turnParams = {
       threadId: state.threadId,
       input: buildInput(msg.text, msg.images),
       cwd: settings.cwd,
@@ -3487,7 +3504,19 @@ async function startTurn(msg) {
       approvalPolicy: settings.approvalPolicy,
       sandboxPolicy: settings.sandboxPolicy,
       effort: settings.effort,
-    });
+    };
+    let res;
+    try {
+      res = await rpc('turn/start', turnParams);
+    } catch (err) {
+      // 服务端重启后内存里的 thread 没了，先 resume 再重试一次。
+      if (state.threadId && /thread not found/i.test(String(err.message || ''))) {
+        await rpc('thread/resume', { threadId: state.threadId });
+        res = await rpc('turn/start', turnParams);
+      } else {
+        throw err;
+      }
+    }
     state.turnId = res?.turn?.id || state.turnId;
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
