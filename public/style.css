@@ -1,4 +1,5 @@
 :root {
+  --turn-rail-w: 54px;
   --bg: #0b0c0e;
   --panel: #101216;
   --panel-2: #15181d;
@@ -377,7 +378,8 @@ button { cursor: pointer; }
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 22px 20px 8px;
+  padding: 22px 20px 8px calc(20px + var(--turn-rail-w));
+  /* 左侧多留出步骤条的宽度，让消息列的中心与输入框中心重合 */
   /* 不要用 smooth：流式输出时每次贴底都会被动画打断，滚动事件还会把
      nearBottom 误判成 false，导致后续增量不再自动跟随。 */
   scroll-behavior: auto;
@@ -1935,7 +1937,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .turn-rail {
   position: relative;
   flex: none;
-  width: 54px;
+  width: var(--turn-rail-w);
   z-index: 6;
   display: flex;
   align-items: center;
@@ -2043,6 +2045,9 @@ body.side-collapsed #topbar { padding-left: 146px; }
 
 @media (max-width: 900px) {
   .turn-rail { display: none; }
+}
+@media (min-width: 821px) and (max-width: 900px) {
+  #messages { padding-left: 20px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .rail-mark::before { transition: none; }
