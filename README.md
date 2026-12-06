@@ -250,6 +250,27 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 - `/api/rpc` 只允许白名单里的 app-server 方法
 - 审批决定落审计日志；「完全放行」需确认且重启后不保留
 
+### 挂载在子路径 / dsh-auth
+
+前端已支持任意路径前缀，例如 `https://dsh.yujinping.top/yujinping/codex/`。Codex 仍只监听 `127.0.0.1:5299`，由 dsh-auth 做登录和反向代理：
+
+```bash
+dsh-auth user instance add yujinping codex \
+  -name Codex -port 5299 \
+  -dsh-home /var/lib/codex \
+  -token-log /var/lib/codex/.codex-web/dsh-token.log
+systemctl restart dsh-auth
+```
+
+Codex 侧需要两个环境变量（systemd 或启动脚本）：
+
+```ini
+Environment=CDX_REQUIRE_AUTH=1
+Environment=CDX_DSH_TOKEN_LOG=/var/lib/codex/.codex-web/dsh-token.log
+```
+
+`CDX_REQUIRE_AUTH=1` 让未登录的页面导航返回 401，dsh-auth 会用实例的启动令牌 302 到 `?token=…`；Codex 换取自己的 HttpOnly Cookie 后用相对地址 `./` 回跳，路径前缀不会丢。之后浏览器同时持有 dsh-auth 的 `dsh_portal_session` 和 Codex 的 `codex_web_session`，SSE 与审批都正常。
+
 ## 环境变量
 
 | 变量 | 作用 |
@@ -260,6 +281,8 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 | `CODEX_WEB_TOKEN` | 固定访问令牌（默认随机生成并复用） |
 | `CDX_NO_OPEN=1` / `CODEX_WEB_NO_OPEN=1` | 不自动打开浏览器 |
 | `CODEX_BIN` | `codex` 可执行文件路径 |
+| `CDX_REQUIRE_AUTH=1` | 页面导航必须已认证，401 供 dsh-auth 引导；API/静态资源仍按原规则 |
+| `CDX_DSH_TOKEN_LOG` | 启动时写入 dsh-auth 可读的 `dsh web: …?token=…` 行 |
 
 ## 常见问题
 

@@ -293,18 +293,23 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	cfg := web.Config{
-		Version:   version.Version,
-		Token:     token,
-		SessionID: session,
-		Bind:      firstEnvDefault("127.0.0.1", "CDX_BIND", "CODEX_WEB_HOST"),
-		Port:      portStart(),
-		CWD:       cwd,
-		StateDir:  p.dir,
-		Public:    embeddedPublic(),
-		Client:    appserver.New(bin, version.Version),
+		Version:     version.Version,
+		Token:       token,
+		SessionID:   session,
+		Bind:        firstEnvDefault("127.0.0.1", "CDX_BIND", "CODEX_WEB_HOST"),
+		Port:        portStart(),
+		CWD:         cwd,
+		StateDir:    p.dir,
+		Public:      embeddedPublic(),
+		Client:      appserver.New(bin, version.Version),
+		RequireAuth: envTrue("CDX_REQUIRE_AUTH"),
 		OnListen: func(port int) {
 			_ = writeFile(p.port, strconv.Itoa(port), 0o644)
 			_ = writeFile(p.exe, selfPath(), 0o644)
+			if logPath := os.Getenv("CDX_DSH_TOKEN_LOG"); logPath != "" {
+				line := fmt.Sprintf("dsh web: http://127.0.0.1:%d/?token=%s\n", port, token)
+				_ = writeFile(logPath, line, 0o600)
+			}
 		},
 	}
 	return web.Run(ctx, cfg)
@@ -448,6 +453,11 @@ func portStart() int {
 		}
 	}
 	return defaultPort
+}
+
+func envTrue(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 func firstEnv(keys ...string) string {

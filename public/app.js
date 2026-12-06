@@ -6,6 +6,20 @@ import {
 } from './permissions.js';
 import { changeKind, collectChanges } from './changes.js';
 
+/* The app can be mounted under a path prefix (e.g. dsh-auth's
+   /<user>/<slug>/). Derive the prefix from the current document URL and use
+   it for every absolute API/asset fetch; at the root this is just "/". */
+const BASE = (() => {
+  const p = location.pathname;
+  if (p.endsWith('/')) return p;
+  const i = p.lastIndexOf('/');
+  return i > 0 ? p.slice(0, i + 1) : '/';
+})();
+
+function withBase(path) {
+  return path.startsWith('/') ? BASE + path.slice(1) : BASE + path;
+}
+
 /* ------------------------------------------------------------------ utils */
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -143,7 +157,7 @@ async function api(path, body) {
   }
   let res;
   try {
-    res = await fetch(path, init);
+    res = await fetch(withBase(path), init);
   } catch (err) {
     return { ok: false, error: { message: `网络错误：${err.message}` } };
   }
@@ -216,7 +230,7 @@ async function loadCliVersion() {
   const el = $('#cli-ver');
   if (!el) return;
   try {
-    const r = await fetch('/api/codex-version', { credentials: 'same-origin' });
+    const r = await fetch(withBase('/api/codex-version'), { credentials: 'same-origin' });
     const j = await r.json();
     if (j && j.version) {
       el.textContent = `Codex CLI ${j.version}`;
@@ -698,7 +712,7 @@ function onStreamDown() {
   setTimeout(async () => {
     if (state.fatal) return;
     try {
-      const r = await fetch('/api/health', { credentials: 'same-origin' });
+      const r = await fetch(withBase('/api/health'), { credentials: 'same-origin' });
       if (r.status === 401) showFatal('服务端已重启，旧的访问令牌已失效。请用终端里新打印的完整网址重新打开。');
     } catch { /* offline */ }
   }, 1800);
@@ -715,7 +729,7 @@ function connectSSE() {
   if (!sharedSseBroken && typeof SharedWorker === 'function') {
     try {
       if (!sharedSse) {
-        sharedSse = new SharedWorker('/sse-worker.js', { name: 'codex-web-sse' });
+        sharedSse = new SharedWorker(withBase('/sse-worker.js'), { name: 'codex-web-sse' });
         sharedSse.port.onmessage = (e) => {
           const m = e.data || {};
           if (m.type === '__conn') { if (m.ok) onStreamUp(); else onStreamDown(); return; }
@@ -736,7 +750,7 @@ function connectSSE() {
     }
   }
 
-  const es = new EventSource('/api/events');
+  const es = new EventSource(withBase('/api/events'));
   state.sse = es;
   es.onopen = onStreamUp;
   es.onerror = onStreamDown;
@@ -1429,7 +1443,7 @@ function openerLabel(id) {
 // Real system app icons, converted from the installed .icns bundles by the
 // server. Rendering a hand-drawn logo at 16px never reads as the real app.
 function openerIcon(id) {
-  return `<img class="opener-ico" src="/api/appicon/${encodeURIComponent(id)}" alt="" aria-hidden="true" draggable="false" data-opener="${esc(id)}">`;
+  return `<img class="opener-ico" src="${withBase(`/api/appicon/${encodeURIComponent(id)}`)}" alt="" aria-hidden="true" draggable="false" data-opener="${esc(id)}">`;
 }
 
 document.addEventListener('error', (ev) => {
@@ -2622,7 +2636,7 @@ function userMediaHtml(c) {
   if (c.type === 'localImage' && c.path) {
     const name = String(c.path).split('/').pop();
     if (/^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name)) {
-      return `<img class="msg-img" src="/api/uploads/${esc(name)}" alt="${esc(name)}" data-full="/api/uploads/${esc(name)}" />`;
+      return `<img class="msg-img" src="${withBase(`/api/uploads/${esc(name)}`)}" alt="${esc(name)}" data-full="${withBase(`/api/uploads/${esc(name)}`)}" />`;
     }
     return `<span class="file-chip" title="${esc(c.path)}">🖼 ${esc(name)}</span>`;
   }
@@ -3257,7 +3271,7 @@ async function addFiles(files) {
   for (const f of list.slice(0, Math.max(0, 6 - state.images.length))) {
     if (f.size > 10 * 1024 * 1024) { toast(`${f.name || '图片'} 超过 10MB，已跳过`); continue; }
     try {
-      const res = await fetch('/api/upload', {
+      const res = await fetch(withBase('/api/upload'), {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': f.type, 'X-Codex-Web': '1' },
@@ -3518,7 +3532,7 @@ function updateFilePop() {
   const seq = ++filePop.seq;
   filePop.timer = setTimeout(async () => {
     try {
-      const r = await fetch(`/api/files?cwd=${encodeURIComponent(state.cwd || '')}&q=${encodeURIComponent(ctx.query)}`, { credentials: 'same-origin' });
+      const r = await fetch(withBase(`/api/files?cwd=${encodeURIComponent(state.cwd || '')}&q=${encodeURIComponent(ctx.query)}`), { credentials: 'same-origin' });
       if (seq !== filePop.seq) return;
       const j = await r.json();
       if (!j.ok) return closeFilePop();
@@ -3591,7 +3605,7 @@ async function ensureSkills(cwd) {
   if (!cwd || skillPop.loading === cwd) return;
   skillPop.loading = cwd;
   try {
-    const r = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`, { credentials: 'same-origin' });
+    const r = await fetch(withBase(`/api/skills?cwd=${encodeURIComponent(cwd)}`), { credentials: 'same-origin' });
     const j = await r.json();
     if (j.ok) { skillPop.skills = j.skills || []; skillPop.cwd = cwd; skillPop.loadedAt = Date.now(); }
   } catch { /* 技能加载失败时只显示内置命令 */ }

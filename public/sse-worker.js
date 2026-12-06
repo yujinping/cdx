@@ -8,6 +8,10 @@
  * so a newly opened tab gets the snapshot immediately.
  */
 
+// Resolve the stream relative to this worker so the app also works when it
+// is mounted under a path prefix (e.g. /yujinping/codex/).
+const EVENTS_URL = new URL('api/events', self.location.href).href;
+
 let es = null;
 let helloFrame = '';
 const ports = new Set();
@@ -22,7 +26,7 @@ function publish(msg) {
 
 function ensureStream() {
   if (es) return;
-  es = new EventSource('/api/events');
+  es = new EventSource(EVENTS_URL);
   es.onopen = () => publish({ type: '__conn', ok: true });
   es.onerror = () => publish({ type: '__conn', ok: false });
   es.onmessage = (e) => {

@@ -182,7 +182,7 @@ func TestSecurityAndStatic(t *testing.T) {
 	if res.StatusCode != 302 {
 		t.Fatalf("token redirect = %d", res.StatusCode)
 	}
-	if loc := res.Header.Get("Location"); strings.Contains(loc, "token") || loc != "/" {
+	if loc := res.Header.Get("Location"); strings.Contains(loc, "token") || (loc != "/" && loc != "./") {
 		t.Fatalf("location = %q", loc)
 	}
 	cookie := ""
@@ -240,6 +240,46 @@ func TestSecurityAndStatic(t *testing.T) {
 		t.Fatalf("traversal leaked a file")
 	}
 	res.Body.Close()
+}
+
+func TestRequireAuthDocument(t *testing.T) {
+	s, ts, _ := newServer(t)
+	s.cfg.RequireAuth = true
+
+	// A browser navigation without a session gets 401, which is the signal
+	// dsh-auth uses to mint a one-time token and redirect back with ?token=.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/", nil)
+	req.Header.Set("Accept", "text/html")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatalf("unauth document = %d, want 401", res.StatusCode)
+	}
+
+	// Static assets stay readable so a half-authenticated page can still load.
+	res, err = http.Get(ts.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("static = %d, want 200", res.StatusCode)
+	}
+
+	// The token bootstrap is allowed through and redirects relative to the
+	// current mount point (./), which keeps dsh-auth's path prefix intact.
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err = noRedirect.Get(ts.URL + "/?token=tok-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 302 || res.Header.Get("Location") != "./" {
+		t.Fatalf("token bootstrap = %d %q", res.StatusCode, res.Header.Get("Location"))
+	}
 }
 
 func TestSkillsList(t *testing.T) {

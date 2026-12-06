@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.3 — 2026-12-06
+
+- 支持挂载在子路径：静态资源改为相对路径，前端从 `location.pathname` 推导前缀，API、SSE、SharedWorker、图标与上传图片统一走该前缀；可直接放在 dsh-auth 的 `/<user>/<slug>/` 下
+- 新增 `CDX_REQUIRE_AUTH=1`：未认证的页面导航返回 401，供 dsh-auth 用实例启动令牌引导到 `?token=`；静态资源与 API 的权限行为不变
+- 新增 `CDX_DSH_TOKEN_LOG`：启动时把 `dsh web: http://127.0.0.1:<port>/?token=<token>` 写入指定文件，供 dsh-auth 的 `token_log` 读取；令牌换行后回跳使用相对地址 `./`，不会丢掉子路径
+- 会话 Cookie 在 TLS 或 `X-Forwarded-Proto: https` 时自动加 `Secure`
+
 ## 0.7.2 — 2026-12-06
 
 - 输入框支持 `/` 调出技能选择器：内置命令（/new、/stop、/compact、/model、/status、/export、/help）与 Codex 技能一起列出，支持搜索、方向键选择、Enter/Tab 插入、Esc 关闭

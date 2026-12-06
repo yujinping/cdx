@@ -39,6 +39,10 @@ type Config struct {
 	StateDir  string
 	Public    fs.FS
 	Client    *appserver.Client
+	// RequireAuth makes unauthenticated HTML document requests return 401.
+	// dsh-auth uses that 401 to mint a web token and redirect the browser to
+	// ?token=..., which then seeds the normal session cookie.
+	RequireAuth bool
 	// OnListen is called once the listener is bound, before the banner is
 	// printed. cmd/cdx uses it to publish the port for status/start.
 	OnListen func(port int)
@@ -174,19 +178,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if isDoc {
 			q := r.URL.Query()
 			q.Del("token")
-			loc := r.URL.Path
+			// Relative redirect: when the app is mounted under a path prefix
+			// (dsh-auth's /<user>/<slug>/) the browser resolves "./" against
+			// the prefixed URL, while a root mount still lands on "/".
+			loc := "./"
 			if enc := q.Encode(); enc != "" {
 				loc += "?" + enc
 			}
 			securityHeaders(w)
 			w.Header().Set("Location", loc)
-			w.Header().Set("Set-Cookie", sessionCookie(s.cfg.SessionID))
+			w.Header().Set("Set-Cookie", sessionCookieFor(r, s.cfg.SessionID))
 			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusFound)
 			return
 		}
 	}
 
+	if s.cfg.RequireAuth && isDocumentRequest(r) && !s.authed(r) {
+		securityHeaders(w)
+		w.Header().Set("Cache-Control", "no-store")
+		sendText(w, 401, "需要登录 dsh-auth 后访问", "")
+		return
+	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.HasPrefix(r.URL.Path, "/api/") {
 		s.serveStatic(w, r)
 		return
@@ -261,8 +274,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func sessionCookie(sessionID string) string {
-	return sessionCookieName + "=" + sessionID + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+func sessionCookieFor(r *http.Request, sessionID string) string {
+	c := sessionCookieName + "=" + sessionID + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		c += "; Secure"
+	}
+	return c
+}
+
+// isDocumentRequest identifies a browser navigation (as opposed to XHR/SSE or
+// a static asset), which is what dsh-auth turns into a login redirect.
+func isDocumentRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return false
+	}
+	if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+		return true
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
 func (s *Server) authed(r *http.Request) bool {
