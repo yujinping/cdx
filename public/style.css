@@ -1618,7 +1618,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
 }
 :root[data-theme="light"] .btn:hover { background: #eef1f4; border-color: #ccd3db; }
 :root[data-theme="light"] .new { background: #fff; border-color: #dfe4ea; }
-:root[data-theme="light"] .new:hover { background: #f2f5f8; border-color: #c9d1da; }
+:root[data-theme="light"] .new:hover { background: #f2f5f8; border-color: #c9d1da; color: var(--text); }
 :root[data-theme="light"] .new .plus { color: #6b7480; }
 :root[data-theme="light"] .md strong { color: #0c1116; }
 :root[data-theme="light"] .item.user .msg-body { background: #eef1f4; }
