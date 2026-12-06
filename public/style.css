@@ -13,6 +13,7 @@
   --danger-dim: rgba(255, 107, 107, 0.12);
   --warn: #f0b429;
   --code-bg: #08090b;
+  --topbar-bg: rgba(11, 12, 14, 0.8);
   --radius: 12px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "Cascadia Code", monospace;
 }
@@ -318,7 +319,7 @@ button { cursor: pointer; }
   gap: 12px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border-soft);
-  background: rgba(11, 12, 14, 0.8);
+  background: var(--topbar-bg);
   backdrop-filter: blur(8px);
 }
 
@@ -1513,6 +1514,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
   --danger-dim: rgba(217, 45, 32, 0.08);
   --warn: #b7791f;
   --code-bg: #f6f7f9;
+  --topbar-bg: rgba(255, 255, 255, 0.82);
 }
 :root[data-theme="light"] .btn:hover { background: #eef1f4; border-color: #ccd3db; }
 :root[data-theme="light"] .new { background: #fff; border-color: #dfe4ea; }
@@ -1521,6 +1523,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
 :root[data-theme="light"] .md strong { color: #0c1116; }
 :root[data-theme="light"] .item.user .msg-body { background: #eef1f4; }
 :root[data-theme="light"] .card { background: #fff; }
+:root[data-theme="light"] .approval .cmd-line { background: #f2f5f8; }
 :root[data-theme="light"] .cmd-line { background: #f4f6f8; }
 :root[data-theme="light"] .out { background: #fafbfc; color: #2b3a33; }
 :root[data-theme="light"] .md :not(pre) > code { background: #eceff3; }

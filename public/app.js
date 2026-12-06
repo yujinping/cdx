@@ -812,42 +812,75 @@ function paintUsage() {
 
 /* ------------------------------------------------------------------ SSE */
 
+function applySseFrame(data) {
+  let ev;
+  try { ev = JSON.parse(data); } catch { return; }
+  handleEvent(ev);
+}
+
+function onStreamUp() {
+  const wasDown = !state.connected;
+  state.connected = true;
+  paintConn(true);
+  if (wasDown) {
+    refreshPending().catch(() => {});
+    syncActiveThread().catch(() => {});
+    loadThreads({ reset: true }).catch(() => {});
+    refreshBootstrap().catch(() => {});
+  }
+}
+
+function onStreamDown() {
+  state.connected = false;
+  paintConn(false);
+  // EventSource hides the HTTP status. Probe /api/health so an expired token
+  // (server restarted) produces a useful message instead of an endless spinner.
+  setTimeout(async () => {
+    if (state.fatal) return;
+    try {
+      const r = await fetch('/api/health', { credentials: 'same-origin' });
+      if (r.status === 401) showFatal('服务端已重启，旧的访问令牌已失效。请用终端里新打印的完整网址重新打开。');
+    } catch { /* offline */ }
+  }, 1800);
+}
+
+let sharedSse = null;
+let sharedSseBroken = false;
+
 function connectSSE() {
-  if (state.sse) state.sse.close();
+  if (state.sse) { state.sse.close(); state.sse = null; }
+
+  // One SharedWorker-owned EventSource per origin, so opening many tabs cannot
+  // exhaust Chrome's six-connection-per-origin limit.
+  if (!sharedSseBroken && typeof SharedWorker === 'function') {
+    try {
+      if (!sharedSse) {
+        sharedSse = new SharedWorker('/sse-worker.js', { name: 'codex-web-sse' });
+        sharedSse.port.onmessage = (e) => {
+          const m = e.data || {};
+          if (m.type === '__conn') { if (m.ok) onStreamUp(); else onStreamDown(); return; }
+          if (m.type === '__raw') applySseFrame(m.data);
+        };
+        sharedSse.onerror = () => {
+          sharedSseBroken = true;
+          sharedSse = null;
+          connectSSE();
+        };
+      }
+      sharedSse.port.start();
+      sharedSse.port.postMessage({ type: 'ping' });
+      return;
+    } catch {
+      sharedSseBroken = true;
+      sharedSse = null;
+    }
+  }
+
   const es = new EventSource('/api/events');
   state.sse = es;
-
-  es.onopen = () => {
-    const wasDown = !state.connected;
-    state.connected = true;
-    paintConn(true);
-    if (wasDown) {
-      refreshPending().catch(() => {});
-      syncActiveThread().catch(() => {});
-      loadThreads({ reset: true }).catch(() => {});
-      refreshBootstrap().catch(() => {});
-    }
-  };
-
-  es.onerror = () => {
-    state.connected = false;
-    paintConn(false);
-    // EventSource hides the HTTP status. Probe /api/health so an expired token
-    // (server restarted) produces a useful message instead of an endless spinner.
-    setTimeout(async () => {
-      if (state.fatal) return;
-      try {
-        const r = await fetch('/api/health', { credentials: 'same-origin' });
-        if (r.status === 401) showFatal('服务端已重启，旧的访问令牌已失效。请用终端里新打印的完整网址重新打开。');
-      } catch { /* offline */ }
-    }, 1800);
-  };
-
-  es.onmessage = (e) => {
-    let ev;
-    try { ev = JSON.parse(e.data); } catch { return; }
-    handleEvent(ev);
-  };
+  es.onopen = onStreamUp;
+  es.onerror = onStreamDown;
+  es.onmessage = (e) => applySseFrame(e.data);
 }
 
 function paintConn(ok) {

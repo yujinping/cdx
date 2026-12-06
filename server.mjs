@@ -17,7 +17,7 @@ import { validMcpName, parseMcpTarget, buildMcpAddArgs } from './server/lib/mcp.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.2.4';
+const VERSION = '0.2.5';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
 const PORT_START = Number(process.env.PORT || 4599);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');

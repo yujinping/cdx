@@ -24,6 +24,9 @@ test('app.js keeps the edit, file-link, terminal and settings entry points', () 
   assert.ok(js.includes("BroadcastChannel('codex-web')"));
   assert.ok(js.includes("'/api/exec'") && js.includes("'/api/open'"));
   assert.ok(js.includes("'/api/mcp'"));
+  assert.ok(js.includes('new SharedWorker') , 'missing shared SSE worker');
+  assert.ok(js.includes("sse-worker.js"));
+  assert.ok(read('public/sse-worker.js').includes('EventSource'));
 });
 
 test('server whitelists the RPC methods used by the new panels', () => {
@@ -34,4 +37,5 @@ test('server whitelists the RPC methods used by the new panels', () => {
   assert.ok(server.includes("/api/mcp"), 'missing MCP management route');
 
   assert.match(server, /const VERSION = '[^']+'/);
+  assert.match(read('public/style.css'), /#topbar[\s\S]*?background: var\(--topbar-bg\)/);
 });
