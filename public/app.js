@@ -258,7 +258,7 @@ async function boot() {
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
   const codexHome = j.codexHome || '~/.codex';
   // 界面里用 ~ 代替 /Users/<name>，完整路径留在 tooltip 里。
-  $('#codex-home').textContent = codexHome.replace(/^\/(?:Users|home)\/[^/]+/, '~');
+  $('#codex-home').textContent = prettyPath(codexHome);
   $('#codex-home').title = codexHome;
 
   state.ddModel = createDropdown($('#dd-model'), {
@@ -525,6 +525,11 @@ function applyPermission(value) {
   renderBanner();
   const preset = permissionPreset(value);
   if (value !== DEFAULT_PERMISSION) toast(`权限：${preset.label}`, 3200);
+}
+
+/* 展示用路径：/Users/<name>、/home/<name> 折叠成 ~；不要用于实际文件操作。 */
+function prettyPath(p) {
+  return String(p || '').replace(/^\/(?:Users|home)\/[^/]+/, '~');
 }
 
 function paintAuthBadge() {
@@ -2359,7 +2364,7 @@ function isOpen(id, dflt) {
 
 function paintHeader() {
   $('#thread-title').textContent = state.title || '新对话';
-  const bits = [state.cwd];
+  const bits = [prettyPath(state.cwd)];
   if (state.threadId) bits.push(state.threadId.slice(0, 8));
   $('#thread-sub').textContent = bits.filter(Boolean).join(' · ');
   updateTitle();

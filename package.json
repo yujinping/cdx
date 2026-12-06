@@ -1,6 +1,6 @@
 {
   "name": "codex-web",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "type": "module",
   "description": "A local web GUI for the Codex CLI (bridges codex app-server over HTTP + SSE)",
