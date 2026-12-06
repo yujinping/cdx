@@ -7,35 +7,42 @@ import path from 'node:path';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const read = (p) => readFileSync(path.join(root, p), 'utf8');
 
-test('index.html ships the settings, terminal and theme controls', () => {
+test('index.html ships the file tree, capsule and theme controls', () => {
   const html = read('public/index.html');
-  for (const id of ['settings-modal', 'term-modal', 'btn-theme', 'btn-term', 'btn-settings', 'set-providers', 'set-mcp', 'mcp-form', 'mcp-name', 'mcp-target', 'mcp-save']) {
+  for (const id of ['filepanel', 'fp-tree', 'fp-refresh', 'fp-close', 'btn-files', 'capsule', 'btn-collapse', 'ctx-menu', 'btn-theme']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
+  }
+  for (const removed of ['term-modal', 'settings-modal']) {
+    assert.ok(!html.includes(`id="${removed}"`), `${removed} should be gone`);
   }
   // The theme must be chosen before first paint, otherwise light users see a dark flash.
   assert.ok(html.indexOf("localStorage.getItem('codex-web:theme')") < html.indexOf('<body>'));
 });
 
-test('app.js keeps the edit, file-link, terminal and settings entry points', () => {
+test('app.js keeps the file tree, context menu and collapse entry points', () => {
   const js = read('public/app.js');
-  for (const fn of ['editAndResend', 'linkifyFileRefs', 'openFileRef', 'openSettings', 'startTerm', 'sendTerm', 'otherTabBusy']) {
+  for (const fn of ['editAndResend', 'linkifyFileRefs', 'openFileRef', 'toggleFilePanel', 'insertMention', 'openCtxMenu', 'setSidebarCollapsed', 'otherTabBusy']) {
     assert.ok(js.includes(`function ${fn}`) || js.includes(`async function ${fn}`), `missing ${fn}`);
   }
   assert.ok(js.includes("BroadcastChannel('codex-web')"));
-  assert.ok(js.includes("'/api/exec'") && js.includes("'/api/open'"));
-  assert.ok(js.includes("'/api/mcp'"));
-  assert.ok(js.includes('new SharedWorker') , 'missing shared SSE worker');
-  assert.ok(js.includes("sse-worker.js"));
+  assert.ok(js.includes("'/api/open'"));
+  assert.ok(js.includes("'/api/fs?files=1"));
+  assert.ok(!js.includes("'/api/exec'"));
+  assert.ok(js.includes('new SharedWorker'), 'missing shared SSE worker');
+  assert.ok(js.includes('sse-worker.js'));
   assert.ok(read('public/sse-worker.js').includes('EventSource'));
 });
 
-test('server whitelists the RPC methods used by the new panels', () => {
+test('server exposes file listing and external-tool opening, not a terminal', () => {
   const server = read('server.mjs');
-  for (const method of ['modelProvider/list', 'modelProvider/default/set', 'mcpServerStatus/list', 'config/mcpServer/reload', 'command/exec', 'command/exec/write', 'command/exec/terminate']) {
-    assert.ok(server.includes(`'${method}'`), `missing ${method}`);
+  assert.ok(server.includes("'/api/fs'"));
+  assert.ok(server.includes("withFiles"));
+  assert.ok(server.includes("'/api/open'"));
+  for (const app of ["zed", "code", "finder", "default"]) {
+    assert.ok(server.includes(`${app}:`), `missing opener ${app}`);
   }
-  assert.ok(server.includes("/api/mcp"), 'missing MCP management route');
-
+  assert.ok(!server.includes("'/api/exec'"), 'terminal route should be gone');
+  assert.ok(!server.includes("'/api/mcp'"), 'MCP management should be gone');
   assert.match(server, /const VERSION = '[^']+'/);
   assert.match(read('public/style.css'), /#topbar[\s\S]*?background: var\(--topbar-bg\)/);
 });

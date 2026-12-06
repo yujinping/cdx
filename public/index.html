@@ -26,6 +26,7 @@
       <span>Codex Web</span>
       <span class="ver" id="ver">local</span>
       <button id="btn-theme" class="mini theme-btn" title="切换深浅色" aria-label="切换深浅色">☾</button>
+      <button id="btn-collapse" class="mini collapse-btn" title="收起侧栏" aria-label="收起侧栏">«</button>
       <button id="btn-sidebar-close" class="mini only-mobile" title="收起侧栏" aria-label="收起侧栏">✕</button>
     </div>
 
@@ -54,6 +55,9 @@
     </div>
   </aside>
   <div id="backdrop" hidden></div>
+  <button id="capsule" class="capsule" title="展开侧栏" aria-label="展开侧栏" hidden>
+    <span class="dot" aria-hidden="true"></span><span>Codex Web</span>
+  </button>
 
   <main id="main">
     <header id="topbar">
@@ -63,8 +67,7 @@
         <div id="thread-sub" class="sub"></div>
       </div>
       <div class="top-actions">
-        <button id="btn-term" class="mini set-btn" title="本地终端（PTY）" aria-label="本地终端">▮_</button>
-        <button id="btn-settings" class="mini set-btn" title="设置（提供方 / MCP / 环境）" aria-label="设置">⚙</button>
+        <button id="btn-files" class="mini set-btn" title="工作区文件树" aria-label="工作区文件树" aria-pressed="false">文件</button>
         <span id="usage-pill" class="usage-pill" hidden></span>
         <span id="turn-status" class="status-pill" role="status">就绪</span>
       </div>
@@ -104,7 +107,21 @@
       </div>
     </div>
   </main>
+
+  <aside id="filepanel" class="filepanel" aria-label="工作区文件" hidden>
+    <div class="fp-head">
+      <span class="fp-title" id="fp-root">文件</span>
+      <span class="fp-acts">
+        <button id="fp-refresh" class="mini" title="刷新">↻</button>
+        <button id="fp-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+      </span>
+    </div>
+    <div id="fp-tree" class="fp-tree" role="tree"></div>
+    <div class="fp-hint">右键文件：添加到会话，或用外部工具打开</div>
+  </aside>
 </div>
+
+<div id="ctx-menu" class="menu-pop ctx-menu" hidden role="menu" aria-label="文件操作"></div>
 
 <input id="file-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
 
@@ -141,65 +158,6 @@
     <div class="risk-actions">
       <button id="risk-cancel" class="btn ghost">取消</button>
       <button id="risk-ok" class="btn danger" disabled>启用完全权限</button>
-    </div>
-  </div>
-</div>
-
-<div id="term-modal" class="modal" hidden>
-  <div class="term" role="dialog" aria-modal="true" aria-labelledby="term-title">
-    <div class="term-head">
-      <h2 id="term-title">本地终端</h2>
-      <span id="term-proc" class="set-tag">未启动</span>
-      <button id="term-close" class="mini" title="关闭" aria-label="关闭">✕</button>
-    </div>
-    <pre id="term-out" class="term-out" tabindex="0">在下面输入命令并启动：bash、python3、htop、vim…
-终端运行在左侧工作区目录：<span id="term-cwd"></span></pre>
-    <form id="term-form" class="term-form" autocomplete="off">
-      <input id="term-cmd" placeholder="要启动的命令，例如 bash" autocomplete="off" spellcheck="false" />
-      <button id="term-run" class="btn send" type="submit">启动</button>
-      <button id="term-stop" class="btn ghost" type="button" hidden>停止</button>
-    </form>
-    <form id="term-stdin" class="term-form" hidden>
-      <input id="term-input" placeholder="输入内容，Enter 发送（Ctrl+C 中断）" autocomplete="off" spellcheck="false" />
-      <button id="term-send" class="btn" type="submit">发送</button>
-    </form>
-  </div>
-</div>
-
-<div id="settings-modal" class="modal" hidden>
-  <div class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <div class="settings-head">
-      <h2 id="settings-title">设置</h2>
-      <button id="settings-close" class="mini" title="关闭" aria-label="关闭">✕</button>
-    </div>
-    <div class="settings-body">
-      <section>
-        <h3>模型提供方</h3>
-        <p class="set-hint">切换后对新会话生效；当前会话继续使用创建时的提供方。</p>
-        <div id="set-providers" class="set-list"><div class="set-empty">读取中…</div></div>
-      </section>
-      <section>
-        <div class="sec-head">
-          <h3>MCP 服务器</h3>
-          <span class="sec-actions">
-            <button id="mcp-add-btn" class="mini" title="添加 MCP 服务器">＋ 添加</button>
-            <button id="mcp-reload" class="mini" title="重新加载 MCP 配置">重新加载</button>
-          </span>
-        </div>
-        <div id="mcp-form" class="mcp-form" hidden>
-          <input id="mcp-name" placeholder="名称，例如 github" autocomplete="off" spellcheck="false">
-          <input id="mcp-target" placeholder="启动命令，或 https:// 开头的 MCP 地址" autocomplete="off" spellcheck="false">
-          <div class="mcp-form-actions">
-            <button id="mcp-save" class="mini primary" type="button">添加</button>
-            <button id="mcp-cancel" class="mini" type="button">取消</button>
-          </div>
-        </div>
-        <div id="set-mcp" class="set-list"><div class="set-empty">读取中…</div></div>
-      </section>
-      <section>
-        <h3>运行环境</h3>
-        <dl id="set-env" class="set-env"></dl>
-      </section>
     </div>
   </div>
 </div>

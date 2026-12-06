@@ -204,281 +204,6 @@ function initTheme() {
   else applyTheme(document.documentElement.dataset.theme || 'dark');
 }
 
-/* --------------------------------------------------------------- terminal */
-const term = { proc: null, running: false };
-
-function b64ToText(b64) {
-  try {
-    const bin = atob(b64);
-    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
-  } catch { return ''; }
-}
-
-function textToB64(text) {
-  const bytes = new TextEncoder().encode(text);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin);
-}
-
-function stripAnsi(s) {
-  return s
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1b\][^\x07]*\x07/g, '')
-    .replace(/\r/g, '');
-}
-
-function termAppend(text) {
-  const out = $('#term-out');
-  if (!out) return;
-  out.textContent = (out.textContent + stripAnsi(text)).slice(-200_000);
-  out.scrollTop = out.scrollHeight;
-}
-
-function openTerm() {
-  $('#term-cwd').textContent = state.cwd || '~';
-  $('#term-modal').hidden = false;
-  setTimeout(() => $(term.running ? '#term-input' : '#term-cmd')?.focus(), 30);
-}
-
-function closeTerm() {
-  $('#term-modal').hidden = true;
-}
-
-async function startTerm(e) {
-  e?.preventDefault();
-  if (term.running) return;
-  const cmd = $('#term-cmd').value.trim();
-  if (!cmd) { toast('先输入要启动的命令'); return; }
-  const processId = `term-${Date.now().toString(36)}`;
-  term.proc = processId;
-  term.running = true;
-  $('#term-out').textContent = `$ ${cmd}\n`;
-  $('#term-proc').textContent = cmd;
-  $('#term-proc').classList.add('ok');
-  $('#term-stop').hidden = false;
-  $('#term-run').disabled = true;
-  $('#term-cmd').disabled = true;
-  $('#term-stdin').hidden = false;
-  $('#term-input').value = '';
-  try {
-    await api('/api/exec', { command: ['/bin/sh', '-lc', cmd], cwd: state.cwd, processId });
-    $('#term-input').focus();
-  } catch (err) {
-    endTerm(err.message || '启动失败');
-  }
-}
-
-function endTerm(reason) {
-  if (!term.running) return;
-  term.running = false;
-  term.proc = null;
-  $('#term-proc').textContent = reason || '已退出';
-  $('#term-proc').classList.remove('ok');
-  $('#term-stop').hidden = true;
-  $('#term-run').disabled = false;
-  $('#term-cmd').disabled = false;
-  $('#term-stdin').hidden = true;
-  if (reason) termAppend(`\n[${reason}]\n`);
-}
-
-async function sendTerm(e) {
-  e?.preventDefault();
-  if (!term.running) return;
-  const input = $('#term-input');
-  const text = input.value;
-  if (!text) return;
-  input.value = '';
-  try {
-    await api('/api/exec/write', { processId: term.proc, deltaBase64: textToB64(text + '\r') });
-  } catch (err) {
-    termAppend(`\n[输入失败：${err.message}]\n`);
-  }
-}
-
-async function stopTerm() {
-  if (!term.running) return;
-  try { await api('/api/exec/terminate', { processId: term.proc }); } catch { /* ignore */ }
-  endTerm('已停止');
-}
-
-/* --------------------------------------------------------------- settings */
-async function openSettings() {
-  $('#settings-modal').hidden = false;
-  await loadSettings();
-}
-
-function closeSettings() {
-  $('#settings-modal').hidden = true;
-}
-
-function renderEnv() {
-  const b = state.boot || {};
-  const account = b.account;
-  const who = account
-    ? `${account.type || 'account'}${account.email ? ` · ${account.email}` : ''}${account.planType ? ` · ${account.planType}` : ''}`
-    : (b.requiresOpenaiAuth ? '需要 OpenAI 登录' : 'API Key（自定义提供方）');
-  const rows = [
-    ['会话数', String(state.threads.length)],
-    ['默认模型', b.defaultModel || state.ddModel?.value || '—'],
-    ['提供方', b.provider || '—'],
-    ['CODEX_HOME', b.codexHome || '~/.codex'],
-    ['账号', who],
-    ['运行环境', `Codex Web v${b.version || '—'} · Node ${b.node || '—'} · ${b.platform || ''}`],
-  ];
-  $('#set-env').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-}
-
-function renderProviders(result) {
-  const box = $('#set-providers');
-  if (!result) { box.innerHTML = '<div class="set-empty">读取提供方失败</div>'; return; }
-  const rows = result.data || [];
-  if (!rows.length) { box.innerHTML = '<div class="set-empty">没有可用的模型提供方</div>'; return; }
-  box.innerHTML = '';
-  for (const p of rows) {
-    const current = p.id === result.defaultProviderId;
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'set-item' + (current ? ' is-current' : '');
-    row.disabled = current || !p.canEdit || !result.canChangeDefault;
-    row.innerHTML = `<div class="set-main"><div class="set-name">${esc(p.name || p.id)}</div>` +
-      `<div class="set-sub">${esc(p.baseUrl || p.settings?.type || '')}</div></div>` +
-      (current ? '<span class="set-tag ok">当前默认</span>' : '<span class="set-tag">设为默认</span>');
-    if (!current) row.addEventListener('click', () => switchProvider(p.id, p.name || p.id));
-    box.appendChild(row);
-  }
-}
-
-async function switchProvider(id, name) {
-  if (!window.confirm(`把默认模型提供方切换为「${name}」？\n切换对新会话生效，不会修改已有会话。`)) return;
-  try {
-    await api('/api/rpc', { method: 'modelProvider/default/set', params: { providerId: id } });
-    const j = await api('/api/rpc', { method: 'model/list', params: {} });
-    if (Array.isArray(j.result?.data)) {
-      state.models = j.result.data;
-      buildModelSelect({ models: state.models });
-    }
-    toast(`默认提供方已切换为 ${name}`, 5000);
-    await loadSettings();
-  } catch (err) {
-    toast(err.message || '切换提供方失败');
-  }
-}
-
-function mcpTransportLabel(cfg) {
-  const t = cfg?.transport || cfg;
-  if (!t) return '已配置';
-  if (t.url || t.type === 'streamableHttp' || t.type === 'sse') return t.url || t.type;
-  const cmd = [t.command || cfg?.command].filter(Boolean).concat(t.args || cfg?.args || []);
-  return cmd.join(' ');
-}
-
-function renderMcp(result, configured) {
-  const box = $('#set-mcp');
-  if (!result && !configured) { box.innerHTML = '<div class="set-empty">读取 MCP 状态失败</div>'; return; }
-  const runtime = new Map(((result?.data) || []).map((s) => [s.name, s]));
-  const configs = Array.isArray(configured) ? configured : [];
-  const names = [...new Set([...configs.map((c) => c.name), ...runtime.keys()])];
-  if (!names.length) {
-    box.innerHTML = '<div class="set-empty">还没有配置 MCP 服务器。点「＋ 添加」填一条启动命令或 URL，保存后立即生效。</div>';
-    return;
-  }
-  box.innerHTML = '';
-  for (const name of names) {
-    const cfg = configs.find((c) => c.name === name) || {};
-    const srv = runtime.get(name) || {};
-    const tools = Object.keys(srv.tools || {}).length;
-    const status = srv.runtimeStatus || 'notStarted';
-    const row = document.createElement('div');
-    row.className = 'set-item';
-    const tag = document.createElement('span');
-    tag.className = 'set-tag' + (status === 'connected' ? ' ok' : '');
-    tag.textContent = status;
-    const main = document.createElement('div');
-    main.className = 'set-main';
-    const label = mcpTransportLabel(cfg);
-    main.innerHTML = `<div class="set-name">${esc(name)}</div><div class="set-sub">${esc(`${tools} 个工具${label ? ` · ${label}` : ''}`)}</div>`;
-    row.append(main, tag);
-    if (srv.authStatus === 'oAuth' || srv.authStatus === 'notLoggedIn' || status === 'authenticationRequired') {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'mini';
-      btn.textContent = '登录';
-      btn.addEventListener('click', () => loginMcp(name));
-      row.appendChild(btn);
-    }
-    if (cfg.name) {
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'mini danger';
-      del.textContent = '移除';
-      del.addEventListener('click', () => removeMcp(name));
-      row.appendChild(del);
-    }
-    box.appendChild(row);
-  }
-}
-
-async function removeMcp(name) {
-  if (!window.confirm(`移除 MCP 服务器「${name}」？\n只会删除配置，不会删除它的数据。`)) return;
-  try {
-    await api('/api/mcp', { op: 'remove', name });
-    toast(`已移除 ${name}`, 4000);
-    await loadSettings();
-  } catch (err) {
-    toast(err.message || '移除失败');
-  }
-}
-
-async function addMcp() {
-  const name = $('#mcp-name').value.trim();
-  const target = $('#mcp-target').value.trim();
-  if (!name) { toast('先给服务器起个名字'); $('#mcp-name').focus(); return; }
-  if (!target) { toast('填写启动命令或 URL'); $('#mcp-target').focus(); return; }
-  const btn = $('#mcp-save');
-  btn.disabled = true;
-  try {
-    const j = await api('/api/mcp', { op: 'add', name, target });
-    toast(`已添加 ${name}`, 5000);
-    $('#mcp-form').hidden = true;
-    $('#mcp-name').value = '';
-    $('#mcp-target').value = '';
-    await loadSettings();
-    if (j.output) toast(j.output, 6000);
-  } catch (err) {
-    toast(err.message || '添加失败');
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function loginMcp(name) {
-  try {
-    const j = await api('/api/rpc', { method: 'mcpServer/oauth/login', params: { name } });
-    const url = j.result?.authorizationUrl;
-    if (!url) throw new Error('没有返回授权地址');
-    window.open(url, '_blank', 'noopener');
-    toast('已打开授权页面，完成后点「重新加载」', 6000);
-  } catch (err) {
-    toast(err.message || 'MCP 登录失败');
-  }
-}
-
-async function loadSettings() {
-  renderEnv();
-  const [providers, mcp, configured] = await Promise.allSettled([
-    api('/api/rpc', { method: 'modelProvider/list', params: {} }),
-    api('/api/rpc', { method: 'mcpServerStatus/list', params: { limit: 50, detail: 'full' } }),
-    api('/api/mcp'),
-  ]);
-  renderProviders(providers.status === 'fulfilled' ? providers.value.result : null);
-  renderMcp(
-    mcp.status === 'fulfilled' ? mcp.value.result : null,
-    configured.status === 'fulfilled' ? (configured.value.servers || []) : null,
-  );
-}
-
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
@@ -929,14 +654,6 @@ function handleEvent(ev) {
 function onNotification(method, p, tid) {
   const current = !tid || !state.threadId || tid === state.threadId;
   switch (method) {
-    case 'command/exec/outputDelta': {
-      if (term.proc && p.processId === term.proc) termAppend(b64ToText(p.deltaBase64 || ''));
-      return;
-    }
-    case 'web/execExited': {
-      if (term.proc && p.processId === term.proc) endTerm(p.error ? `进程退出：${p.error}` : '进程已退出');
-      return;
-    }
     case 'thread/started': {
       const t = p.thread || {};
       if (t.id) {
@@ -1265,6 +982,7 @@ function setCwd(p) {
   state.cwd = p;
   LS.set('cwd', p);
   paintHeader();
+  if (fp.open) refreshFileTree(p).catch(() => {});
 }
 
 function toggleWorkspace(p) {
@@ -1436,6 +1154,251 @@ function newThread(clearStorage = true) {
   state.ddPerm?.setValue(LS.get('perm', DEFAULT_PERMISSION));
   loadDraft();
   $('#input')?.focus();
+}
+
+/* -------------------------------------------------------------- file tree */
+
+const fp = { open: false, root: '', cache: new Map(), expanded: new Set(), busy: new Set() };
+
+function relToRoot(p) {
+  if (!fp.root) return p;
+  if (p === fp.root) return '.';
+  return p.startsWith(fp.root + '/') ? p.slice(fp.root.length + 1) : p;
+}
+
+function shortPath(p) {
+  const home = state.boot?.home || '';
+  if (home && p.startsWith(home)) return '~' + p.slice(home.length);
+  return p;
+}
+
+function insertMention(rel) {
+  const input = $('#input');
+  const start = input.selectionStart ?? input.value.length;
+  const end = input.selectionEnd ?? start;
+  const before = input.value.slice(0, start);
+  const after = input.value.slice(end);
+  const pad = before && !/\s$/.test(before) ? ' ' : '';
+  const text = `${pad}@${rel} `;
+  input.value = before + text + after;
+  const pos = start + text.length;
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  autosize();
+  toast(`已添加 @${rel}`, 2600);
+}
+
+function hideCtxMenu() {
+  const el = $('#ctx-menu');
+  if (el) el.hidden = true;
+}
+
+function openCtxMenu(x, y, items) {
+  const el = $('#ctx-menu');
+  el.innerHTML = '';
+  for (const [label, fn, cls] of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener('click', () => { hideCtxMenu(); fn(); });
+    el.appendChild(b);
+  }
+  el.hidden = false;
+  el.style.left = '0px';
+  el.style.top = '0px';
+  const rect = el.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+async function openWith(file, app) {
+  try {
+    await api('/api/open', { path: file, line: 1, app });
+  } catch (err) {
+    toast(err.message || '打开失败');
+  }
+}
+
+function fileMenuItems(file) {
+  const rel = relToRoot(file);
+  return [
+    ['添加到会话', () => insertMention(rel)],
+    ['用 Zed 打开', () => openWith(file, 'zed')],
+    ['用 VS Code 打开', () => openWith(file, 'code')],
+    ['在 Finder 中显示', () => openWith(file, 'finder')],
+    ['用默认应用打开', () => openWith(file, 'default')],
+  ];
+}
+
+async function fpLoad(dir) {
+  if (fp.cache.has(dir) || fp.busy.has(dir)) return;
+  fp.busy.add(dir);
+  try {
+    const j = await api('/api/fs?files=1&path=' + encodeURIComponent(dir));
+    if (!j.ok) throw new Error(j.error?.message || '读取目录失败');
+    fp.cache.set(dir, j.entries || []);
+  } finally {
+    fp.busy.delete(dir);
+  }
+}
+
+function fpRow(entry, depth) {
+  const row = document.createElement('div');
+  row.className = 'fp-row';
+  row.dataset.path = entry.path;
+  row.dataset.type = entry.type;
+  row.style.paddingLeft = `${8 + depth * 14}px`;
+  row.setAttribute('role', 'treeitem');
+  if (entry.type === 'dir') {
+    row.setAttribute('aria-expanded', fp.expanded.has(entry.path) ? 'true' : 'false');
+    const caret = document.createElement('span');
+    caret.className = 'fp-caret' + (fp.expanded.has(entry.path) ? ' open' : '');
+    caret.textContent = '▸';
+    const name = document.createElement('span');
+    name.className = 'fp-name';
+    name.textContent = entry.name;
+    row.append(caret, name);
+  } else {
+    const spacer = document.createElement('span');
+    spacer.className = 'fp-spacer';
+    const name = document.createElement('span');
+    name.className = 'fp-name fp-file';
+    name.textContent = entry.name;
+    row.append(spacer, name);
+  }
+  return row;
+}
+
+function fpRenderInto(box, dir, depth) {
+  const entries = fp.cache.get(dir);
+  if (!entries) {
+    if (fp.busy.has(dir)) {
+      const wait = document.createElement('div');
+      wait.className = 'fp-loading';
+      wait.style.paddingLeft = `${20 + depth * 14}px`;
+      wait.textContent = '载入中…';
+      box.appendChild(wait);
+    }
+    return;
+  }
+  for (const entry of entries) {
+    const row = fpRow(entry, depth);
+    box.appendChild(row);
+    if (entry.type === 'dir' && fp.expanded.has(entry.path)) {
+      const kids = document.createElement('div');
+      kids.className = 'fp-kids';
+      box.appendChild(kids);
+      fpRenderInto(kids, entry.path, depth + 1);
+    }
+  }
+}
+
+function fpRenderAll() {
+  const tree = $('#fp-tree');
+  if (!tree) return;
+  tree.innerHTML = '';
+  if (!fp.root) return;
+  fpRenderInto(tree, fp.root, 0);
+}
+
+async function refreshFileTree(root = state.cwd) {
+  if (!root) return;
+  const changed = root !== fp.root;
+  fp.root = root;
+  if (changed) {
+    fp.cache.clear();
+    fp.expanded = new Set([root]);
+  }
+  $('#fp-root').textContent = shortPath(root);
+  await fpLoad(root);
+  fpRenderAll();
+}
+
+async function toggleFilePanel() {
+  const panel = $('#filepanel');
+  if (!panel.hidden) { setFilePanel(false); return; }
+  if (!state.cwd) { toast('先在左侧选一个工作区'); return; }
+  panel.hidden = false;
+  fp.open = true;
+  document.body.classList.add('fp-open');
+  $('#btn-files').setAttribute('aria-pressed', 'true');
+  $('#btn-files').classList.add('active');
+  fp.root = '';
+  await refreshFileTree(state.cwd);
+}
+
+function setFilePanel(show) {
+  const panel = $('#filepanel');
+  panel.hidden = !show;
+  fp.open = show;
+  document.body.classList.toggle('fp-open', show);
+  $('#btn-files').setAttribute('aria-pressed', show ? 'true' : 'false');
+  $('#btn-files').classList.toggle('active', show);
+  if (show) refreshFileTree(state.cwd).catch(() => {});
+}
+
+function initFileTree() {
+  $('#fp-tree').addEventListener('click', async (e) => {
+    const row = e.target.closest('.fp-row');
+    if (!row) return;
+    const p = row.dataset.path;
+    if (row.dataset.type === 'dir') {
+      if (fp.expanded.has(p)) fp.expanded.delete(p);
+      else fp.expanded.add(p);
+      row.setAttribute('aria-expanded', fp.expanded.has(p) ? 'true' : 'false');
+      row.querySelector('.fp-caret')?.classList.toggle('open', fp.expanded.has(p));
+      try { await fpLoad(p); } catch (err) { toast(err.message || '读取目录失败'); }
+      fpRenderAll();
+      return;
+    }
+    insertMention(relToRoot(p));
+  });
+
+  $('#fp-tree').addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.fp-row');
+    if (!row || row.dataset.type !== 'file') return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+  });
+
+  $('#messages').addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.file-row[data-path]');
+    if (!row || !row.dataset.path) return;
+    e.preventDefault();
+    const abs = row.dataset.path.startsWith('/') ? row.dataset.path : `${state.cwd}/${row.dataset.path}`;
+    openCtxMenu(e.clientX, e.clientY, fileMenuItems(abs));
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#ctx-menu') && !e.target.closest('.fp-row')) hideCtxMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideCtxMenu();
+  });
+  window.addEventListener('resize', hideCtxMenu);
+  window.addEventListener('blur', hideCtxMenu);
+}
+
+/* --------------------------------------------------------- sidebar capsule */
+
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle('side-collapsed', collapsed);
+  $('#capsule').hidden = !collapsed;
+  LS.set('side-collapsed', collapsed);
+}
+
+function initSidebarCollapse() {
+  const collapsed = LS.get('side-collapsed', false) && window.innerWidth > 820;
+  setSidebarCollapsed(collapsed);
+  window.addEventListener('resize', () => {
+    if (window.innerWidth <= 820 && document.body.classList.contains('side-collapsed')) {
+      setSidebarCollapsed(false);
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ picker */
@@ -1984,7 +1947,7 @@ function paintItem(it, force = false) {
       const rows = changes.map((c, i) => {
         const kind = typeof c.kind === 'string' ? c.kind : (c.kind?.type || 'update');
         const open = isOpen(it.id + ':' + i, changes.length <= 2);
-        return `<details class="file-row" ${open ? 'open' : ''} data-id="${esc(it.id)}:${i}">
+        return `<details class="file-row" ${open ? 'open' : ''} data-id="${esc(it.id)}:${i}" data-path="${esc(c.path || '')}">
           <summary><span class="pill">${esc(kind)}</span><span class="file-name">${esc(c.path || '')}</span></summary>
           <div class="diff-wrap">${renderDiff(c.diff || '')}</div>
         </details>`;
@@ -2805,35 +2768,11 @@ function wireUI() {
     }
   });
 
-  $('#btn-term')?.addEventListener('click', openTerm);
-  $('#term-close')?.addEventListener('click', closeTerm);
-  $('#term-modal')?.addEventListener('click', (e) => { if (e.target.id === 'term-modal') closeTerm(); });
-  $('#term-form')?.addEventListener('submit', startTerm);
-  $('#term-stdin')?.addEventListener('submit', sendTerm);
-  $('#term-stop')?.addEventListener('click', stopTerm);
-  $('#term-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'c' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      api('/api/exec/write', { processId: term.proc, deltaBase64: textToB64('\x03') }).catch(() => {});
-    }
-  });
-  $('#btn-settings')?.addEventListener('click', openSettings);
-  $('#settings-close')?.addEventListener('click', closeSettings);
-  $('#settings-modal')?.addEventListener('click', (e) => { if (e.target.id === 'settings-modal') closeSettings(); });
-  $('#mcp-add-btn')?.addEventListener('click', () => {
-    const form = $('#mcp-form');
-    form.hidden = !form.hidden;
-    if (!form.hidden) $('#mcp-name').focus();
-  });
-  $('#mcp-save')?.addEventListener('click', addMcp);
-  $('#mcp-cancel')?.addEventListener('click', () => { $('#mcp-form').hidden = true; });
-  $('#mcp-target')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addMcp(); } });
-  $('#mcp-name')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#mcp-target').focus(); } });
-  $('#mcp-reload')?.addEventListener('click', async () => {
-    try { await api('/api/rpc', { method: 'config/mcpServer/reload', params: {} }); toast('已重新加载 MCP 配置'); }
-    catch (err) { toast(err.message || '重新加载失败'); }
-    loadSettings();
-  });
+  $('#btn-files')?.addEventListener('click', () => { toggleFilePanel().catch(() => {}); });
+  $('#fp-close')?.addEventListener('click', () => setFilePanel(false));
+  $('#fp-refresh')?.addEventListener('click', () => refreshFileTree().catch((err) => toast(err.message || '刷新失败')));
+  $('#btn-collapse')?.addEventListener('click', () => setSidebarCollapsed(true));
+  $('#capsule')?.addEventListener('click', () => setSidebarCollapsed(false));
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
@@ -3106,8 +3045,8 @@ function wireUI() {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
       if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
-      else if (!$('#term-modal').hidden) closeTerm();
-      else if (!$('#settings-modal').hidden) closeSettings();
+      else if (!$('#ctx-menu').hidden) hideCtxMenu();
+      else if (!$('#filepanel').hidden) setFilePanel(false);
       else if (!$('#picker').hidden) closePicker();
       else if (!$('#thread-menu').hidden) $('#thread-menu').hidden = true;
       else if (isMobile() && $('#sidebar').classList.contains('open')) showSidebar(false);
@@ -3160,4 +3099,4 @@ function initTabs() {
 
 /* ------------------------------------------------------------------ entry */
 
-boot().then(() => initTabs()).catch((err) => showFatal(err.message || String(err)));
+boot().then(() => { initTabs(); initFileTree(); initSidebarCollapse(); }).catch((err) => showFatal(err.message || String(err)));

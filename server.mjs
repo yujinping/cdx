@@ -13,11 +13,10 @@ import crypto from 'node:crypto';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCookies, timingSafeEqualStr, hostAllowed, originAllowed } from './server/lib/security.mjs';
-import { validMcpName, parseMcpTarget, buildMcpAddArgs } from './server/lib/mcp.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.2.5';
+const VERSION = '0.3.0';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
 const PORT_START = Number(process.env.PORT || 4599);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');
@@ -170,22 +169,6 @@ function appServerEnv() {
     if (k) env.CODEX_API_KEY = k;
   }
   return env;
-}
-
-function runCodexCli(args, timeoutMs = 45000) {
-  return new Promise((resolve, reject) => {
-    execFile('codex', args, {
-      env: appServerEnv(),
-      timeout: timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
-    }, (err, stdout, stderr) => {
-      if (err) {
-        const detail = String(stderr || stdout || err.message || '').trim().slice(0, 2000);
-        return reject(new Error(detail || 'codex 命令执行失败'));
-      }
-      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
-    });
-  });
 }
 
 function threadIdOf(params) {
@@ -458,23 +441,34 @@ function pickerEntry(d, base) {
   return { name: d.name, path: path.join(base, d.name), hidden: d.name.startsWith('.') };
 }
 
-function listDirs(rawPath) {
+function listDirs(rawPath, { withFiles = false } = {}) {
   const p = normalizePath(rawPath || os.homedir());
   const st = fs.statSync(p);
   if (!st.isDirectory()) throw new Error('不是一个目录');
-  const entries = fs.readdirSync(p, { withFileTypes: true })
-    .filter((d) => {
-      if (d.isDirectory()) return true;
-      if (d.isSymbolicLink()) { try { return fs.statSync(path.join(p, d.name)).isDirectory(); } catch { return false; } }
-      return false;
+  const all = fs.readdirSync(p, { withFileTypes: true })
+    .map((d) => {
+      let isDir = d.isDirectory();
+      let isFile = d.isFile();
+      if (d.isSymbolicLink()) {
+        try {
+          const target = fs.statSync(path.join(p, d.name));
+          isDir = target.isDirectory();
+          isFile = target.isFile();
+        } catch { return null; }
+      }
+      if (!isDir && !isFile) return null;
+      return { ...pickerEntry(d, p), type: isDir ? 'dir' : 'file' };
     })
-    .map((d) => pickerEntry(d, p))
+    .filter(Boolean)
+    .filter((e) => e.type === 'dir' || withFiles)
     .sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
       if (a.hidden !== b.hidden) return a.hidden ? 1 : -1;
       return a.name.localeCompare(b.name, 'zh-Hans-CN');
     })
-    .slice(0, 500);
-  return { path: p, parent: path.dirname(p), dirs: entries, home: os.homedir(), root: path.parse(p).root };
+    .slice(0, 800);
+  const dirs = all.filter((e) => e.type === 'dir').map(({ type, ...rest }) => rest);
+  return { path: p, parent: path.dirname(p), entries: all, dirs, home: os.homedir(), root: path.parse(p).root };
 }
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', '.git', '.cache', '.next', '.venv', '__pycache__']);
@@ -541,9 +535,6 @@ const RPC_ALLOW = new Set([
   'thread/compact/start', 'thread/turns/list', 'thread/items/list',
   'turn/start', 'turn/steer', 'turn/interrupt',
   'model/list', 'config/read', 'account/read', 'account/rateLimits/read',
-  'modelProvider/list', 'modelProvider/default/set',
-  'mcpServerStatus/list', 'config/mcpServer/reload', 'mcpServer/oauth/login',
-  'command/exec', 'command/exec/write', 'command/exec/resize', 'command/exec/terminate',
 ]);
 
 function summarizeDecision(result, error) {
@@ -683,7 +674,7 @@ async function handle(req, res) {
   if (req.method === 'GET' && pathname === '/api/fs') {
     const target = url.searchParams.get('path') || os.homedir();
     try {
-      return sendJson(res, 200, { ok: true, ...listDirs(target) });
+      return sendJson(res, 200, { ok: true, ...listDirs(target, { withFiles: url.searchParams.get('files') === '1' }) });
     } catch (err) {
       return sendJson(res, 200, { ok: false, error: { message: `打不开 ${target}：${err.message}` } });
     }
@@ -845,48 +836,6 @@ async function handle(req, res) {
   }
 
   // ---- MCP servers (add / remove / login via the codex CLI) ----
-  if (pathname === '/api/mcp' && (req.method === 'GET' || req.method === 'POST')) {
-    if (req.method === 'GET') {
-      try {
-        const { stdout } = await runCodexCli(['mcp', 'list', '--json']);
-        let parsed = [];
-        try { parsed = JSON.parse(stdout || '[]'); } catch { /* older CLI */ }
-        const servers = Array.isArray(parsed) ? parsed : (parsed.servers || parsed.data || []);
-        return sendJson(res, 200, { ok: true, servers });
-      } catch (err) {
-        return sendJson(res, 500, { ok: false, error: { message: `读取 MCP 配置失败：${err.message}` } });
-      }
-    }
-    let body;
-    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
-    const op = String(body.op || '');
-    const name = String(body.name || '').trim();
-    if (!validMcpName(name)) return sendJson(res, 400, { ok: false, error: { message: '名称只能包含字母、数字、点、短横线和下划线' } });
-    let args;
-    try {
-      if (op === 'add') {
-        const target = parseMcpTarget(body.target);
-        args = buildMcpAddArgs(name, { ...target, env: body.env });
-      } else if (op === 'remove') {
-        args = ['mcp', 'remove', name];
-      } else if (op === 'login' || op === 'logout') {
-        args = ['mcp', op, name];
-      } else {
-        return sendJson(res, 400, { ok: false, error: { message: `未知操作：${op}` } });
-      }
-    } catch (err) {
-      return sendJson(res, 400, { ok: false, error: { message: err.message } });
-    }
-    try {
-      const { stdout, stderr } = await runCodexCli(args, op === 'login' ? 120000 : 45000);
-      audit({ kind: `mcp.${op}`, name });
-      rpc('config/mcpServer/reload', {}, 15000).catch(() => {});
-      return sendJson(res, 200, { ok: true, output: String(stdout || stderr || '').trim().slice(0, 4000) });
-    } catch (err) {
-      return sendJson(res, 500, { ok: false, error: { message: err.message } });
-    }
-  }
-
   // ---- uploads (used for pasted / dropped images) ----
   if (req.method === 'POST' && pathname === '/api/open') {
     let body;
@@ -901,58 +850,33 @@ async function handle(req, res) {
     if (!stat.isFile()) return sendJson(res, 400, { ok: false, error: { message: '不是文件' } });
     const line = Math.max(1, Math.min(Number(body.line) || 1, 10_000_000));
     const target = `${file}:${line}`;
-    const args = EDITOR === 'zed' ? [target] : EDITOR === 'code' || EDITOR === 'cursor' ? ['-g', target] : [file];
-    try {
-      if (EDITOR) execFileSync(EDITOR, args, { stdio: 'ignore', timeout: 5000 });
-      else execFileSync('open', args, { stdio: 'ignore', timeout: 5000 });
-    } catch (err) {
-      return sendJson(res, 500, { ok: false, error: { message: `打开编辑器失败：${err.message}` } });
-    }
-    audit({ kind: 'file.open', path: file, line });
-    return sendJson(res, 200, { ok: true, path: file, line, editor: EDITOR || 'default' });
-  }
-
-  if (req.method === 'POST' && pathname === '/api/exec') {
-    let body;
-    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
-    const command = Array.isArray(body.command) ? body.command.map(String).filter(Boolean) : [];
-    if (!command.length) return sendJson(res, 400, { ok: false, error: { message: '缺少命令' } });
-    const processId = String(body.processId || '') || `exec-${crypto.randomBytes(6).toString('hex')}`;
-    const cwd = body.cwd ? path.resolve(expandHome(String(body.cwd))) : process.cwd();
-    const cols = Math.max(20, Math.min(Number(body.cols) || 120, 400));
-    const rows = Math.max(5, Math.min(Number(body.rows) || 30, 200));
-    const params = {
-      command, processId, cwd, tty: true, streamStdin: true, streamStdoutStderr: true,
-      size: { rows, cols }, disableTimeout: true,
+    const app = String(body.app || '');
+    const OPENERS = {
+      zed: ['zed', [target]],
+      code: ['code', ['-g', target]],
+      cursor: ['cursor', ['-g', target]],
+      finder: ['open', ['-R', file]],
+      default: ['open', [file]],
     };
-    audit({ kind: 'exec.start', processId, command, cwd });
-    // command/exec resolves only when the process exits; do not block the HTTP call.
-    rpc('command/exec', params, 0)
-      .then(() => broadcast({ type: 'notification', method: 'web/execExited', params: { processId }, at: Date.now() }))
-      .catch((err) => broadcast({ type: 'notification', method: 'web/execExited', params: { processId, error: err.message }, at: Date.now() }));
-    return sendJson(res, 200, { ok: true, processId });
-  }
-
-  if (req.method === 'POST' && pathname === '/api/exec/write') {
-    let body;
-    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
-    const processId = String(body.processId || '');
-    if (!processId) return sendJson(res, 400, { ok: false, error: { message: '缺少 processId' } });
+    let command;
+    let args;
+    if (app) {
+      if (!OPENERS[app]) return sendJson(res, 400, { ok: false, error: { message: `不支持的应用：${app}` } });
+      [command, args] = OPENERS[app];
+    } else if (EDITOR) {
+      command = EDITOR;
+      args = EDITOR === 'zed' ? [target] : EDITOR === 'code' || EDITOR === 'cursor' ? ['-g', target] : [file];
+    } else {
+      command = 'open';
+      args = [file];
+    }
     try {
-      await rpc('command/exec/write', { processId, deltaBase64: body.deltaBase64 || null, closeStdin: !!body.closeStdin }, 15000);
-      return sendJson(res, 200, { ok: true });
-    } catch (err) { return sendJson(res, 500, { ok: false, error: { message: err.message } }); }
-  }
-
-  if (req.method === 'POST' && pathname === '/api/exec/terminate') {
-    let body;
-    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
-    const processId = String(body.processId || '');
-    if (!processId) return sendJson(res, 400, { ok: false, error: { message: '缺少 processId' } });
-    try {
-      await rpc('command/exec/terminate', { processId }, 15000);
-      return sendJson(res, 200, { ok: true });
-    } catch (err) { return sendJson(res, 500, { ok: false, error: { message: err.message } }); }
+      execFileSync(command, args, { stdio: 'ignore', timeout: 5000 });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: { message: `打开失败：${err.message}` } });
+    }
+    audit({ kind: 'file.open', path: file, line, app: app || EDITOR || 'default' });
+    return sendJson(res, 200, { ok: true, path: file, line, editor: app || EDITOR || 'default' });
   }
 
   if (req.method === 'POST' && pathname === '/api/upload') {
