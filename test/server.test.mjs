@@ -12,7 +12,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-web-test-'));
 const stateDir = path.join(tmp, 'state');
 const workDir = path.join(tmp, 'work');
 const fakeLog = path.join(tmp, 'fake.log');
-fs.mkdirSync(workDir, { recursive: true });
+fs.mkdirSync(path.join(workDir, 'sub'), { recursive: true });
+fs.writeFileSync(path.join(workDir, 'alpha.js'), '// alpha\n');
+fs.writeFileSync(path.join(workDir, 'sub', 'beta.md'), '# beta\n');
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 let proc;
 let base;
@@ -112,11 +115,24 @@ test('bootstrap exposes models, account and workspace state', async () => {
   const { status, body } = await getJson('/api/bootstrap');
   assert.equal(status, 200);
   assert.equal(body.ok, true);
-  assert.equal(body.version, '0.2.0');
+  assert.equal(body.version, VERSION);
   assert.equal(body.account.email, 'test@example.com');
   assert.equal(body.models[0].value, 'fake-model');
   assert.deepEqual(body.models[0].efforts, ['low', 'high']);
   assert.equal(body.rateLimits.primary.usedPercent, 12);
+});
+
+test('file completion lists files from the workspace', async () => {
+  const all = await getJson('/api/files?q=');
+  assert.equal(all.status, 200);
+  assert.equal(all.body.ok, true);
+  assert.deepEqual(all.body.files.sort(), ['alpha.js', 'sub/beta.md']);
+
+  const filtered = await getJson('/api/files?q=' + encodeURIComponent('beta'));
+  assert.deepEqual(filtered.body.files, ['sub/beta.md']);
+
+  const missing = await getJson('/api/files?cwd=' + encodeURIComponent(path.join(tmp, 'nope')));
+  assert.equal(missing.body.ok, false);
 });
 
 test('proxy RPC is allowlisted', async () => {

@@ -10,13 +10,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCookies, timingSafeEqualStr, hostAllowed, originAllowed } from './server/lib/security.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
 const PORT_START = Number(process.env.PORT || 4599);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');
@@ -452,6 +452,45 @@ function listDirs(rawPath) {
   return { path: p, parent: path.dirname(p), dirs: entries, home: os.homedir(), root: path.parse(p).root };
 }
 
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', '.git', '.cache', '.next', '.venv', '__pycache__']);
+
+function walkFiles(root, dir, depth, out) {
+  if (out.length >= 600 || depth > 4) return;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (out.length >= 600) return;
+    if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) { walkFiles(root, p, depth + 1, out); continue; }
+    if (e.isFile() || e.isSymbolicLink()) out.push(path.relative(root, p));
+  }
+}
+
+// 用于输入框的 @文件补全：优先 git 索引（快、口径统一），否则有限深度遍历。
+function listFiles(rawCwd, rawQuery) {
+  const root = normalizePath(rawCwd || DEFAULT_CWD);
+  if (!pathExists(root)) throw new Error('目录不存在');
+  if (!fs.statSync(root).isDirectory()) throw new Error('不是目录');
+  const q = String(rawQuery || '').toLowerCase();
+  const all = [];
+  try {
+    const res = execFileSync('git', ['-C', root, 'ls-files', '--cached', '--others', '--exclude-standard'], {
+      encoding: 'utf8', timeout: 1500, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    for (const line of res.split('\n')) { if (line.trim()) all.push(line.trim()); if (all.length >= 4000) break; }
+  } catch { /* 不是 git 仓库或 git 缺失 → 走遍历 */ }
+  if (!all.length) walkFiles(root, root, 0, all);
+  const hits = [];
+  for (const rel of all) {
+    if (hits.length >= 50) break;
+    if (/\s/.test(rel)) continue; // 含空格的路径插进 @ 提及会断开，先不列
+    if (!q || rel.toLowerCase().includes(q)) hits.push(rel);
+  }
+  hits.sort((a, b) => a.split('/').length - b.split('/').length || a.length - b.length || a.localeCompare(b));
+  return { cwd: root, files: hits.slice(0, 50), total: all.length };
+}
+
 function serveStatic(res, pathname) {
   const rel = pathname === '/' ? '/index.html' : pathname;
   const safe = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
@@ -618,6 +657,15 @@ async function handle(req, res) {
       return sendJson(res, 200, { ok: true, ...listDirs(target) });
     } catch (err) {
       return sendJson(res, 200, { ok: false, error: { message: `打不开 ${target}：${err.message}` } });
+    }
+  }
+
+  // ---- @file completion ----
+  if (req.method === 'GET' && pathname === '/api/files') {
+    try {
+      return sendJson(res, 200, { ok: true, ...listFiles(url.searchParams.get('cwd') || '', url.searchParams.get('q') || '') });
+    } catch (err) {
+      return sendJson(res, 200, { ok: false, error: { message: err.message } });
     }
   }
 
