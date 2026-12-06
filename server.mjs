@@ -454,15 +454,16 @@ function listDirs(rawPath) {
 
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', '.git', '.cache', '.next', '.venv', '__pycache__']);
 
-function walkFiles(root, dir, depth, out) {
-  if (out.length >= 600 || depth > 4) return;
+function walkFiles(root, dir, depth, out, started) {
+  // 同步遍历会阻塞事件循环：深度、条数、耗时三重封顶
+  if (out.length >= 600 || depth > 4 || Date.now() - started > 400) return;
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
     if (out.length >= 600) return;
     if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) { walkFiles(root, p, depth + 1, out); continue; }
+    if (e.isDirectory()) { walkFiles(root, p, depth + 1, out, started); continue; }
     if (e.isFile() || e.isSymbolicLink()) out.push(path.relative(root, p));
   }
 }
@@ -480,7 +481,7 @@ function listFiles(rawCwd, rawQuery) {
     });
     for (const line of res.split('\n')) { if (line.trim()) all.push(line.trim()); if (all.length >= 4000) break; }
   } catch { /* 不是 git 仓库或 git 缺失 → 走遍历 */ }
-  if (!all.length) walkFiles(root, root, 0, all);
+  if (!all.length) walkFiles(root, root, 0, all, Date.now());
   const hits = [];
   for (const rel of all) {
     if (hits.length >= 50) break;
