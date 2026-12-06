@@ -575,6 +575,7 @@ function paintRate() {
 
 function paintUsage() {
   const el = $('#usage-pill');
+  if (!el) return;
   if (!state.usage) { el.hidden = true; return; }
   const u = state.usage;
   const total = u.total?.totalTokens;
@@ -589,6 +590,80 @@ function paintUsage() {
     t.reasoningOutputTokens ? `推理 ${t.reasoningOutputTokens}` : '',
     win ? `上下文窗口 ${win}` : '',
   ].filter(Boolean).join('\n');
+}
+
+/* -------------------------------------------- 上下文占比与生成速度 */
+
+const stats = { start: 0, chars: 0, est: 0, tokens: 0, value: 0, lastPaint: 0, keep: false };
+
+function contextStat() {
+  const u = state.usage;
+  if (!u || !u.modelContextWindow) return null;
+  const last = u.last || {};
+  const used = Number(last.totalTokens || (Number(last.inputTokens || 0) + Number(last.outputTokens || 0)));
+  if (!used) return null;
+  const pct = Math.max(0, Math.min(100, (used / u.modelContextWindow) * 100));
+  return { used, win: u.modelContextWindow, pct };
+}
+
+function paintStats() {
+  const ctxEl = $('#stat-ctx');
+  const spEl = $('#stat-speed');
+  if (!ctxEl || !spEl) return;
+  const c = contextStat();
+  ctxEl.hidden = !c;
+  if (c) {
+    ctxEl.textContent = `上下文 ${c.pct < 10 ? c.pct.toFixed(1) : Math.round(c.pct)}%`;
+    ctxEl.classList.toggle('warn', c.pct >= 75 && c.pct < 92);
+    ctxEl.classList.toggle('bad', c.pct >= 92);
+    ctxEl.title = `本轮请求约 ${fmtNum(c.used)} / ${fmtNum(c.win)} tokens`;
+  }
+  const show = stats.value > 0 && (state.running || stats.keep);
+  spEl.hidden = !show;
+  if (show) {
+    spEl.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
+    spEl.title = '生成速度：流式中按字符估算，回合结束后按 token 用量校准';
+  }
+}
+
+function resetStats(clear = true) {
+  stats.start = 0; stats.chars = 0; stats.est = 0; stats.tokens = 0; stats.value = 0;
+  stats.lastPaint = 0; stats.keep = false;
+  if (clear) paintStats();
+}
+
+function updateSpeed(now = performance.now()) {
+  if (!stats.start) return;
+  const sec = (now - stats.start) / 1000;
+  if (sec < 0.35) return;
+  const tokens = stats.tokens > 0 ? stats.tokens : stats.est;
+  stats.value = tokens / sec;
+}
+
+// 流式阶段的 token 估算：中日韩字符按 1 token，其余按 3.6 字符/token。
+function estimateTokens(text) {
+  if (!text) return 0;
+  const cjk = (text.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  return cjk + (text.length - cjk) / 3.6;
+}
+
+function bumpStats(text) {
+  const now = performance.now();
+  if (!stats.start) stats.start = now;
+  stats.chars += (text || '').length;
+  stats.est += estimateTokens(text);
+  if (now - stats.lastPaint < 320) return;
+  stats.lastPaint = now;
+  updateSpeed(now);
+  paintStats();
+}
+
+function finalizeStats() {
+  if (!stats.start) return;
+  updateSpeed();
+  stats.start = 0;
+  stats.keep = stats.value > 0;
+  paintStats();
 }
 
 /* ------------------------------------------------------------------ SSE */
@@ -757,6 +832,8 @@ function onNotification(method, p, tid) {
       if (current) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
+        resetStats(false);
+        paintStats();
         updateStatus();
       }
       paintWorkspaces();
@@ -772,6 +849,7 @@ function onNotification(method, p, tid) {
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
+        finalizeStats();
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
         updateStatus();
@@ -789,7 +867,10 @@ function onNotification(method, p, tid) {
       if (current) upsertItem(p.item, { final: method === 'item/completed' });
       break;
     case 'item/agentMessage/delta':
-      if (current) applyDelta(p.itemId, 'text', p.delta, 'agentMessage');
+      if (current) {
+        applyDelta(p.itemId, 'text', p.delta, 'agentMessage');
+        bumpStats(p.delta);
+      }
       break;
     case 'item/reasoning/summaryTextDelta':
       if (current) applyDelta(p.itemId, 'summaryText', p.delta, 'reasoning');
@@ -815,7 +896,22 @@ function onNotification(method, p, tid) {
       break;
     }
     case 'thread/tokenUsage/updated': {
-      if (current) { state.usage = p.tokenUsage; paintUsage(); }
+      if (current) {
+        state.usage = p.tokenUsage;
+        paintUsage();
+        if (state.threadId) {
+          try { LS.set('usage:' + state.threadId, p.tokenUsage); } catch { /* 配额满时忽略 */ }
+        }
+        if (state.running) {
+          const out = Number(p.tokenUsage.last?.outputTokens || 0);
+          if (out > 0) {
+            stats.tokens = out;
+            if (!stats.start) stats.start = performance.now();
+            updateSpeed();
+          }
+        }
+        paintStats();
+      }
       break;
     }
     case 'account/rateLimits/updated': {
@@ -1163,8 +1259,10 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   state.threadId = id;
   state.turnId = null;
   state.title = threadLabel(thread);
-  state.usage = null;
+  state.usage = LS.get('usage:' + id, null) || null;
   paintUsage();
+  resetStats(false);
+  paintStats();
   applyResumeSettings(res, thread);
   rebuildFromThread(thread);
 
@@ -1202,6 +1300,8 @@ function newThread(clearStorage = true) {
   state.usage = null;
   state.images = [];
   paintUsage();
+  resetStats(false);
+  paintStats();
   paintAttachments();
   showEmpty();
   paintHeader();

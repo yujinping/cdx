@@ -633,7 +633,6 @@ pre.out {
 /* 输入区 */
 #composer-wrap {
   padding: 10px 20px 14px;
-  border-top: 1px solid var(--border-soft);
   background: linear-gradient(180deg, rgba(11, 12, 14, 0.4), var(--bg) 35%);
 }
 
@@ -748,6 +747,22 @@ pre.out {
   color: var(--muted-2);
 }
 .hint code { font-family: var(--mono); }
+.hint-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  min-width: 0;
+}
+.hint-stat {
+  font: 11px var(--mono);
+  color: var(--muted-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hint-stat::before { content: '·'; margin-right: 6px; color: var(--border); }
+.hint-stat.warn { color: var(--warn); }
+.hint-stat.bad { color: var(--danger); }
 
 #toast { color: var(--warn); transition: opacity 0.3s; opacity: 0; }
 #toast.show { opacity: 1; }

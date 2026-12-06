@@ -88,7 +88,6 @@
         <div id="thread-sub" class="sub"></div>
       </div>
       <div class="top-actions">
-        <span id="usage-pill" class="usage-pill" hidden></span>
       </div>
     </header>
 
@@ -128,7 +127,11 @@
         </div>
       </div>
       <div class="hint">
-        <span>本地运行 · 会话保存在 <code id="codex-home">~/.codex</code></span>
+        <span class="hint-left">
+          <span>本地运行 · 会话保存在 <code id="codex-home">~/.codex</code></span>
+          <span id="stat-ctx" class="hint-stat" hidden></span>
+          <span id="stat-speed" class="hint-stat" hidden></span>
+        </span>
         <span id="toast" role="status"></span>
       </div>
     </div>
