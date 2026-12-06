@@ -118,7 +118,6 @@ const state = {
   threadMeta: {},
   readStates: {},
   connected: false,
-  otherTab: false,
   bannerKinds: new Set(),
 };
 
@@ -2365,7 +2364,6 @@ function renderBanner() {
   if (b.requiresOpenaiAuth && !b.account && !b.keyPresent) {
     msgs.push(['danger', '还没有登录：请在终端运行 codex login，或 export CODEX_API_KEY 后重启。']);
   }
-  if (state.otherTab) msgs.push(['warn', '另一个标签页也打开了 Codex Web。同一会话同时只允许一个标签页运行回合，其余标签页只读同步。']);
   if (!msgs.length) { el.hidden = true; el.innerHTML = ''; return; }
   el.hidden = false;
   el.className = 'banner ' + msgs[0][0];
@@ -3096,31 +3094,6 @@ function wireUI() {
   });
 }
 
-/* ------------------------------------------------------------------ tabs */
-
-let tabChannel = null;
-
-function initTabs() {
-  if (!('BroadcastChannel' in window)) return;
-  let id;
-  try { id = crypto.randomUUID(); } catch { id = String(Math.random()).slice(2); }
-  const bc = new BroadcastChannel('codex-web');
-  tabChannel = bc;
-  bc.onmessage = (e) => {
-    const msg = e.data || {};
-    if (msg.type === 'hello' && msg.id !== id) {
-      state.otherTab = true;
-      renderBanner();
-      bc.postMessage({ type: 'active', id });
-    }
-    if (msg.type === 'active' && msg.id !== id) {
-      state.otherTab = true;
-      renderBanner();
-    }
-  };
-  bc.postMessage({ type: 'hello', id });
-}
-
 /* ------------------------------------------------------------------ entry */
 
-boot().then(() => { initTabs(); initFileTree(); initSidebarCollapse(); }).catch((err) => showFatal(err.message || String(err)));
+boot().then(() => { initFileTree(); initSidebarCollapse(); }).catch((err) => showFatal(err.message || String(err)));
