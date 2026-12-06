@@ -1742,18 +1742,11 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
   width: 7px; cursor: col-resize; touch-action: none;
   background: transparent; border: 0; padding: 0;
 }
-.resizer::after {
-  content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
-  background: transparent; transition: background 0.12s;
-}
-.resizer:hover::after,
-.resizer:focus-visible::after,
-.resizer.dragging::after { background: var(--accent); }
 .resizer:focus-visible { outline: none; }
 .side-resizer { right: -4px; }
 .fp-resizer { left: -4px; }
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing .resizer.dragging::after { background: var(--accent); }
+/* 拖拽时只换鼠标形状，不画高亮线 */
 
 .filepanel {
   position: fixed; top: 57px; right: 0; bottom: 0; z-index: 45;
@@ -2075,4 +2068,17 @@ body.side-collapsed #topbar { padding-left: 146px; }
 @media (prefers-reduced-motion: reduce) {
   .boot-mark, .boot-bar i { animation: none; }
   .boot { transition: none; }
+}
+
+
+/* 右侧栏与顶栏对齐，避免页面出现多余的纵向滚动条 */
+@media (min-width: 821px) {
+  body.fp-open .filepanel { height: calc(100dvh - 57px); }
+}
+
+/* 右侧栏开关固定在窗口右上角，不随面板开合移动 */
+#btn-files { position: fixed; right: 19px; top: 15px; z-index: 55; }
+#topbar { padding-right: 62px; }
+@media (max-width: 820px) {
+  #topbar { padding-right: 56px; }
 }
