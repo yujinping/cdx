@@ -59,7 +59,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "restart":
-		_ = stop()
+		restart()
 		if err := start(); err != nil {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
@@ -190,6 +190,16 @@ func start() error {
 		openBrowser(url)
 	}
 	return nil
+}
+
+// restart keeps the port the running instance used, so the URL handed out by
+// status stays valid across a restart.
+func restart() {
+	p := statePaths()
+	if info, ok := running(p); ok {
+		_ = os.Setenv("CDX_PORT", strconv.Itoa(info.port))
+	}
+	_ = stop()
 }
 
 func stop() error {
