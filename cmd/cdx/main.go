@@ -142,6 +142,9 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	if _, err := exec.LookPath(codexBin()); err != nil {
+		return fmt.Errorf("找不到 codex 可执行文件（%s）；请先安装 Codex CLI 或设置 CODEX_BIN", codexBin())
+	}
 	if err := rotateLog(p.log); err != nil {
 		return err
 	}
@@ -249,10 +252,7 @@ func run() error {
 	if v := os.Getenv("CODEX_WEB_SESSION"); v != "" {
 		session = v
 	}
-	bin := firstEnv("CODEX_BIN")
-	if bin == "" {
-		bin = "codex"
-	}
+	bin := codexBin()
 	cwd, err := os.Getwd()
 	if err != nil {
 		cwd = "."
@@ -414,6 +414,13 @@ func samePath(a, b string) bool {
 		return false
 	}
 	return os.SameFile(ai, bi)
+}
+
+func codexBin() string {
+	if v := firstEnv("CODEX_BIN"); v != "" {
+		return v
+	}
+	return "codex"
 }
 
 func portStart() int {

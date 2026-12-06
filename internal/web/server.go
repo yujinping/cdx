@@ -1074,7 +1074,8 @@ func Run(ctx context.Context, cfg Config) error {
 	port := cfg.Port
 	var ln net.Listener
 	var err error
-	for i := 0; i < 12; i++ {
+	samePortTries := 0
+	for attempt := 0; attempt < 60; attempt++ {
 		ln, err = net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.Bind, port))
 		if err == nil {
 			break
@@ -1082,8 +1083,16 @@ func Run(ctx context.Context, cfg Config) error {
 		if !strings.Contains(err.Error(), "address already in use") {
 			return err
 		}
+		// A just-stopped server may still be releasing the socket; retry the
+		// same port briefly before moving on.
+		if samePortTries < 8 {
+			samePortTries++
+			time.Sleep(120 * time.Millisecond)
+			continue
+		}
 		fmt.Fprintf(os.Stderr, "[codex-web] 端口 %d 被占用，尝试 %d\n", port, port+1)
 		port++
+		samePortTries = 0
 	}
 	if err != nil {
 		return err
