@@ -23,6 +23,14 @@ const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('he
 const SESSION_COOKIE = 'codex_web_session';
 const OPEN_BROWSER = process.env.CODEX_WEB_NO_OPEN !== '1';
 const DEFAULT_CWD = process.env.CODEX_WEB_CWD || os.homedir();
+/** Preferred local editor for `file:line` links; first available wins. */
+const EDITOR = (() => {
+  if (process.env.CODEX_WEB_EDITOR) return process.env.CODEX_WEB_EDITOR;
+  for (const bin of ['zed', 'code', 'cursor']) {
+    try { execFileSync('which', [bin], { stdio: 'ignore' }); return bin; } catch { /* keep looking */ }
+  }
+  return '';
+})();
 
 const STATE_DIR = process.env.CODEX_WEB_STATE_DIR || path.join(os.homedir(), '.codex-web');
 
@@ -817,6 +825,30 @@ async function handle(req, res) {
   }
 
   // ---- uploads (used for pasted / dropped images) ----
+  if (req.method === 'POST' && pathname === '/api/open') {
+    let body;
+    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
+    const raw = String(body.path || '').trim();
+    if (!raw) return sendJson(res, 400, { ok: false, error: { message: '缺少文件路径' } });
+    const cwd = body.cwd ? path.resolve(expandHome(String(body.cwd))) : process.cwd();
+    let file = expandHome(raw);
+    if (!path.isAbsolute(file)) file = path.resolve(cwd, file);
+    let stat;
+    try { stat = fs.statSync(file); } catch { return sendJson(res, 404, { ok: false, error: { message: `文件不存在：${raw}` } }); }
+    if (!stat.isFile()) return sendJson(res, 400, { ok: false, error: { message: '不是文件' } });
+    const line = Math.max(1, Math.min(Number(body.line) || 1, 10_000_000));
+    const target = `${file}:${line}`;
+    const args = EDITOR === 'zed' ? [target] : EDITOR === 'code' || EDITOR === 'cursor' ? ['-g', target] : [file];
+    try {
+      if (EDITOR) execFileSync(EDITOR, args, { stdio: 'ignore', timeout: 5000 });
+      else execFileSync('open', args, { stdio: 'ignore', timeout: 5000 });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: { message: `打开编辑器失败：${err.message}` } });
+    }
+    audit({ kind: 'file.open', path: file, line });
+    return sendJson(res, 200, { ok: true, path: file, line, editor: EDITOR || 'default' });
+  }
+
   if (req.method === 'POST' && pathname === '/api/upload') {
     const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     const ext = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }[type];

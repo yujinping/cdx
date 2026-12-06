@@ -56,6 +56,37 @@ const LS = {
 
 /* ------------------------------------------------------------------ state */
 
+/* ------------------------------------------------------- cross-tab signalling */
+const TAB_ID = (crypto.randomUUID && crypto.randomUUID()) || `tab-${Math.random().toString(36).slice(2)}`;
+const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('codex-web') : null;
+const remoteBusy = new Map(); // threadId -> last heartbeat of another tab's turn
+
+function broadcast(msg) {
+  try { bus?.postMessage({ ...msg, tab: TAB_ID, at: Date.now() }); } catch { /* ignore */ }
+}
+
+if (bus) {
+  bus.onmessage = (e) => {
+    const m = e.data;
+    if (!m || m.tab === TAB_ID) return;
+    if (m.type === 'busy' && m.threadId) {
+      remoteBusy.set(m.threadId, m.at || Date.now());
+      if (m.threadId === state.threadId && !state.running) {
+        toast('另一个标签页正在这个会话里运行，这里会只读同步显示。', 5000);
+      }
+    } else if (m.type === 'idle' && m.threadId) {
+      remoteBusy.delete(m.threadId);
+    }
+  };
+}
+
+function otherTabBusy(threadId) {
+  const at = threadId ? remoteBusy.get(threadId) : null;
+  if (!at) return false;
+  if (Date.now() - at > 10 * 60 * 1000) { remoteBusy.delete(threadId); return false; }
+  return true;
+}
+
 const state = {
   fatal: false,
   boot: null,
@@ -150,9 +181,31 @@ function showFatal(msg) {
   $('#fatal-reload')?.addEventListener('click', () => location.reload());
 }
 
+/* ------------------------------------------------------------------ theme */
+const THEME_KEY = 'theme';
+
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  LS.set(THEME_KEY, t);
+  const btn = $('#btn-theme');
+  if (btn) {
+    btn.textContent = t === 'light' ? '☀' : '☾';
+    btn.title = t === 'light' ? '切换到深色' : '切换到浅色';
+  }
+}
+
+function initTheme() {
+  const saved = LS.get(THEME_KEY, '');
+  // The inline head script already picked system preference; respect an explicit choice.
+  if (saved === 'light' || saved === 'dark') applyTheme(saved);
+  else applyTheme(document.documentElement.dataset.theme || 'dark');
+}
+
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
+  initTheme();
   const j = await api('/api/bootstrap');
   if (!j.ok) return showFatal(j.error?.message || '启动 codex app-server 失败');
   state.boot = j;
@@ -625,6 +678,7 @@ function onNotification(method, p, tid) {
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
+        broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
         updateStatus();
         maybeSendQueued();
@@ -1268,6 +1322,99 @@ async function copyText(text) {
   }
 }
 
+/**
+ * Turn a rendered markdown body's `path:line` mentions into openable links.
+ * Skips anchors, inline code and code blocks so examples stay literal.
+ */
+function linkifyFileRefs(root) {
+  if (!root) return;
+  const re = /(^|[\s(（"'`])((?:\.{0,2}\/)?[\w.@-]+(?:\/[\w.@-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|css|scss|html|json|jsonc|md|mdx|sh|bash|zsh|ya?ml|toml|sql|c|h|cpp|hpp)):(\d{1,6})\b/g;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('a, code, pre')) return NodeFilter.FILTER_REJECT;
+      re.lastIndex = 0;
+      return re.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let m;
+    re.lastIndex = 0;
+    while ((m = re.exec(text))) {
+      const start = m.index + m[1].length;
+      if (start > last) frag.appendChild(document.createTextNode(text.slice(last, start)));
+      const a = document.createElement('a');
+      a.className = 'fileref';
+      a.href = '#';
+      a.dataset.file = m[2];
+      a.dataset.line = m[3];
+      a.textContent = `${m[2]}:${m[3]}`;
+      a.title = '在编辑器中打开';
+      frag.appendChild(a);
+      last = start + m[0].length - m[1].length;
+    }
+    if (!last) continue;
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  }
+}
+
+async function openFileRef(file, line) {
+  try {
+    const j = await api('/api/open', { path: file, line: Number(line) || 1, cwd: state.cwd });
+    toast(j.editor === 'default' ? `已用默认程序打开 ${j.path}` : `已在 ${j.editor} 中打开 ${file}:${line}`, 4000);
+  } catch (err) {
+    toast(err.message || '打开文件失败');
+  }
+}
+
+/** Locate the turn that owns a message, so editing can fork right before it. */
+async function resolveTurnForItem(item) {
+  if (item._turnId) return { turnId: item._turnId, prevTurnId: item._prevTurnId ?? null };
+  if (!state.threadId) return null;
+  const turns = await fetchThreadHistory(state.threadId);
+  for (let i = 0; i < turns.length; i++) {
+    if ((turns[i].items || []).some((x) => x.id === item.id)) {
+      return { turnId: turns[i].id, prevTurnId: i > 0 ? turns[i - 1].id : null };
+    }
+  }
+  return null;
+}
+
+async function editAndResend(item) {
+  if (state.running) { toast('等当前回合结束再编辑'); return; }
+  const text = (item.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  if (!text.trim()) { toast('这条消息没有可编辑的文本'); return; }
+  if (!state.threadId) return;
+  let loc;
+  try { loc = await resolveTurnForItem(item); } catch (err) { toast(err.message || '读取会话失败'); return; }
+  if (!loc) { toast('找不到这条消息对应的回合'); return; }
+  try {
+    if (loc.prevTurnId) {
+      const j = await api('/api/threads/fork', { threadId: state.threadId, lastTurnId: loc.prevTurnId });
+      const id = j.result?.thread?.id;
+      if (!id) throw new Error('分叉失败：没有返回新会话');
+      await resumeThread(id, { silent: true, keepDraft: true });
+    } else {
+      // Editing the very first message: start clean instead of forking an empty thread.
+      newThread();
+    }
+    const input = $('#input');
+    input.value = text;
+    autosize();
+    input.focus();
+    await send();
+    toast('已回到这条消息之前，正在重新发送', 4000);
+  } catch (err) {
+    toast(err.message || '编辑重发失败');
+  }
+}
+
 async function exportThread(id) {
   let thread;
   if (id === state.threadId) {
@@ -1335,8 +1482,16 @@ function rebuildFromThread(thread) {
   state.items.clear();
   state.order = [];
   $('#messages').innerHTML = '';
-  for (const turn of thread.turns || []) {
-    for (const item of turn.items || []) upsertItem(item, { final: item.status !== 'inProgress' });
+  const turns = thread.turns || [];
+  for (let ti = 0; ti < turns.length; ti++) {
+    const turn = turns[ti];
+    const prevTurnId = ti > 0 ? turns[ti - 1].id : null;
+    for (const item of turn.items || []) {
+      upsertItem(item, { final: item.status !== 'inProgress' });
+      // Remember where this item sits so "编辑并重发" can fork just before it.
+      const stored = state.items.get(item.id);
+      if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
+    }
   }
   rebuilding = false;
   updateEmpty();
@@ -1434,7 +1589,7 @@ function paintItem(it, force = false) {
       const content = it.content || [];
       const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
       const media = content.filter((c) => c.type !== 'text').map(userMediaHtml).join('');
-      node.innerHTML = `<div class="msg-role">你</div><div class="msg-body">${esc(text).replace(/\n/g, '<br>')}${media}</div>`;
+      node.innerHTML = `<div class="msg-role">你 <button type="button" class="mini edit-msg" data-edit-msg title="回到这条消息之前并重新发送">编辑</button></div><div class="msg-body">${esc(text).replace(/\n/g, '<br>')}${media}</div>`;
       break;
     }
     case 'agentMessage': {
@@ -1452,6 +1607,7 @@ function paintItem(it, force = false) {
       } else if (body._text !== text || body.classList.contains('streaming')) {
         body.classList.remove('streaming');
         body.innerHTML = renderMarkdown(text);
+        linkifyFileRefs(body);
         body._text = text;
       }
       break;
@@ -2111,6 +2267,11 @@ async function send() {
     return;
   }
 
+  if (otherTabBusy(state.threadId)) {
+    toast('另一个标签页正在这个会话里运行，等它结束后再发。');
+    return;
+  }
+
   if (state.running) {
     state.queue.push({ text, images });
     inputEl.value = '';
@@ -2133,6 +2294,8 @@ async function send() {
 
 async function startTurn(msg) {
   state.running = true;
+  // Tell other tabs this thread is in use so they do not send a competing turn.
+  broadcast({ type: 'busy', threadId: state.threadId });
   updateStatus();
   const perm = permissionPreset(state.ddPerm.value);
   const settings = {
@@ -2324,6 +2487,9 @@ function wireUI() {
     }
   });
 
+  $('#btn-theme')?.addEventListener('click', () => {
+    applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+  });
   $('#btn-send').addEventListener('click', send);
   $('#btn-stop').addEventListener('click', stop);
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
@@ -2483,6 +2649,18 @@ function wireUI() {
     if (copyBtn) {
       const code = copyBtn.closest('.code-block-inner')?.querySelector('code');
       if (code) copyText(code.textContent).then(() => toast('已复制代码'));
+      return;
+    }
+    const editBtn = e.target.closest('[data-edit-msg]');
+    if (editBtn) {
+      const item = state.items.get(editBtn.closest('.item')?.dataset.id);
+      if (item) editAndResend(item);
+      return;
+    }
+    const fileRef = e.target.closest('a.fileref');
+    if (fileRef) {
+      e.preventDefault();
+      openFileRef(fileRef.dataset.file, fileRef.dataset.line);
       return;
     }
     const copyMsg = e.target.closest('[data-copy-msg]');

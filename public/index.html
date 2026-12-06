@@ -3,7 +3,17 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="color-scheme" content="dark" />
+<meta name="color-scheme" content="dark light" />
+<script>
+  // Apply the saved theme before first paint to avoid a flash.
+  (function () {
+    try {
+      var t = JSON.parse(localStorage.getItem('codex-web:theme') || '"system"');
+      var dark = t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    } catch (e) { /* ignore */ }
+  })();
+</script>
 <title>Codex Web</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="/style.css" />
@@ -15,6 +25,7 @@
       <span class="dot" aria-hidden="true"></span>
       <span>Codex Web</span>
       <span class="ver" id="ver">local</span>
+      <button id="btn-theme" class="mini theme-btn" title="切换深浅色" aria-label="切换深浅色">☾</button>
       <button id="btn-sidebar-close" class="mini only-mobile" title="收起侧栏" aria-label="收起侧栏">✕</button>
     </div>
 
