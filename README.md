@@ -72,7 +72,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 - **移除工作区**：鼠标移到工作区行上，点右侧「✕」。只从列表移除，不删目录、不删会话
 - **发送**：Enter 发送，Shift+Enter 换行，`Cmd/Ctrl+Enter` 也可以发送
 - **排队**：回合运行中按 Enter 会把消息放入队列，本轮结束后自动发送；点队列上的「✕」可移除
-- **停止**：回合运行中，右下角「■ 停止」；快捷键 `Cmd/Ctrl+.`
+- **停止**：回合运行中，输入框右下角的发送按钮会变成「■」停止键；快捷键 `Cmd/Ctrl+.`
 - **@ 文件**：输入 `@` 会弹出当前工作区的文件列表（优先用 `git ls-files`），`↑/↓` 选择、`Enter`/`Tab` 插入；`Esc` 关闭
 - **步骤条**：多轮对话后，会话区右侧会出现一列短横线，每条代表一轮。鼠标悬停显示这一轮的提问和回答摘要；点击跳到该轮；当前阅读位置对应的横线会加亮
 
@@ -103,7 +103,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 
 - 侧栏可以整体收起：点标题栏右侧的 **«**，侧栏收成左上角一枚胶囊，再点胶囊展开；状态保存在本机
 - 拖动侧栏右边缘可以调宽（最小 240px），双击边缘恢复默认 288px；拖到太窄时会自动停在最小宽度
-- 左下角显示 API Key 和连接状态；不再内置终端和设置面板——需要终端或改 Codex 配置时，直接用系统终端 / `~/.codex/config.toml`
+- 左下角显示 Codex CLI 版本和连接状态；API Key 正常时不占位，只有缺少 Key 或登录状态未知时才出现提示徽章。不再内置终端和设置面板——需要终端或改 Codex 配置时，直接用系统终端 / `~/.codex/config.toml`
 
 ### 主题与多标签
 
@@ -143,7 +143,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 - 流式回答原地更新文本，不逐字重建卡片
 - 文件改动按文件折叠，带新旧行号和 diff 着色
 - 代码块、消息、命令卡片都有复制按钮
-- 显示当前会话累计 token / 上下文窗口，以及账号配额
+- 输入框下方显示本会话上下文占比与生成速度；账号配额以徽章形式显示（接口返回时）
 - 点击消息里的图片可以放大预览
 
 ### 快捷键
@@ -176,7 +176,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
   2. 把浏览器操作（新建会话、发消息、停止、审批结果、会话管理）转成 JSON-RPC 请求
   3. 没配置 `CODEX_API_KEY` 时，自动从 `~/.zshrc` 读 `export CODEX_API_KEY=...` 传给它
   4. 子进程崩溃后按指数退避自动重启；SSE 断线重连后前端会重新同步会话状态和待审批请求
-- 前端是纯静态三件套（`public/index.html`、`style.css`、`app.js`）+ 一个纯函数 Markdown 渲染模块 `public/md.js`，没有构建步骤
+- 前端是纯静态文件，没有构建步骤：`public/index.html`、`style.css`、`app.js`，加上纯函数模块 `md.js`（Markdown/diff/ANSI）、`changes.js`（变更汇总）、`permissions.js`（权限预设）、`sse-worker.js`（多标签共享一条 SSE）
 - 访问令牌每次启动随机生成；API 请求校验 `X-Auth-Token`、会话 Cookie，并校验 Host / Origin / `X-Codex-Web` 头
 
 ## 安全模型
@@ -225,18 +225,19 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 
 ```bash
 npm run check   # 语法检查
-npm test        # 22 项：安全、RPC、审批、文件补全、Markdown（假 app-server，不需要真实模型）
+npm test        # 34 项：安全、RPC、审批、文件补全、Markdown、变更汇总、界面结构（假 app-server，不需要真实模型）
 ```
 
 Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便于回溯。
 
 测试使用 `test/fake-codex.mjs` 模拟 `codex app-server`，覆盖鉴权、CSRF、RPC 白名单、审批闭环与审计、
-工作区持久化、图片上传、会话重命名/归档等流程，不需要真实模型。
+工作区持久化、会话重命名/归档/分叉、图片上传、文件补全、变更汇总、权限预设与界面结构等流程，
+不需要真实模型。
 
 ## 已知限制
 
 - 单用户、单 app-server 子进程；多标签页共享同一个会话进程，仍不建议两个标签同时操作同一会话
-- 只做了中文界面，没有 i18n；没有浅色主题
+- 只做了中文界面，没有 i18n；浅色主题已支持，但没有独立的主题编辑器
 - MCP elicitation 只支持拒绝/取消，复杂的表单请求建议到 CLI 里处理
 - 历史一次最多加载 3000 个 turn（30 页 × 100），足够日常使用
 - Linux 下自动打开浏览器依赖 `xdg-open`；Windows 未做专门测试
@@ -252,7 +253,10 @@ codex-web/
 │   ├── index.html
 │   ├── style.css
 │   ├── app.js              # 前端状态 / SSE / 渲染 / 审批 / 会话管理
-│   └── md.js               # Markdown / diff / ANSI 纯函数渲染器
+│   ├── md.js               # Markdown / diff / ANSI 纯函数渲染器
+│   ├── changes.js          # 会话文件变更汇总（纯函数）
+│   ├── permissions.js      # 权限三档预设与 sandbox/approval 映射
+│   └── sse-worker.js       # 多标签共享一条 EventSource
 ├── test/                   # node:test 单元 + 集成测试
 ├── package.json
 └── README.md
