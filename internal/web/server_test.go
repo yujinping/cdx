@@ -1,0 +1,418 @@
+package web
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yujinping/cdx/internal/appserver"
+)
+
+const fakeCodex = `#!/usr/bin/env python3
+import json, sys, os
+marker = os.environ.get("FAKE_MARKER", "/tmp/fake-marker")
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    msg = json.loads(line)
+    if "method" not in msg:
+        # a response to our server request
+        if msg.get("id") == 900:
+            open(marker, "w").write(json.dumps(msg))
+        continue
+    rid = msg.get("id")
+    method = msg["method"]
+    if method == "initialize":
+        send({"id": rid, "result": {"userAgent": "fake-codex/1", "codexHome": "/tmp/fake-home", "platformFamily": "unix", "platformOs": "macos"}})
+    elif method == "model/list":
+        send({"id": rid, "result": {"data": [
+            {"id": "m1", "model": "m1", "displayName": "Fake One", "description": "d", "hidden": False, "isDefault": True, "defaultReasoningEffort": "high", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
+            {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True}
+        ]}})
+    elif method == "config/read":
+        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider"}}})
+    elif method == "account/read":
+        send({"id": rid, "result": {"account": None, "requiresOpenaiAuth": False}})
+    elif method == "account/rateLimits/read":
+        send({"id": rid, "result": {"rateLimits": None}})
+    elif method == "thread/list":
+        send({"id": rid, "result": {"data": [{"id": "t1", "name": "测试会话", "preview": "hi", "cwd": "/tmp", "updatedAt": 1, "createdAt": 1, "status": {"type": "idle"}}], "nextCursor": None}})
+    elif method == "thread/start":
+        send({"id": rid, "result": {"thread": {"id": "t1", "name": "", "preview": "", "cwd": "/tmp", "status": {"type": "idle"}, "turns": [], "createdAt": 1, "updatedAt": 1}, "model": "m1", "cwd": "/tmp", "approvalPolicy": "never", "sandbox": "danger-full-access"}})
+    elif method == "turn/start":
+        send({"id": rid, "result": {"turn": {"id": "turn1", "status": "inProgress", "items": []}}})
+        send({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "turn1", "status": "inProgress"}}})
+        send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "a1", "delta": "收到"}})
+        sys.stdout.flush()
+        send({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "c1", "command": "curl http://example.com", "cwd": "/tmp", "reason": "network"}})
+    elif method == "turn/interrupt":
+        send({"id": rid, "result": {}})
+    else:
+        send({"id": rid, "error": {"code": -32601, "message": "unknown method " + method}})
+`
+
+func fakeBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "fake-codex")
+	if err := os.WriteFile(p, []byte(fakeCodex), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newServer(t *testing.T) (*Server, *httptest.Server, string) {
+	t.Helper()
+	bin := fakeBin(t)
+	state := t.TempDir()
+	cwd := t.TempDir()
+	public := os.DirFS(filepath.Join("..", "..", "public"))
+	client := appserver.New(bin, "0.6.0")
+	s := New(Config{
+		Version: "0.6.0", Token: "tok-123", SessionID: "sess-456",
+		Bind: "127.0.0.1", Port: 5299, CWD: cwd, StateDir: state,
+		Public: public, Client: client,
+	})
+	ts := httptest.NewServer(s)
+	s.port = portFromURL(ts.URL)
+	t.Cleanup(func() { ts.Close(); client.Close() })
+	return s, ts, state
+}
+
+func portFromURL(u string) int {
+	var host string
+	if i := strings.LastIndex(u, ":"); i >= 0 {
+		host = u[i+1:]
+	}
+	var p int
+	fmt.Sscanf(host, "%d", &p)
+	return p
+}
+
+func request(t *testing.T, ts *httptest.Server, method, path string, body any, headers map[string]string) *http.Response {
+	t.Helper()
+	var rdr *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	} else {
+		rdr = bytes.NewReader(nil)
+	}
+	req, err := http.NewRequest(method, ts.URL+path, rdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("X-Auth-Token", "tok-123")
+	req.Header.Set("X-Codex-Web", "1")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func decode(t *testing.T, res *http.Response) map[string]any {
+	t.Helper()
+	defer res.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out
+}
+
+func TestSecurityAndStatic(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	// No token → 401.
+	res, err := http.Get(ts.URL + "/api/bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 401 {
+		t.Fatalf("bootstrap without token = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	// Wrong Host → 421.
+	req, _ := http.NewRequest("GET", ts.URL+"/api/health", nil)
+	req.Host = "evil.example"
+	req.Header.Set("X-Auth-Token", "tok-123")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 421 {
+		t.Fatalf("bad host = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	// Document request with a token sets a cookie and redirects to a clean URL.
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err = noRedirect.Get(ts.URL + "/?token=tok-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 302 {
+		t.Fatalf("token redirect = %d", res.StatusCode)
+	}
+	if loc := res.Header.Get("Location"); strings.Contains(loc, "token") || loc != "/" {
+		t.Fatalf("location = %q", loc)
+	}
+	cookie := ""
+	for _, c := range res.Cookies() {
+		if c.Name == "codex_web_session" {
+			cookie = c.Value
+		}
+	}
+	res.Body.Close()
+	if cookie != "sess-456" {
+		t.Fatalf("cookie = %q", cookie)
+	}
+
+	// Cookie auth works.
+	req, _ = http.NewRequest("GET", ts.URL+"/api/health", nil)
+	req.AddCookie(&http.Cookie{Name: "codex_web_session", Value: "sess-456"})
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("cookie health = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	// POST without the CSRF header → 403.
+	req, _ = http.NewRequest("POST", ts.URL+"/api/rpc", strings.NewReader(`{}`))
+	req.Header.Set("X-Auth-Token", "tok-123")
+	req.Header.Set("Content-Type", "application/json")
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 403 {
+		t.Fatalf("csrf = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	// Static file is served with CSP.
+	res, err = http.Get(ts.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 200 || res.Header.Get("Content-Security-Policy") == "" {
+		t.Fatalf("app.js = %d csp=%q", res.StatusCode, res.Header.Get("Content-Security-Policy"))
+	}
+	res.Body.Close()
+
+	// Traversal never serves server.go.
+	res, err = http.Get(ts.URL + "/..%2f..%2fserver.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode == 200 {
+		t.Fatalf("traversal leaked a file")
+	}
+	res.Body.Close()
+}
+
+func TestBootstrapAndThreads(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status %d", res.StatusCode)
+	}
+	b := decode(t, res)
+	if b["version"] != "0.6.0" || b["provider"] != "fake-provider" || b["defaultModel"] != "m1" {
+		t.Fatalf("bootstrap = %#v", b)
+	}
+	models, _ := b["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("hidden model leaked: %#v", b["models"])
+	}
+
+	res = request(t, ts, "GET", "/api/threads?limit=5", nil, nil)
+	tb := decode(t, res)
+	if tb["ok"] != true {
+		t.Fatalf("threads = %#v", tb)
+	}
+	data, _ := tb["data"].([]any)
+	if len(data) != 1 {
+		t.Fatalf("threads data = %#v", tb["data"])
+	}
+}
+
+func TestRPCWhitelistAndApprovals(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "POST", "/api/rpc", map[string]any{"method": "command/exec", "params": map[string]any{}}, nil)
+	if res.StatusCode != 403 {
+		t.Fatalf("rpc whitelist = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res = request(t, ts, "POST", "/api/rpc", map[string]any{"method": "thread/start", "params": map[string]any{"cwd": "/tmp"}}, nil)
+	r := decode(t, res)
+	if r["ok"] != true {
+		t.Fatalf("thread/start = %#v", r)
+	}
+
+	res = request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method": "turn/start",
+		"params": map[string]any{"threadId": "t1", "input": []any{map[string]any{"type": "text", "text": "hi"}}},
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("turn/start = %#v", r)
+	}
+
+	// Wait for the fake server's approval request to reach us.
+	deadline := time.Now().Add(5 * time.Second)
+	var pending []any
+	for time.Now().Before(deadline) {
+		res = request(t, ts, "GET", "/api/pending", nil, nil)
+		p := decode(t, res)
+		pending, _ = p["pending"].([]any)
+		if len(pending) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending = %#v", pending)
+	}
+	reqObj, _ := pending[0].(map[string]any)
+	if reqObj["method"] != "item/commandExecution/requestApproval" || reqObj["threadId"] != "t1" {
+		t.Fatalf("request = %#v", reqObj)
+	}
+
+	res = request(t, ts, "POST", "/api/respond", map[string]any{"id": 900, "result": map[string]any{"decision": "accept"}}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("respond = %#v", r)
+	}
+	res = request(t, ts, "POST", "/api/respond", map[string]any{"id": 900, "result": map[string]any{}}, nil)
+	if res.StatusCode != 409 {
+		t.Fatalf("duplicate respond = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	res = request(t, ts, "GET", "/api/pending", nil, nil)
+	if p := decode(t, res); len(p["pending"].([]any)) != 0 {
+		t.Fatalf("pending after respond = %#v", p["pending"])
+	}
+}
+
+func TestSSEHello(t *testing.T) {
+	_, ts, _ := newServer(t)
+	req, _ := http.NewRequest("GET", ts.URL+"/api/events", nil)
+	req.Header.Set("X-Auth-Token", "tok-123")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("content-type = %q", ct)
+	}
+	reader := bufio.NewReader(res.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(line, "retry:") {
+		t.Fatalf("first line = %q", line)
+	}
+	for i := 0; i < 6; i++ {
+		line, _ = reader.ReadString('\n')
+		if strings.Contains(line, `"type":"hello"`) {
+			break
+		}
+	}
+	if !strings.Contains(line, `"type":"hello"`) || !strings.Contains(line, `"version":"0.6.0"`) {
+		t.Fatalf("hello = %q", line)
+	}
+}
+
+func TestWorkspacesAndUpload(t *testing.T) {
+	_, ts, state := newServer(t)
+	dir := t.TempDir()
+
+	res := request(t, ts, "POST", "/api/workspaces", map[string]any{"op": "add", "path": dir}, nil)
+	w := decode(t, res)
+	if w["ok"] != true {
+		t.Fatalf("add workspace = %#v", w)
+	}
+	res = request(t, ts, "GET", "/api/workspaces", nil, nil)
+	list := decode(t, res)
+	ws, _ := list["workspaces"].([]any)
+	if len(ws) != 1 {
+		t.Fatalf("workspaces = %#v", list)
+	}
+
+	res = request(t, ts, "POST", "/api/workspaces", map[string]any{"op": "remove", "path": dir}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("remove = %#v", r)
+	}
+	if _, err := os.Stat(filepath.Join(state, "workspaces.json")); err != nil {
+		t.Fatalf("workspaces.json missing: %v", err)
+	}
+
+	// Upload + fetch.
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	req, _ := http.NewRequest("POST", ts.URL+"/api/upload", bytes.NewReader(png))
+	req.Header.Set("Content-Type", "image/png")
+	req.Header.Set("X-Auth-Token", "tok-123")
+	req.Header.Set("X-Codex-Web", "1")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := decode(t, res)
+	if up["ok"] != true {
+		t.Fatalf("upload = %#v", up)
+	}
+	rel, _ := up["url"].(string)
+	res = request(t, ts, "GET", rel, nil, nil)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("upload fetch = %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	res.Body.Close()
+
+	req, _ = http.NewRequest("POST", ts.URL+"/api/upload", strings.NewReader("nope"))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Auth-Token", "tok-123")
+	req.Header.Set("X-Codex-Web", "1")
+	res, _ = http.DefaultClient.Do(req)
+	if res.StatusCode != 415 {
+		t.Fatalf("bad upload = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestShutdownEndpoint(t *testing.T) {
+	s, ts, _ := newServer(t)
+	res := request(t, ts, "POST", "/api/shutdown", map[string]any{}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("shutdown = %#v", r)
+	}
+	select {
+	case <-s.stop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stop channel was not closed")
+	}
+}

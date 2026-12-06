@@ -1,55 +1,60 @@
-# Codex Web — 给 Codex CLI 的本地网页 GUI
+# Codex Web — 给 Codex CLI 的本地网页 GUI（Go 版）
 
 官方 Codex 桌面版从 2026 年 8 月起要求 macOS 13+，macOS 12 装不上新版。
 这个项目用 Codex CLI 自带的 `codex app-server`（官方 JSON-RPC 接口）套了一个**本地网页界面**：
 浏览器里聊天、跑命令、看 diff、审批操作，和桌面版 GUI 的用法基本一致。
 
-- 不依赖任何 npm 包，只用 Node.js 内置模块
-- 只监听 `127.0.0.1`，带随机访问令牌
+- **单个 Go 二进制 `cdx`**：自带 `start / stop / restart / status`，不再需要 Node.js 或 `cdx.sh`
+- 前端是纯静态文件，没有构建步骤、没有 npm 依赖
+- 只监听 `127.0.0.1`，带随机访问令牌和 HttpOnly Cookie
 - 会话仍然是 Codex 自己的会话，存在 `~/.codex`，可以和 CLI 互相 `codex resume`
 - macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）
 
-当前版本：**0.5.2**。支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、命令输出默认折叠、底栏上下文占比与生成速度，以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
+当前版本：**0.6.0**（Go 重写，功能与 0.5.2 的 Node 实现对齐）。
+支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、命令输出默认折叠、底栏上下文占比与生成速度，
+以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
 
 ## 前置条件
 
 1. 已安装 Codex CLI：`codex --version` 能输出版本（本项目在 `codex-cli 0.174.0` 上开发）
-2. Node.js 18+：`node --version`
-3. 模型能正常用：在终端里跑一次 `codex exec "你好"` 能出结果
+2. 模型能正常用：在终端里跑一次 `codex exec "你好"` 能出结果
    （若用自定义 provider，确保 `CODEX_API_KEY` 等环境变量在 shell 里已 `export`；也可以用 `codex login` 登录）
+3. 只有**自己编译**时才需要 Go 1.21+；直接运行编译好的 `cdx` 不需要 Node、Go 或任何运行时
 
-## 启动
+## 编译与启动
 
 ```bash
 cd codex-web
-./cdx.sh start
+go build -o cdx ./cmd/cdx
+./cdx start
 ```
 
 常用命令：
 
 ```bash
-./cdx.sh start     # 后台启动，就绪后自动打开浏览器
-./cdx.sh status    # 查看是否在运行、当前地址和日志位置
-./cdx.sh restart   # 重启（改了 server.mjs 之后用；令牌和会话 Cookie 不变）
-./cdx.sh stop      # 停止
+./cdx start     # 后台启动，就绪后自动打开浏览器
+./cdx status    # 查看是否在运行、当前端口和地址
+./cdx restart   # 重启（令牌和会话 Cookie 不变）
+./cdx stop      # 停止
+./cdx run       # 前台运行，调试用，Ctrl+C 退出
 ```
 
-启动脚本会先检查 `node`、`codex` 和 API Key，在后台拉起服务，等端口就绪后再打开浏览器；
-终端里同时打印网址。运行状态都在 `~/.codex-web/`：
+`cdx start` 会把自己 fork 成后台进程，日志写到 `~/.codex-web/cdx.log`，等端口就绪后再打开浏览器。
+运行状态都在 `~/.codex-web/`：
 
 | 文件 | 作用 |
 | --- | --- |
-| `cdx.pid` | 当前服务进程号，`stop`/`status` 靠它 |
+| `cdx.pid` | 当前服务进程号，`stop`/`status` 靠它判断 |
+| `cdx.port` | 实际监听端口（5299 被占用时会自动往后试） |
+| `cdx.exe` | 启动它的二进制路径，防止误停别的进程 |
 | `cdx.log` | 服务日志，启动失败先看这里：`tail -n 50 ~/.codex-web/cdx.log` |
 | `token` | 访问令牌，首次运行自动生成，之后一直复用 |
+| `session-id` | 会话 Cookie 密钥，重启后浏览器不掉线 |
 
-想换令牌就删掉 `~/.codex-web/token` 再 `./cdx.sh restart`；旧链接随即失效。
+想换令牌就删掉 `~/.codex-web/token` 再 `./cdx restart`；旧链接随即失效。
 
-也可以前台运行（调试用，Ctrl+C 退出）：
-
-```bash
-npm start
-```
+从 Node 版迁移：先在旧目录 `./cdx.sh stop`，再编译并 `./cdx start`。状态目录、令牌、会话 Cookie
+都沿用 `~/.codex-web`，已登录的浏览器不需要重新打开。
 
 启动后浏览器会自动打开；网址形如：
 
@@ -59,8 +64,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 
 打开带 `?token=` 的地址后，服务端会校验令牌、种下一个 `HttpOnly` 的会话 Cookie，
 然后 302 跳到干净的 `http://127.0.0.1:5299/`。之后地址栏、浏览历史、截图里都不再有 token；
-刷新或新开标签页只要 Cookie 还在（7 天有效）就能直接访问。会话密钥存在
-`~/.codex-web/session-id`，`restart` 不会让已登录的浏览器掉线。
+刷新或新开标签页只要 Cookie 还在（7 天有效）就能直接访问。
 
 ## 用法
 
@@ -168,15 +172,19 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 ## 工作方式
 
 ```
-浏览器  ──HTTP/SSE──▶  server.mjs  ──stdio JSONL──▶  codex app-server  ──▶  模型
+浏览器  ──HTTP/SSE──▶  cdx（Go）  ──stdio JSONL──▶  codex app-server  ──▶  模型
 ```
 
-- `server.mjs` 启动 `codex app-server` 子进程，做四件事：
+- `cdx` 启动 `codex app-server` 子进程，做四件事：
   1. 把 app-server 的通知（流式文本、命令输出、审批请求、token 用量）通过 SSE 推给浏览器
   2. 把浏览器操作（新建会话、发消息、停止、审批结果、会话管理）转成 JSON-RPC 请求
   3. 没配置 `CODEX_API_KEY` 时，自动从 `~/.zshrc` 读 `export CODEX_API_KEY=...` 传给它
   4. 子进程崩溃后按指数退避自动重启；SSE 断线重连后前端会重新同步会话状态和待审批请求
-- 前端是纯静态文件，没有构建步骤：`public/index.html`、`style.css`、`app.js`，加上纯函数模块 `md.js`（Markdown/diff/ANSI）、`changes.js`（变更汇总）、`permissions.js`（权限预设）、`sse-worker.js`（多标签共享一条 SSE）
+- Go 侧模块：`cmd/cdx`（CLI/守护进程）、`internal/appserver`（JSONL 协议客户端）、
+  `internal/web`（HTTP/SSE/安全/文件与工作区）、`internal/version`
+- 前端是纯静态文件，没有构建步骤：`public/index.html`、`style.css`、`app.js`，加上纯函数模块
+  `md.js`（Markdown/diff/ANSI）、`changes.js`（变更汇总）、`permissions.js`（权限预设）、
+  `sse-worker.js`（多标签共享一条 SSE）
 - 访问令牌每次启动随机生成；API 请求校验 `X-Auth-Token`、会话 Cookie，并校验 Host / Origin / `X-Codex-Web` 头
 
 ## 安全模型
@@ -194,45 +202,49 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 
 | 变量 | 作用 |
 | --- | --- |
-| `PORT` | 起始端口，默认 5299，占用时自动往后试 |
-| `CODEX_WEB_TOKEN` | 固定访问令牌（默认随机生成） |
-| `CODEX_WEB_STATE_DIR` | 状态目录，默认 `~/.codex-web` |
-| `CODEX_WEB_CWD` | 新对话的默认目录，默认 `$HOME` |
-| `CODEX_WEB_HOST` | 绑定地址，默认 `127.0.0.1`（不建议改） |
-| `CODEX_WEB_NO_OPEN=1` | 不自动打开浏览器 |
+| `CDX_PORT` / `PORT` | 起始端口，默认 5299，占用时自动往后试 |
+| `CDX_BIND` / `CODEX_WEB_HOST` | 绑定地址，默认 `127.0.0.1`（不建议改） |
+| `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` | 状态目录，默认 `~/.codex-web` |
+| `CODEX_WEB_TOKEN` | 固定访问令牌（默认随机生成并复用） |
+| `CDX_NO_OPEN=1` / `CODEX_WEB_NO_OPEN=1` | 不自动打开浏览器 |
 | `CODEX_BIN` | `codex` 可执行文件路径 |
 
 ## 常见问题
 
-**端口被占用**：默认 5299，会自动往后试 5300、5301…；也可 `PORT=5000 ./cdx.sh start`
+**端口被占用**：默认 5299，会自动往后试 5300、5301…；也可 `CDX_PORT=5000 ./cdx start`
 
-**提示「缺少 CODEX_API_KEY」**：脚本会自动从 `~/.zshrc` 读取 `export CODEX_API_KEY=...`；也可以在启动它的终端里先 `export CODEX_API_KEY=...` 再 `./cdx.sh start`；
-或者确认 `~/.zshrc` 里有 `export CODEX_API_KEY="..."`。用 ChatGPT 登录的话底部会显示「已登录 · 邮箱」。
+**提示「缺少 CODEX_API_KEY」**：二进制会自动从 `~/.zshrc` 读取 `export CODEX_API_KEY=...`；
+也可以在启动它的终端里先 `export CODEX_API_KEY=...` 再 `./cdx start`。用 ChatGPT 登录的话底部会显示「已登录 · 邮箱」。
 
-**浏览器显示 401 / 「访问令牌无效或会话已过期」**：Cookie 过期（7 天）或令牌被换过，用 `./cdx.sh status` 打印的完整网址重新打开一次即可。页面检测到 401 会直接提示，不会无限转圈。
+**浏览器显示 401 / 「访问令牌无效或会话已过期」**：Cookie 过期（7 天）或令牌被换过，
+用 `./cdx status` 打印的完整网址重新打开一次即可。页面检测到 401 会直接提示，不会无限转圈。
 
-**服务端重启后页面一直「重连中…」**：页面会在 2 秒内探测 `/api/health`，如果是令牌失效会切到错误页；否则 EventSource 会自动重连并重新同步。用 `./cdx.sh restart` 重启时 Cookie 会保留，不需要重新打开。
+**服务端重启后页面一直「重连中…」**：页面会在 2 秒内探测 `/api/health`，如果是令牌失效会切到错误页；
+否则 EventSource 会自动重连并重新同步。`./cdx restart` 会保留 Cookie，不需要重新打开。
 
 **改了前端没生效**：服务端对静态文件禁用缓存（`no-store`），刷新即可；必要时 Cmd+Shift+R。
+
+**改了 Go 代码怎么生效**：重新 `go build -o cdx ./cmd/cdx`，再 `./cdx restart`。
 
 **会话列表是空的**：`thread/list` 只列当前 `~/.codex` 里的会话；换个 `CODEX_HOME` 启动的 CLI 会话不在这里。
 
 **和 CLI 同时用一个会话**：可以，但不建议同时向同一个会话发消息；网页端刷新后会从服务端补齐历史。
 
-**能否开机自启**：可以自己加 LaunchAgent，在项目目录执行 `./cdx.sh start`；`CODEX_API_KEY` 写进 `~/.zshrc` 即可，脚本会读取。
+**能否开机自启**：可以自己加 LaunchAgent，在项目目录执行 `/绝对路径/cdx start`；
+`CODEX_API_KEY` 写进 `~/.zshrc` 即可，二进制会读取。
 
 ## 开发与测试
 
 ```bash
-npm run check   # 语法检查
-npm test        # 34 项：安全、RPC、审批、文件补全、Markdown、变更汇总、界面结构（假 app-server，不需要真实模型）
+go vet ./...
+go test ./...   # 安全、CSRF、Cookie、Host/Origin、RPC 白名单、审批闭环、工作区、上传、SSE 首帧
 ```
 
-Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便于回溯。
+测试会用临时目录里的假 `codex app-server`（Python 脚本）跑完整 HTTP 流程，不需要真实模型。
+前端相关测试仍保留在 `test/`（Node 版历史测试，供对照）。
 
-测试使用 `test/fake-codex.mjs` 模拟 `codex app-server`，覆盖鉴权、CSRF、RPC 白名单、审批闭环与审计、
-工作区持久化、会话重命名/归档/分叉、图片上传、文件补全、变更汇总、权限预设与界面结构等流程，
-不需要真实模型。
+Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便于回溯。
+当前分支 `go-rewrite` 是 Go 重写版；`master` 保留 0.5.2 的 Node 实现。
 
 ## 已知限制
 
@@ -246,9 +258,11 @@ Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便�
 
 ```
 codex-web/
-├── server.mjs              # 本地服务：app-server 桥接 + SSE + 静态文件 + 安全校验
-├── server/lib/security.mjs # Host/Origin/Cookie 等纯函数
-├── cdx.sh                  # 管理脚本：start / stop / restart / status
+├── cmd/cdx/main.go         # CLI：start / stop / restart / status / run，守护进程与状态文件
+├── internal/appserver/     # codex app-server JSONL 客户端：RPC、通知、审批、重启
+├── internal/web/           # HTTP/SSE、安全校验、文件/工作区、上传、审计
+├── internal/version/       # 版本号（可用 -ldflags 覆盖）
+├── assets.go               # go:embed public/
 ├── public/
 │   ├── index.html
 │   ├── style.css
@@ -257,7 +271,8 @@ codex-web/
 │   ├── changes.js          # 会话文件变更汇总（纯函数）
 │   ├── permissions.js      # 权限三档预设与 sandbox/approval 映射
 │   └── sse-worker.js       # 多标签共享一条 EventSource
-├── test/                   # node:test 单元 + 集成测试
-├── package.json
+├── server.mjs              # 0.5.2 Node 实现（保留对照，分支后续移除）
+├── test/                   # Node 版历史测试
+├── go.mod
 └── README.md
 ```

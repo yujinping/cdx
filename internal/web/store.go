@@ -1,0 +1,447 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Store owns everything the server persists under ~/.codex-web (or
+// CODEX_WEB_STATE_DIR), plus the read-only filesystem helpers.
+type Store struct {
+	StateDir   string
+	DefaultCWD string
+	Home       string
+	Editor     string
+	mu         sync.Mutex
+}
+
+func NewStore(stateDir, defaultCWD, editor string) *Store {
+	home, _ := os.UserHomeDir()
+	return &Store{StateDir: stateDir, DefaultCWD: defaultCWD, Home: home, Editor: editor}
+}
+
+func (s *Store) ensureDir() {
+	_ = os.MkdirAll(s.StateDir, 0o700)
+	_ = os.Chmod(s.StateDir, 0o700)
+}
+
+// ---------------------------------------------------------------- paths
+
+func expandHome(p, home string) string {
+	s := strings.TrimSpace(p)
+	if s == "" {
+		return home
+	}
+	if s == "~" {
+		return home
+	}
+	if strings.HasPrefix(s, "~/") {
+		return filepath.Join(home, s[2:])
+	}
+	return s
+}
+
+// NormalizePath prefers the real path so symlinked / trailing-slash spellings
+// do not create duplicate workspaces.
+func NormalizePath(p, home string) string {
+	abs, err := filepath.Abs(expandHome(p, home))
+	if err != nil {
+		abs = expandHome(p, home)
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return real
+	}
+	return abs
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+// ---------------------------------------------------------------- workspaces
+
+type Workspace struct {
+	Path    string `json:"path"`
+	AddedAt int64  `json:"addedAt"`
+}
+
+type WorkspaceState struct {
+	Version    int         `json:"version"`
+	Workspaces []Workspace `json:"workspaces"`
+	Hidden     []string    `json:"hidden"`
+}
+
+type WorkspaceView struct {
+	Path    string `json:"path"`
+	AddedAt int64  `json:"addedAt"`
+	Exists  bool   `json:"exists"`
+}
+
+func (s *Store) workspaceFile() string { return filepath.Join(s.StateDir, "workspaces.json") }
+
+func (s *Store) LoadWorkspaces() WorkspaceState {
+	st := WorkspaceState{Version: 2, Workspaces: []Workspace{}, Hidden: []string{}}
+	raw, err := os.ReadFile(s.workspaceFile())
+	if err != nil {
+		return st
+	}
+	var parsed struct {
+		Workspaces []Workspace `json:"workspaces"`
+		Hidden     []string    `json:"hidden"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return st
+	}
+	for _, w := range parsed.Workspaces {
+		if strings.TrimSpace(w.Path) != "" {
+			st.Workspaces = append(st.Workspaces, w)
+		}
+	}
+	for _, h := range parsed.Hidden {
+		if h != "" {
+			st.Hidden = append(st.Hidden, h)
+		}
+	}
+	return st
+}
+
+func (s *Store) SaveWorkspaces(st WorkspaceState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDir()
+	if st.Workspaces == nil {
+		st.Workspaces = []Workspace{}
+	}
+	if st.Hidden == nil {
+		st.Hidden = []string{}
+	}
+	payload, err := json.MarshalIndent(map[string]any{
+		"version":    2,
+		"workspaces": st.Workspaces,
+		"hidden":     st.Hidden,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", s.workspaceFile(), os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.workspaceFile()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
+	out := make([]WorkspaceView, 0, len(st.Workspaces))
+	for _, w := range st.Workspaces {
+		out = append(out, WorkspaceView{Path: w.Path, AddedAt: w.AddedAt, Exists: isDir(w.Path)})
+	}
+	hidden := st.Hidden
+	if hidden == nil {
+		hidden = []string{}
+	}
+	return out, hidden
+}
+
+// ---------------------------------------------------------------- audit
+
+func (s *Store) Audit(kind string, fields map[string]any) {
+	entry := map[string]any{
+		"ts":   time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"kind": kind,
+	}
+	for k, v := range fields {
+		entry[k] = v
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDir()
+	f, err := os.OpenFile(filepath.Join(s.StateDir, "audit.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(line, '\n'))
+}
+
+func (s *Store) AuditTail(limit int) []map[string]any {
+	raw, err := os.ReadFile(filepath.Join(s.StateDir, "audit.jsonl"))
+	if err != nil {
+		return []map[string]any{}
+	}
+	lines := bytes.Split(bytes.TrimSpace(raw), []byte("\n"))
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	out := make([]map[string]any, 0, len(lines))
+	for _, line := range lines {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var row map[string]any
+		if json.Unmarshal(line, &row) == nil {
+			out = append(out, row)
+		} else {
+			out = append(out, map[string]any{"raw": string(line)})
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- uploads
+
+var uploadExt = map[string]string{
+	"image/png":  "png",
+	"image/jpeg": "jpg",
+	"image/gif":  "gif",
+	"image/webp": "webp",
+}
+
+func (s *Store) SaveUpload(data []byte, contentType string) (name, path string, err error) {
+	ct := strings.TrimSpace(strings.Split(contentType, ";")[0])
+	ext, ok := uploadExt[strings.ToLower(ct)]
+	if !ok {
+		return "", "", errors.New("只支持 PNG/JPEG/GIF/WebP 图片")
+	}
+	if len(data) == 0 {
+		return "", "", errors.New("空文件")
+	}
+	sum := sha256.Sum256(data)
+	name = hex.EncodeToString(sum[:]) + "." + ext
+	dir := filepath.Join(s.StateDir, "uploads")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(dir, name)
+	if _, err := os.Stat(path); err != nil {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return "", "", err
+		}
+	}
+	return name, path, nil
+}
+
+func (s *Store) UploadPath(name string) string {
+	return filepath.Join(s.StateDir, "uploads", name)
+}
+
+// ---------------------------------------------------------------- filesystem listing
+
+type DirEntry struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Hidden bool   `json:"hidden"`
+	Type   string `json:"type"`
+}
+
+// ListDirs returns the directory/file entries of one directory for the picker
+// and the right-hand file tree.
+func (s *Store) ListDirs(raw string, withFiles bool) (map[string]any, error) {
+	p := NormalizePath(raw, s.Home)
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		return nil, errors.New("不是一个目录")
+	}
+	des, err := os.ReadDir(p)
+	if err != nil {
+		return nil, err
+	}
+	all := make([]DirEntry, 0, len(des))
+	for _, de := range des {
+		name := de.Name()
+		isDirectory := de.IsDir()
+		isFile := de.Type().IsRegular()
+		if de.Type()&os.ModeSymlink != 0 {
+			target, err := os.Stat(filepath.Join(p, name))
+			if err != nil {
+				continue
+			}
+			isDirectory = target.IsDir()
+			isFile = target.Mode().IsRegular()
+		}
+		if !isDirectory && !isFile {
+			continue
+		}
+		if !isDirectory && !withFiles {
+			continue
+		}
+		typ := "file"
+		if isDirectory {
+			typ = "dir"
+		}
+		all = append(all, DirEntry{
+			Name: name, Path: filepath.Join(p, name),
+			Hidden: strings.HasPrefix(name, "."), Type: typ,
+		})
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		a, b := all[i], all[j]
+		if a.Type != b.Type {
+			return a.Type == "dir"
+		}
+		if a.Hidden != b.Hidden {
+			return !a.Hidden
+		}
+		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+	})
+	if len(all) > 800 {
+		all = all[:800]
+	}
+	dirs := make([]DirEntry, 0)
+	for _, e := range all {
+		if e.Type == "dir" {
+			dirs = append(dirs, e)
+		}
+	}
+	root := filepath.VolumeName(p) + string(filepath.Separator)
+	if root == "" {
+		root = string(filepath.Separator)
+	}
+	return map[string]any{
+		"path": p, "parent": filepath.Dir(p), "entries": all, "dirs": dirs,
+		"home": s.Home, "root": root,
+	}, nil
+}
+
+var skipDirs = map[string]bool{
+	"node_modules": true, "dist": true, "build": true, "target": true,
+	"vendor": true, "coverage": true, ".git": true, ".cache": true,
+	".next": true, ".venv": true, "__pycache__": true,
+}
+
+// ListFiles powers @-file completion: prefer the git index, then a bounded walk.
+func (s *Store) ListFiles(rawCwd, query string) (map[string]any, error) {
+	root := NormalizePath(rawCwd, s.Home)
+	if rawCwd == "" {
+		root = NormalizePath(s.DefaultCWD, s.Home)
+	}
+	if !isDir(root) {
+		return nil, errors.New("目录不存在")
+	}
+	all := make([]string, 0, 600)
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard").Output()
+	cancel()
+	if err == nil {
+		if len(out) > 4*1024*1024 {
+			out = out[:4*1024*1024]
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				all = append(all, line)
+			}
+			if len(all) >= 4000 {
+				break
+			}
+		}
+	}
+	if len(all) == 0 {
+		started := time.Now()
+		walkFiles(root, root, 0, &all, started)
+	}
+	q := strings.ToLower(query)
+	hits := make([]string, 0, 50)
+	for _, rel := range all {
+		if len(hits) >= 50 {
+			break
+		}
+		if strings.ContainsAny(rel, " \t") {
+			continue
+		}
+		if q == "" || strings.Contains(strings.ToLower(rel), q) {
+			hits = append(hits, rel)
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		di := strings.Count(hits[i], "/")
+		dj := strings.Count(hits[j], "/")
+		if di != dj {
+			return di < dj
+		}
+		if len(hits[i]) != len(hits[j]) {
+			return len(hits[i]) < len(hits[j])
+		}
+		return hits[i] < hits[j]
+	})
+	if len(hits) > 50 {
+		hits = hits[:50]
+	}
+	return map[string]any{"cwd": root, "files": hits, "total": len(all)}, nil
+}
+
+func walkFiles(root, dir string, depth int, out *[]string, started time.Time) {
+	if len(*out) >= 600 || depth > 4 || time.Since(started) > 400*time.Millisecond {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if len(*out) >= 600 {
+			return
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || skipDirs[name] {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if e.IsDir() {
+			walkFiles(root, p, depth+1, out, started)
+			continue
+		}
+		if e.Type().IsRegular() || e.Type()&os.ModeSymlink != 0 {
+			rel, err := filepath.Rel(root, p)
+			if err == nil {
+				*out = append(*out, filepath.ToSlash(rel))
+			}
+		}
+	}
+}
+
+// DetectEditor looks for a local editor used by file:line links.
+func DetectEditor() string {
+	if e := strings.TrimSpace(os.Getenv("CODEX_WEB_EDITOR")); e != "" {
+		return e
+	}
+	for _, bin := range []string{"zed", "code", "cursor"} {
+		if _, err := exec.LookPath(bin); err == nil {
+			return bin
+		}
+	}
+	return ""
+}
+
+// Openers is the whitelist accepted by /api/open.
+var Openers = map[string][]string{
+	"zed":     {"zed", "{target}"},
+	"code":    {"code", "-g", "{target}"},
+	"cursor":  {"cursor", "-g", "{target}"},
+	"finder":  {"open", "-R", "{file}"},
+	"default": {"open", "{file}"},
+}

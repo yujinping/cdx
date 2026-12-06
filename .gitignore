@@ -5,3 +5,5 @@ codex-web-data/
 .env
 *.pid
 audit.jsonl
+/cdx
+cdx
