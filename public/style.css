@@ -1405,3 +1405,26 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 
 #main { position: relative; }
 #main.dragging { outline: 2px dashed rgba(184, 242, 75, 0.5); outline-offset: -10px; }
+
+/* ---- @file completion ---- */
+#composer { position: relative; }
+.file-pop {
+  position: absolute; left: 8px; right: 8px; bottom: calc(100% - 2px); z-index: 40;
+  max-height: 280px; overflow: auto; padding: 4px;
+  background: #14171b; border: 1px solid #2a3037; border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .55);
+}
+.file-pop-item {
+  display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 7px 9px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text);
+  font: 12px/1.4 var(--mono); cursor: pointer; text-align: left;
+}
+.file-pop-item.on, .file-pop-item:hover { background: rgba(255, 255, 255, .06); }
+.fp-dir { color: var(--muted-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.fp-name { color: var(--text); white-space: nowrap; }
+.msg-body.streaming { white-space: pre-wrap; }
+.out-fold > summary {
+  cursor: pointer; padding: 6px 10px; color: var(--muted);
+  font: 11px/1.4 var(--mono); border-bottom: 1px solid var(--border);
+}
+.out-fold > .out { border: 0; }

@@ -157,7 +157,7 @@ async function boot() {
   state.workspaces = Array.isArray(j.workspaces?.workspaces) ? j.workspaces.workspaces : [];
   state.hidden = Array.isArray(j.workspaces?.hidden) ? j.workspaces.hidden : [];
   state.expanded = LS.get('ws-expanded', {}) || {};
-  state.cwd = LS.get('cwd', j.cwd) || j.cwd;
+  state.cwd = LS.get('cwd', '') || state.workspaces[0]?.path || j.cwd;
   state.rateLimits = j.rateLimits || null;
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
   $('#codex-home').textContent = j.codexHome || '~/.codex';
@@ -972,6 +972,7 @@ const THREAD_MENU = [
   ['fork', '分叉会话'],
   ['compact', '压缩上下文'],
   ['export', '导出 Markdown'],
+  ['export-json', '导出 JSON'],
   ['copy-resume', '复制 resume 命令'],
   ['archive', '归档'],
   ['delete', '删除…', 'danger'],
@@ -1035,6 +1036,19 @@ async function handleThreadMenu(act) {
   }
   if (act === 'export') {
     exportThread(id).catch((e) => toast(e.message));
+    return;
+  }
+  if (act === 'export-json') {
+    const thread = id === state.threadId
+      ? { id, name: state.title, cwd: state.cwd, items: state.order.map((x) => state.items.get(x)).filter(Boolean) }
+      : { id, items: [] };
+    const blob = new Blob([JSON.stringify({ ...thread, exportedAt: new Date().toISOString() }, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(state.title || 'codex').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60) || 'codex'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('已导出 JSON');
     return;
   }
   if (act === 'copy-resume') {
@@ -1248,10 +1262,20 @@ function paintItem(it, force = false) {
     case 'agentMessage': {
       node.className = 'item agent';
       const text = it.text || '';
-      const body = it._streaming
-        ? `<div class="msg-body md streaming">${esc(text).replace(/\n/g, '<br>')}</div>`
-        : `<div class="msg-body md">${renderMarkdown(text)}</div>`;
-      node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div>${body}`;
+      let body = node.querySelector('.msg-body');
+      if (!body) {
+        node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div><div class="msg-body md"></div>`;
+        body = node.querySelector('.msg-body');
+      }
+      if (it._streaming) {
+        // 流式阶段只换 textContent：不解析 HTML、不重建卡片，长回答也不会 O(n²) 卡顿
+        body.classList.add('streaming');
+        if (body._text !== text) { body.textContent = text; body._text = text; }
+      } else if (body._text !== text || body.classList.contains('streaming')) {
+        body.classList.remove('streaming');
+        body.innerHTML = renderMarkdown(text);
+        body._text = text;
+      }
       break;
     }
     case 'reasoning': {
@@ -1273,13 +1297,30 @@ function paintItem(it, force = false) {
       const dur = it.durationMs != null ? `${(it.durationMs / 1000).toFixed(1)}s` : '';
       const exit = it.exitCode != null ? ` · exit ${it.exitCode}` : '';
       const out = it.aggregatedOutput || '';
+      const streamingPre = it._streaming ? node.querySelector('.card .out') : null;
+      if (streamingPre) {
+        // 输出流式增长时只更新 <pre> 的纯文本，避免每秒重排整张卡片
+        const tail = out.slice(-60000);
+        if (streamingPre.textContent !== tail) {
+          streamingPre.textContent = tail;
+          streamingPre.scrollTop = streamingPre.scrollHeight;
+        }
+        return;
+      }
       const MAX = 150000;
       const shown = out.length > MAX ? `…（前 ${out.length - MAX} 字符已省略）\n` + out.slice(-MAX) : out;
-      node.innerHTML = `<div class="card">
+      const lines = shown ? shown.split('\n') : [];
+      const FOLD = 300;
+      const outHtml = out
+        ? (lines.length > FOLD
+          ? `<details class="out-fold" open><summary>输出 ${lines.length} 行，已折叠前 ${lines.length - FOLD} 行</summary><pre class="out ansi">${ansiToHtml(lines.slice(-FOLD).join('\n'))}</pre></details>`
+          : `<pre class="out ansi">${ansiToHtml(shown)}</pre>`)
+        : (st === 'inProgress' ? '<pre class="out" style="color:var(--muted-2)">运行中…</pre>' : '');
+      node.innerHTML = `<div class="card" data-for="${esc(it.id)}">
         <div class="card-head"><span class="pill ${cls}">${esc(label)}</span><span class="grow">命令</span><span class="meta">${esc(dur)}${esc(exit)}</span><button type="button" class="mini copy-card" data-copy-card title="复制命令和输出">复制</button></div>
         <pre class="cmd-line">${esc(commandText(it))}</pre>
         ${it.cwd ? `<div class="cmd-meta">${esc(it.cwd)}</div>` : ''}
-        ${out ? `<pre class="out ansi">${ansiToHtml(shown)}</pre>` : (st === 'inProgress' ? '<pre class="out" style="color:var(--muted-2)">运行中…</pre>' : '')}
+        ${outHtml}
       </div>`;
       break;
     }
@@ -1553,6 +1594,16 @@ async function respondEntry(entry, payload) {
   } catch (err) {
     toast(err.message || '回应失败');
   }
+}
+
+// Esc 快捷拒绝：只处理命令/文件/旧版审批；其它需要表单的请求留给用户自己填
+function declineTopApproval() {
+  const ok = (m) => (m.startsWith('item/') && m.endsWith('requestApproval')) || m === 'execCommandApproval' || m === 'applyPatchApproval';
+  const entry = [...state.pending.values()].sort(approvalSort).find((x) => ok(x.method));
+  if (!entry) return false;
+  respondEntry(entry, decisionPayload(entry.method, 'decline', entry.params || {}));
+  toast('已拒绝 1 条审批（Esc）');
+  return true;
 }
 
 function decisionPayload(method, kind, p) {
@@ -1989,16 +2040,109 @@ async function stop() {
   }
 }
 
+/* ------------------------------------------------------- @文件补全 */
+
+const filePop = { open: false, items: [], index: 0, timer: 0, seq: 0 };
+
+function fileToken() {
+  const input = $('#input');
+  if (!input || document.activeElement !== input) return null;
+  const pos = input.selectionStart ?? 0;
+  const m = input.value.slice(0, pos).match(/(^|[\s(])@([^\s@]*)$/);
+  if (!m) return null;
+  return { start: pos - m[2].length - 1, query: m[2], end: pos };
+}
+
+function closeFilePop() {
+  filePop.open = false; filePop.items = []; filePop.index = 0;
+  const box = $('#file-pop');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+function renderFilePop(files) {
+  const box = $('#file-pop');
+  if (!box) return;
+  if (!files.length) return closeFilePop();
+  filePop.items = files; filePop.index = 0;
+  box.innerHTML = files.map((f, i) => {
+    const slash = f.lastIndexOf('/');
+    const dir = slash > 0 ? f.slice(0, slash + 1) : '';
+    const name = slash > 0 ? f.slice(slash + 1) : f;
+    return `<button type="button" class="file-pop-item${i === 0 ? ' on' : ''}" data-file="${esc(f)}" role="option"><span class="fp-dir">${esc(dir)}</span><span class="fp-name">${esc(name)}</span></button>`;
+  }).join('');
+  box.hidden = false;
+  filePop.open = true;
+}
+
+function paintFilePopActive() {
+  const box = $('#file-pop');
+  if (!box) return;
+  box.querySelectorAll('.file-pop-item').forEach((el, i) => el.classList.toggle('on', i === filePop.index));
+  box.querySelector('.file-pop-item.on')?.scrollIntoView({ block: 'nearest' });
+}
+
+function updateFilePop() {
+  const ctx = fileToken();
+  if (!ctx) return closeFilePop();
+  clearTimeout(filePop.timer);
+  const seq = ++filePop.seq;
+  filePop.timer = setTimeout(async () => {
+    try {
+      const r = await fetch(`/api/files?cwd=${encodeURIComponent(state.cwd || '')}&q=${encodeURIComponent(ctx.query)}`, { credentials: 'same-origin' });
+      if (seq !== filePop.seq) return;
+      const j = await r.json();
+      if (!j.ok) return closeFilePop();
+      renderFilePop(j.files || []);
+    } catch { closeFilePop(); }
+  }, 120);
+}
+
+function acceptFile(pathRel) {
+  const ctx = fileToken();
+  const input = $('#input');
+  if (!ctx || !input) return closeFilePop();
+  const insert = '@' + pathRel + ' ';
+  input.value = input.value.slice(0, ctx.start) + insert + input.value.slice(ctx.end);
+  const caret = ctx.start + insert.length;
+  input.setSelectionRange(caret, caret);
+  closeFilePop();
+  autosize(); saveDraft(); input.focus();
+}
+
+function filePopKey(e) {
+  if (!filePop.open) return false;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = filePop.items.length;
+    if (n) { filePop.index = (filePop.index + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; paintFilePopActive(); }
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    if (!filePop.items.length) return false;
+    e.preventDefault();
+    acceptFile(filePop.items[filePop.index]);
+    return true;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); closeFilePop(); return true; }
+  return false;
+}
+
 /* ------------------------------------------------------------------ wiring */
 
 function wireUI() {
   const input = $('#input');
-  input.addEventListener('input', () => { autosize(); saveDraft(); });
+  input.addEventListener('input', () => { autosize(); saveDraft(); updateFilePop(); });
   input.addEventListener('keydown', (e) => {
+    if (filePopKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
+  });
+  input.addEventListener('blur', () => setTimeout(closeFilePop, 150));
+  $('#file-pop').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-file]');
+    if (row) acceptFile(row.dataset.file);
   });
   input.addEventListener('paste', (e) => {
     const files = e.clipboardData?.files;
@@ -2185,8 +2329,11 @@ function wireUI() {
     const copyCard = e.target.closest('[data-copy-card]');
     if (copyCard) {
       const card = copyCard.closest('.card');
-      const cmd = card?.querySelector('.cmd-line')?.textContent || '';
-      const out = card?.querySelector('.out')?.textContent || '';
+      const id = card?.dataset.for;
+      const it = id ? state.items.get(id) : null;
+      // 输出可能被折叠/截断，优先从状态里拿完整文本
+      const cmd = it ? commandText(it) : (card?.querySelector('.cmd-line')?.textContent || '');
+      const out = it ? (it.aggregatedOutput || '') : (card?.querySelector('.out')?.textContent || '');
       copyText([cmd, out].filter(Boolean).join('\n')).then(() => toast('已复制'));
       return;
     }
@@ -2272,6 +2419,7 @@ function wireUI() {
       else if (!$('#picker').hidden) closePicker();
       else if (!$('#thread-menu').hidden) $('#thread-menu').hidden = true;
       else if (isMobile() && $('#sidebar').classList.contains('open')) showSidebar(false);
+      else if (state.pending.size) declineTopApproval();
       return;
     }
     if (!meta) return;
