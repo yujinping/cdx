@@ -256,7 +256,10 @@ async function boot() {
   state.cwd = LS.get('cwd', '') || state.workspaces[0]?.path || j.cwd;
   state.rateLimits = j.rateLimits || null;
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
-  $('#codex-home').textContent = j.codexHome || '~/.codex';
+  const codexHome = j.codexHome || '~/.codex';
+  // 界面里用 ~ 代替 /Users/<name>，完整路径留在 tooltip 里。
+  $('#codex-home').textContent = codexHome.replace(/^\/(?:Users|home)\/[^/]+/, '~');
+  $('#codex-home').title = codexHome;
 
   state.ddModel = createDropdown($('#dd-model'), {
     title: '模型',

@@ -1716,7 +1716,16 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
 
 /* ------------------------------------------------------------ file panel */
 
-#btn-files.active { color: var(--accent); border-color: rgba(184, 242, 75, 0.35); background: var(--accent-dim); }
+/* 右侧栏只是一个图标开关，不要外框；active 只靠颜色表达。 */
+#btn-files,
+#btn-files:hover,
+#btn-files.active,
+#btn-files[aria-pressed="true"] {
+  border-color: transparent;
+  background: transparent;
+}
+#btn-files.active,
+#btn-files[aria-pressed="true"] { color: var(--accent); }
 
 .filepanel {
   position: fixed; top: 57px; right: 0; bottom: 0; z-index: 45;
@@ -1756,7 +1765,8 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
 
 :root[data-theme="light"] .filepanel { background: #fff; border-left-color: #e2e7ec; }
 :root[data-theme="light"] .fp-row:hover { background: #f1f4f7; }
-:root[data-theme="light"] #btn-files.active { background: rgba(95, 158, 31, 0.1); }
+:root[data-theme="light"] #btn-files.active,
+:root[data-theme="light"] #btn-files[aria-pressed="true"] { background: transparent; }
 
 /* --------------------------------------------------------- sidebar capsule */
 
