@@ -606,7 +606,7 @@ function paintUsage() {
 
 const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageGeneration']);
 const stats = {
-  start: 0, last: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
+  start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
   tools: [], openTools: new Map(),
 };
 
@@ -641,7 +641,7 @@ function paintStats() {
 }
 
 function resetStats(clear = true) {
-  stats.start = 0; stats.last = 0;
+  stats.start = 0; stats.last = 0; stats.turnStart = 0;
   stats.chars = 0; stats.est = 0; stats.value = 0;
   stats.lastPaint = 0; stats.keep = false;
   stats.tools = []; stats.openTools.clear();
@@ -657,8 +657,9 @@ function updateSpeed() {
     const b = Math.min(e, stats.last);
     if (b > a) toolMs += b - a;
   }
-  const sec = (span - toolMs) / 1000;
-  if (sec < 0.05) return;
+  // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
+  // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
+  const sec = Math.max(0.2, (span - toolMs) / 1000);
   stats.value = stats.est / sec;
 }
 
@@ -686,6 +687,13 @@ function estimateTokens(text) {
   if (!text) return 0;
   const cjk = (text.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
   return cjk + (text.length - cjk) / 3.6;
+}
+
+// 非流式路径兜底：有些回合只发 item/completed，没有 agentMessage/delta。
+function statsCompletedItem(item) {
+  if (!item || item.type !== 'agentMessage' || !item.text || stats.start) return;
+  stats.start = stats.turnStart || (performance.now() - 500);
+  bumpStats(item.text);
 }
 
 function bumpStats(text) {
@@ -934,6 +942,7 @@ function onNotification(method, p, tid) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
         resetStats(false);
+        stats.turnStart = performance.now();
         paintStats();
         updateStatus();
       }
@@ -946,7 +955,7 @@ function onNotification(method, p, tid) {
       meta.running = false;
       meta.awaiting = false;
       if (current) {
-        for (const item of t.items || []) upsertItem(item, { final: true });
+        for (const item of t.items || []) { upsertItem(item, { final: true }); statsCompletedItem(item); }
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
@@ -967,7 +976,7 @@ function onNotification(method, p, tid) {
       if (current) { statsToolStart(p.item); upsertItem(p.item, { final: false }); }
       break;
     case 'item/completed':
-      if (current) { upsertItem(p.item, { final: true }); statsToolEnd(p.item); }
+      if (current) { upsertItem(p.item, { final: true }); statsToolEnd(p.item); statsCompletedItem(p.item); }
       break;
     case 'item/agentMessage/delta':
       if (current) {
