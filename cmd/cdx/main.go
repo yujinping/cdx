@@ -1,0 +1,479 @@
+// Command cdx runs Codex Web. One binary replaces the old cdx.sh: it daemonizes
+// itself, keeps the pid/token/session/log files, and exposes start/stop/status.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	cdxweb "github.com/yujinping/cdx"
+	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/version"
+	"github.com/yujinping/cdx/internal/web"
+)
+
+const (
+	defaultPort  = 5299
+	maxPortTries = 12
+	logMaxBytes  = 5 << 20
+)
+
+type paths struct {
+	dir     string
+	pid     string
+	port    string
+	exe     string
+	log     string
+	token   string
+	session string
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		usage(os.Stdout)
+		os.Exit(2)
+	}
+	cmd := os.Args[1]
+	switch cmd {
+	case "start":
+		if err := start(); err != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
+			os.Exit(1)
+		}
+	case "stop":
+		if err := stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
+			os.Exit(1)
+		}
+	case "restart":
+		_ = stop()
+		if err := start(); err != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
+			os.Exit(1)
+		}
+	case "status":
+		if err := status(); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+	case "run":
+		if err := run(); err != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
+			os.Exit(1)
+		}
+	case "version", "-v", "--version":
+		fmt.Printf("cdx %s (codex web)\n", version.Version)
+	case "help", "-h", "--help":
+		usage(os.Stdout)
+	default:
+		fmt.Fprintf(os.Stderr, "cdx: 未知命令 %q\n\n", cmd)
+		usage(os.Stderr)
+		os.Exit(2)
+	}
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `cdx — Codex CLI 的本地网页 GUI
+
+用法:
+  cdx start      后台启动（已运行则打印地址）
+  cdx stop       停止后台服务
+  cdx restart    重启后台服务
+  cdx status     查看运行状态
+  cdx run        前台运行（调试用，Ctrl+C 退出）
+  cdx version    版本号
+
+环境变量:
+  CDX_PORT        起始端口（默认 5299，被占用时自动 +1）
+  CDX_BIND        绑定地址（默认 127.0.0.1）
+  CDX_STATE_DIR   状态目录（默认 ~/.codex-web）
+  CDX_NO_OPEN=1   启动后不打开浏览器
+  CODEX_BIN       codex 可执行文件（默认 PATH 里的 codex）
+
+状态文件: ~/.codex-web/{cdx.pid,cdx.port,token,session-id,cdx.log}
+`)
+}
+
+func statePaths() paths {
+	dir := firstEnv("CDX_STATE_DIR", "CODEX_WEB_STATE_DIR")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".codex-web")
+	}
+	return paths{
+		dir:     dir,
+		pid:     filepath.Join(dir, "cdx.pid"),
+		port:    filepath.Join(dir, "cdx.port"),
+		exe:     filepath.Join(dir, "cdx.exe"),
+		log:     filepath.Join(dir, "cdx.log"),
+		token:   filepath.Join(dir, "token"),
+		session: filepath.Join(dir, "session-id"),
+	}
+}
+
+func start() error {
+	p := statePaths()
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
+		return fmt.Errorf("无法创建状态目录 %s: %w", p.dir, err)
+	}
+	if info, ok := running(p); ok {
+		fmt.Printf("Codex Web 已在运行（pid %d）\n  %s\n", info.pid, info.url)
+		return nil
+	}
+	cleanup(p)
+	token, err := ensureSecret(p.token, web.RandomToken)
+	if err != nil {
+		return err
+	}
+	session, err := ensureSecret(p.session, web.RandomSessionID)
+	if err != nil {
+		return err
+	}
+	if err := rotateLog(p.log); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		self = resolved
+	}
+	logFile, err := os.OpenFile(p.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("无法写日志 %s: %w", p.log, err)
+	}
+	defer logFile.Close()
+
+	cmd := exec.Command(self, "run")
+	cmd.Dir, _ = os.Getwd()
+	cmd.Env = append(os.Environ(),
+		"CDX_DAEMON=1",
+		"CDX_NO_OPEN=1",
+		"CDX_STATE_DIR="+p.dir,
+		"CDX_PORT="+strconv.Itoa(portStart()),
+		"CODEX_WEB_TOKEN="+token,
+		"CODEX_WEB_SESSION="+session,
+	)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("启动失败: %w", err)
+	}
+	_ = cmd.Process.Release()
+
+	port, err := waitReady(p, self, token, 20*time.Second)
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token)
+	fmt.Printf("Codex Web v%s 已启动（pid %d）\n  %s\n", version.Version, pidOf(p), url)
+	if os.Getenv("CDX_NO_OPEN") != "1" {
+		openBrowser(url)
+	}
+	return nil
+}
+
+func stop() error {
+	p := statePaths()
+	info, ok := running(p)
+	if !ok {
+		cleanup(p)
+		fmt.Println("Codex Web 未运行")
+		return nil
+	}
+	proc, err := os.FindProcess(info.pid)
+	if err != nil {
+		cleanup(p)
+		return nil
+	}
+	_ = proc.Signal(syscall.SIGTERM)
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) {
+		if !alive(info.pid) {
+			cleanup(p)
+			fmt.Printf("已停止 Codex Web（pid %d）\n", info.pid)
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	_ = proc.Signal(syscall.SIGKILL)
+	time.Sleep(200 * time.Millisecond)
+	cleanup(p)
+	fmt.Printf("已强制停止 Codex Web（pid %d）\n", info.pid)
+	return nil
+}
+
+func status() error {
+	p := statePaths()
+	info, ok := running(p)
+	if !ok {
+		return errors.New("Codex Web 未运行")
+	}
+	fmt.Printf("Codex Web 运行中\n  pid:  %d\n  端口: %d\n  地址: %s\n  日志: %s\n",
+		info.pid, info.port, info.url, p.log)
+	return nil
+}
+
+func run() error {
+	p := statePaths()
+	if err := os.MkdirAll(p.dir, 0o700); err != nil {
+		return err
+	}
+	token, err := ensureSecret(p.token, web.RandomToken)
+	if err != nil {
+		return err
+	}
+	if v := os.Getenv("CODEX_WEB_TOKEN"); v != "" {
+		token = v
+	}
+	session, err := ensureSecret(p.session, web.RandomSessionID)
+	if err != nil {
+		return err
+	}
+	if v := os.Getenv("CODEX_WEB_SESSION"); v != "" {
+		session = v
+	}
+	bin := firstEnv("CODEX_BIN")
+	if bin == "" {
+		bin = "codex"
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	if err := writeFile(p.pid, strconv.Itoa(os.Getpid()), 0o644); err != nil {
+		return err
+	}
+	defer func() {
+		cleanup(p)
+	}()
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	cfg := web.Config{
+		Version:   version.Version,
+		Token:     token,
+		SessionID: session,
+		Bind:      firstEnvDefault("127.0.0.1", "CDX_BIND", "CODEX_WEB_HOST"),
+		Port:      portStart(),
+		CWD:       cwd,
+		StateDir:  p.dir,
+		Public:    embeddedPublic(),
+		Client:    appserver.New(bin, version.Version),
+		OnListen: func(port int) {
+			_ = writeFile(p.port, strconv.Itoa(port), 0o644)
+			_ = writeFile(p.exe, selfPath(), 0o644)
+		},
+	}
+	return web.Run(ctx, cfg)
+}
+
+type runInfo struct {
+	pid  int
+	port int
+	url  string
+}
+
+func running(p paths) (runInfo, bool) {
+	pid := pidOf(p)
+	if pid <= 0 || !alive(pid) {
+		return runInfo{}, false
+	}
+	// Refuse to treat a process started from another binary as ours.
+	if recorded, err := os.ReadFile(p.exe); err == nil {
+		rec := strings.TrimSpace(string(recorded))
+		if rec != "" && selfPath() != "" && !samePath(rec, selfPath()) {
+			return runInfo{}, false
+		}
+	}
+	port := 0
+	if b, err := os.ReadFile(p.port); err == nil {
+		port, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+	}
+	if port == 0 {
+		return runInfo{}, false
+	}
+	token, _ := os.ReadFile(p.token)
+	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, strings.TrimSpace(string(token)))
+	return runInfo{pid: pid, port: port, url: url}, true
+}
+
+func waitReady(p paths, self, token string, timeout time.Duration) (int, error) {
+	deadline := time.Now().Add(timeout)
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(p.port); err == nil {
+			port, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+			if port > 0 {
+				req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/health", port), nil)
+				req.Header.Set("X-Auth-Token", token)
+				if res, err := client.Do(req); err == nil {
+					res.Body.Close()
+					if res.StatusCode == http.StatusOK {
+						return port, nil
+					}
+				}
+			}
+		}
+		pid := pidOf(p)
+		if pid > 0 && !alive(pid) {
+			return 0, fmt.Errorf("启动失败，日志见 %s\n%s", p.log, logTail(p.log, 12))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return 0, fmt.Errorf("启动超时，日志见 %s\n%s", p.log, logTail(p.log, 12))
+}
+
+func ensureSecret(path string, gen func() string) (string, error) {
+	if b, err := os.ReadFile(path); err == nil {
+		if v := strings.TrimSpace(string(b)); v != "" {
+			return v, nil
+		}
+	}
+	v := gen()
+	if err := writeFile(path, v, 0o600); err != nil {
+		return "", fmt.Errorf("无法写 %s: %w", path, err)
+	}
+	return v, nil
+}
+
+func rotateLog(path string) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() < logMaxBytes {
+		return nil
+	}
+	_ = os.Remove(path + ".1")
+	return os.Rename(path, path+".1")
+}
+
+func cleanup(p paths) {
+	for _, f := range []string{p.pid, p.port, p.exe} {
+		_ = os.Remove(f)
+	}
+}
+
+func pidOf(p paths) int {
+	b, err := os.ReadFile(p.pid)
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return pid
+}
+
+func alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func writeFile(path, content string, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func selfPath() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(self); err == nil {
+		return resolved
+	}
+	return self
+}
+
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, err1 := os.Stat(a)
+	bi, err2 := os.Stat(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return os.SameFile(ai, bi)
+}
+
+func portStart() int {
+	for _, key := range []string{"CDX_PORT", "PORT"} {
+		if v := os.Getenv(key); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n < 65536 {
+				return n
+			}
+		}
+	}
+	return defaultPort
+}
+
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func firstEnvDefault(value string, keys ...string) string {
+	if v := firstEnv(keys...); v != "" {
+		return v
+	}
+	return value
+}
+
+func logTail(path string, n int) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("cmd", "/c", "start", "", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if err := cmd.Start(); err == nil {
+		_ = cmd.Process.Release()
+	}
+}
+
+func embeddedPublic() fs.FS {
+	sub, err := fs.Sub(cdxweb.Public, "public")
+	if err != nil {
+		return cdxweb.Public
+	}
+	return sub
+}
