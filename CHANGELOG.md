@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.12 — 2026-12-06
+
+- 修复引用气泡未选中文字时也停留在界面左下角：补上 `.quote-pop[hidden]` 的隐藏规则
+
 ## 0.7.11 — 2026-12-06
 
 - 服务端兜底：`turn/start` 返回 `thread not found` 时自动对当前会话执行 `thread/resume` 并重试一次

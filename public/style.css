@@ -1493,6 +1493,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   bottom: 100%;
   transform: translate(-50%, 5px) rotate(225deg);
 }
+.quote-pop[hidden] { display: none; }
 .quote-pop:hover { background: #252b33; border-color: rgba(255, 255, 255, 0.22); }
 .quote-pop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .quote-mark { font-family: Georgia, serif; font-size: 17px; line-height: 0; color: var(--muted); transform: translateY(5px); }
