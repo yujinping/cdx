@@ -604,7 +604,11 @@ function paintUsage() {
 
 /* -------------------------------------------- 上下文占比与生成速度 */
 
-const stats = { start: 0, last: 0, activeMs: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false };
+const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageGeneration']);
+const stats = {
+  start: 0, last: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
+  tools: [], openTools: new Map(),
+};
 
 function contextStat() {
   const u = state.usage;
@@ -632,22 +636,49 @@ function paintStats() {
   spEl.hidden = !show;
   if (show) {
     spEl.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '可见文字输出速度：只统计文字流式生成的时间，命令执行和工具等待不计入；token 数按字符估算';
+    spEl.title = '可见文字输出速度：只扣掉命令/工具执行的时间，模型自身停顿照常计入；token 数按字符估算';
   }
 }
 
 function resetStats(clear = true) {
-  stats.start = 0; stats.last = 0; stats.activeMs = 0;
+  stats.start = 0; stats.last = 0;
   stats.chars = 0; stats.est = 0; stats.value = 0;
   stats.lastPaint = 0; stats.keep = false;
+  stats.tools = []; stats.openTools.clear();
   if (clear) paintStats();
 }
 
 function updateSpeed() {
-  if (!stats.est) return;
-  const sec = stats.activeMs / 1000;
+  if (!stats.est || !stats.start) return;
+  const span = Math.max(0, stats.last - stats.start);
+  let toolMs = 0;
+  for (const [s, e] of stats.tools) {
+    const a = Math.max(s, stats.start);
+    const b = Math.min(e, stats.last);
+    if (b > a) toolMs += b - a;
+  }
+  const sec = (span - toolMs) / 1000;
   if (sec < 0.05) return;
   stats.value = stats.est / sec;
+}
+
+function statsToolStart(item) {
+  if (!item || !TOOL_ITEM_TYPES.has(item.type)) return;
+  if (!stats.openTools.has(item.id)) stats.openTools.set(item.id, performance.now());
+}
+
+function statsToolEnd(item) {
+  if (!item || !TOOL_ITEM_TYPES.has(item.type)) return;
+  const start = stats.openTools.get(item.id);
+  if (start == null) return;
+  stats.openTools.delete(item.id);
+  stats.tools.push([start, performance.now()]);
+  if (stats.start) { updateSpeed(); paintStats(); }
+}
+
+function closeOpenTools(now) {
+  for (const start of stats.openTools.values()) stats.tools.push([start, now]);
+  stats.openTools.clear();
 }
 
 // 流式阶段的 token 估算：中日韩字符按 1 token，其余按 3.6 字符/token。
@@ -661,14 +692,9 @@ function bumpStats(text) {
   const now = performance.now();
   if (!stats.start) {
     stats.start = now;
-    stats.last = now;
-    stats.activeMs = 0;
-  } else {
-    const gap = now - stats.last;
-    // 只累计“正在连续吐字”的时间；超过 1.2s 视为命令执行/工具等待/模型停顿。
-    if (gap > 0 && gap <= 1200) stats.activeMs += gap;
-    stats.last = now;
   }
+  // 模型自己的停顿照常计入；只有工具执行的区间会在 updateSpeed 里扣掉。
+  stats.last = now;
   stats.chars += (text || '').length;
   stats.est += estimateTokens(text);
   if (now - stats.lastPaint < 320) return;
@@ -678,6 +704,7 @@ function bumpStats(text) {
 }
 
 function finalizeStats() {
+  closeOpenTools(performance.now());
   if (!stats.start) return;
   updateSpeed();
   stats.start = 0;
@@ -920,8 +947,10 @@ function onNotification(method, p, tid) {
       break;
     }
     case 'item/started':
+      if (current) { statsToolStart(p.item); upsertItem(p.item, { final: false }); }
+      break;
     case 'item/completed':
-      if (current) upsertItem(p.item, { final: method === 'item/completed' });
+      if (current) { upsertItem(p.item, { final: true }); statsToolEnd(p.item); }
       break;
     case 'item/agentMessage/delta':
       if (current) {
