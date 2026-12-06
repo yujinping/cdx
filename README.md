@@ -4,13 +4,13 @@
 这个项目用 Codex CLI 自带的 `codex app-server`（官方 JSON-RPC 接口）套了一个**本地网页界面**：
 浏览器里聊天、跑命令、看 diff、审批操作，和桌面版 GUI 的用法基本一致。
 
-- **单个 Go 二进制 `cdx`**：自带 `start / stop / restart / status`，不再需要 Node.js 或 `cdx.sh`
+- **单个 Go 二进制 `cdx`**：自带 `start / stop / restart / status`，不再需要 Node.js 或额外的 shell 管理脚本
 - 前端是纯静态文件，没有构建步骤、没有 npm 依赖
 - 只监听 `127.0.0.1`，带随机访问令牌和 HttpOnly Cookie
 - 会话仍然是 Codex 自己的会话，存在 `~/.codex`，可以和 CLI 互相 `codex resume`
 - macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）
 
-当前版本：**0.6.0**（Go 重写，功能与 0.5.2 的 Node 实现对齐）。
+当前版本：**0.6.0**（Go 实现，功能对齐 0.5.2）。
 支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、命令输出默认折叠、底栏上下文占比与生成速度，
 以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
 
@@ -53,8 +53,8 @@ go build -o cdx ./cmd/cdx
 
 想换令牌就删掉 `~/.codex-web/token` 再 `./cdx restart`；旧链接随即失效。
 
-从 Node 版迁移：先在旧目录 `./cdx.sh stop`，再编译并 `./cdx start`。状态目录、令牌、会话 Cookie
-都沿用 `~/.codex-web`，已登录的浏览器不需要重新打开。
+从 0.5.2 Node 版迁移：如果旧目录还保留原来的 `cdx.sh`，先在那里 `./cdx.sh stop`，再在本仓库编译并 `./cdx start`。
+状态目录、令牌、会话 Cookie 都沿用 `~/.codex-web`，已登录的浏览器不需要重新打开。
 
 启动后浏览器会自动打开；网址形如：
 
@@ -241,10 +241,9 @@ go test ./...   # 安全、CSRF、Cookie、Host/Origin、RPC 白名单、审批�
 ```
 
 测试会用临时目录里的假 `codex app-server`（Python 脚本）跑完整 HTTP 流程，不需要真实模型。
-前端相关测试仍保留在 `test/`（Node 版历史测试，供对照）。
 
 Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便于回溯。
-当前分支 `go-rewrite` 是 Go 重写版；`master` 保留 0.5.2 的 Node 实现。
+当前 `master` 就是 Go 重写版；旧 Node 实现已从工作树移除，但仍保留在 git 历史里，需要时可以从历史中取回。
 
 ## 已知限制
 
@@ -271,8 +270,7 @@ codex-web/
 │   ├── changes.js          # 会话文件变更汇总（纯函数）
 │   ├── permissions.js      # 权限三档预设与 sandbox/approval 映射
 │   └── sse-worker.js       # 多标签共享一条 EventSource
-├── server.mjs              # 0.5.2 Node 实现（保留对照，分支后续移除）
-├── test/                   # Node 版历史测试
 ├── go.mod
+├── CHANGELOG.md
 └── README.md
 ```
