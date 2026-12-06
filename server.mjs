@@ -300,16 +300,16 @@ function handleLine(line) {
 function rpc(method, params = {}, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const id = nextRpcId++;
-    const timer = setTimeout(() => {
+    const timer = timeoutMs > 0 ? setTimeout(() => {
       pendingRpc.delete(id);
       reject(new Error(`请求超时: ${method}`));
-    }, timeoutMs);
-    timer.unref?.();
+    }, timeoutMs) : null;
+    timer?.unref?.();
     pendingRpc.set(id, { resolve, reject, timer, method });
     try {
       writeRpc({ id, method, params });
     } catch (err) {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       pendingRpc.delete(id);
       reject(err);
     }
@@ -524,6 +524,9 @@ const RPC_ALLOW = new Set([
   'thread/compact/start', 'thread/turns/list', 'thread/items/list',
   'turn/start', 'turn/steer', 'turn/interrupt',
   'model/list', 'config/read', 'account/read', 'account/rateLimits/read',
+  'modelProvider/list', 'modelProvider/default/set',
+  'mcpServerStatus/list', 'config/mcpServer/reload', 'mcpServer/oauth/login',
+  'command/exec', 'command/exec/write', 'command/exec/resize', 'command/exec/terminate',
 ]);
 
 function summarizeDecision(result, error) {
@@ -847,6 +850,49 @@ async function handle(req, res) {
     }
     audit({ kind: 'file.open', path: file, line });
     return sendJson(res, 200, { ok: true, path: file, line, editor: EDITOR || 'default' });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/exec') {
+    let body;
+    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
+    const command = Array.isArray(body.command) ? body.command.map(String).filter(Boolean) : [];
+    if (!command.length) return sendJson(res, 400, { ok: false, error: { message: '缺少命令' } });
+    const processId = String(body.processId || '') || `exec-${crypto.randomBytes(6).toString('hex')}`;
+    const cwd = body.cwd ? path.resolve(expandHome(String(body.cwd))) : process.cwd();
+    const cols = Math.max(20, Math.min(Number(body.cols) || 120, 400));
+    const rows = Math.max(5, Math.min(Number(body.rows) || 30, 200));
+    const params = {
+      command, processId, cwd, tty: true, streamStdin: true, streamStdoutStderr: true,
+      size: { rows, cols }, disableTimeout: true,
+    };
+    audit({ kind: 'exec.start', processId, command, cwd });
+    // command/exec resolves only when the process exits; do not block the HTTP call.
+    rpc('command/exec', params, 0)
+      .then(() => broadcast({ type: 'notification', method: 'web/execExited', params: { processId }, at: Date.now() }))
+      .catch((err) => broadcast({ type: 'notification', method: 'web/execExited', params: { processId, error: err.message }, at: Date.now() }));
+    return sendJson(res, 200, { ok: true, processId });
+  }
+
+  if (req.method === 'POST' && pathname === '/api/exec/write') {
+    let body;
+    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
+    const processId = String(body.processId || '');
+    if (!processId) return sendJson(res, 400, { ok: false, error: { message: '缺少 processId' } });
+    try {
+      await rpc('command/exec/write', { processId, deltaBase64: body.deltaBase64 || null, closeStdin: !!body.closeStdin }, 15000);
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: { message: err.message } }); }
+  }
+
+  if (req.method === 'POST' && pathname === '/api/exec/terminate') {
+    let body;
+    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
+    const processId = String(body.processId || '');
+    if (!processId) return sendJson(res, 400, { ok: false, error: { message: '缺少 processId' } });
+    try {
+      await rpc('command/exec/terminate', { processId }, 15000);
+      return sendJson(res, 200, { ok: true });
+    } catch (err) { return sendJson(res, 500, { ok: false, error: { message: err.message } }); }
   }
 
   if (req.method === 'POST' && pathname === '/api/upload') {

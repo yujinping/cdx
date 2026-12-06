@@ -202,6 +202,223 @@ function initTheme() {
   else applyTheme(document.documentElement.dataset.theme || 'dark');
 }
 
+/* --------------------------------------------------------------- terminal */
+const term = { proc: null, running: false };
+
+function b64ToText(b64) {
+  try {
+    const bin = atob(b64);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch { return ''; }
+}
+
+function textToB64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function stripAnsi(s) {
+  return s
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b\][^\x07]*\x07/g, '')
+    .replace(/\r/g, '');
+}
+
+function termAppend(text) {
+  const out = $('#term-out');
+  if (!out) return;
+  out.textContent = (out.textContent + stripAnsi(text)).slice(-200_000);
+  out.scrollTop = out.scrollHeight;
+}
+
+function openTerm() {
+  $('#term-cwd').textContent = state.cwd || '~';
+  $('#term-modal').hidden = false;
+  setTimeout(() => $(term.running ? '#term-input' : '#term-cmd')?.focus(), 30);
+}
+
+function closeTerm() {
+  $('#term-modal').hidden = true;
+}
+
+async function startTerm(e) {
+  e?.preventDefault();
+  if (term.running) return;
+  const cmd = $('#term-cmd').value.trim();
+  if (!cmd) { toast('先输入要启动的命令'); return; }
+  const processId = `term-${Date.now().toString(36)}`;
+  term.proc = processId;
+  term.running = true;
+  $('#term-out').textContent = `$ ${cmd}\n`;
+  $('#term-proc').textContent = cmd;
+  $('#term-proc').classList.add('ok');
+  $('#term-stop').hidden = false;
+  $('#term-run').disabled = true;
+  $('#term-cmd').disabled = true;
+  $('#term-stdin').hidden = false;
+  $('#term-input').value = '';
+  try {
+    await api('/api/exec', { command: ['/bin/sh', '-lc', cmd], cwd: state.cwd, processId });
+    $('#term-input').focus();
+  } catch (err) {
+    endTerm(err.message || '启动失败');
+  }
+}
+
+function endTerm(reason) {
+  if (!term.running) return;
+  term.running = false;
+  term.proc = null;
+  $('#term-proc').textContent = reason || '已退出';
+  $('#term-proc').classList.remove('ok');
+  $('#term-stop').hidden = true;
+  $('#term-run').disabled = false;
+  $('#term-cmd').disabled = false;
+  $('#term-stdin').hidden = true;
+  if (reason) termAppend(`\n[${reason}]\n`);
+}
+
+async function sendTerm(e) {
+  e?.preventDefault();
+  if (!term.running) return;
+  const input = $('#term-input');
+  const text = input.value;
+  if (!text) return;
+  input.value = '';
+  try {
+    await api('/api/exec/write', { processId: term.proc, deltaBase64: textToB64(text + '\r') });
+  } catch (err) {
+    termAppend(`\n[输入失败：${err.message}]\n`);
+  }
+}
+
+async function stopTerm() {
+  if (!term.running) return;
+  try { await api('/api/exec/terminate', { processId: term.proc }); } catch { /* ignore */ }
+  endTerm('已停止');
+}
+
+/* --------------------------------------------------------------- settings */
+async function openSettings() {
+  $('#settings-modal').hidden = false;
+  await loadSettings();
+}
+
+function closeSettings() {
+  $('#settings-modal').hidden = true;
+}
+
+function renderEnv() {
+  const b = state.boot || {};
+  const account = b.account;
+  const who = account
+    ? `${account.type || 'account'}${account.email ? ` · ${account.email}` : ''}${account.planType ? ` · ${account.planType}` : ''}`
+    : (b.requiresOpenaiAuth ? '需要 OpenAI 登录' : 'API Key（自定义提供方）');
+  const rows = [
+    ['会话数', String(state.threads.length)],
+    ['默认模型', b.defaultModel || state.ddModel?.value || '—'],
+    ['提供方', b.provider || '—'],
+    ['CODEX_HOME', b.codexHome || '~/.codex'],
+    ['账号', who],
+    ['运行环境', `Codex Web v${b.version || '—'} · Node ${b.node || '—'} · ${b.platform || ''}`],
+  ];
+  $('#set-env').innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+}
+
+function renderProviders(result) {
+  const box = $('#set-providers');
+  if (!result) { box.innerHTML = '<div class="set-empty">读取提供方失败</div>'; return; }
+  const rows = result.data || [];
+  if (!rows.length) { box.innerHTML = '<div class="set-empty">没有可用的模型提供方</div>'; return; }
+  box.innerHTML = '';
+  for (const p of rows) {
+    const current = p.id === result.defaultProviderId;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'set-item' + (current ? ' is-current' : '');
+    row.disabled = current || !p.canEdit || !result.canChangeDefault;
+    row.innerHTML = `<div class="set-main"><div class="set-name">${esc(p.name || p.id)}</div>` +
+      `<div class="set-sub">${esc(p.baseUrl || p.settings?.type || '')}</div></div>` +
+      (current ? '<span class="set-tag ok">当前默认</span>' : '<span class="set-tag">设为默认</span>');
+    if (!current) row.addEventListener('click', () => switchProvider(p.id, p.name || p.id));
+    box.appendChild(row);
+  }
+}
+
+async function switchProvider(id, name) {
+  if (!window.confirm(`把默认模型提供方切换为「${name}」？\n切换对新会话生效，不会修改已有会话。`)) return;
+  try {
+    await api('/api/rpc', { method: 'modelProvider/default/set', params: { providerId: id } });
+    const j = await api('/api/rpc', { method: 'model/list', params: {} });
+    if (Array.isArray(j.result?.data)) {
+      state.models = j.result.data;
+      buildModelSelect({ models: state.models });
+    }
+    toast(`默认提供方已切换为 ${name}`, 5000);
+    await loadSettings();
+  } catch (err) {
+    toast(err.message || '切换提供方失败');
+  }
+}
+
+function renderMcp(result) {
+  const box = $('#set-mcp');
+  if (!result) { box.innerHTML = '<div class="set-empty">读取 MCP 状态失败</div>'; return; }
+  const rows = result.data || [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="set-empty">还没有配置 MCP 服务器。可在 ~/.codex/config.toml 的 [mcp_servers] 中添加，然后点右上角「重新加载」。</div>';
+    return;
+  }
+  box.innerHTML = '';
+  for (const srv of rows) {
+    const tools = Object.keys(srv.tools || {}).length;
+    const status = srv.runtimeStatus || 'notStarted';
+    const row = document.createElement('div');
+    row.className = 'set-item';
+    const tag = document.createElement('span');
+    tag.className = 'set-tag' + (status === 'connected' ? ' ok' : '');
+    tag.textContent = status;
+    const main = document.createElement('div');
+    main.className = 'set-main';
+    main.innerHTML = `<div class="set-name">${esc(srv.name)}</div><div class="set-sub">${esc(`${tools} 个工具${srv.httpOrigin ? ` · ${srv.httpOrigin}` : ''}`)}</div>`;
+    row.append(main, tag);
+    if (srv.authStatus === 'oAuth' || srv.authStatus === 'notLoggedIn' || status === 'authenticationRequired') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'mini';
+      btn.textContent = '登录';
+      btn.addEventListener('click', () => loginMcp(srv.name));
+      row.appendChild(btn);
+    }
+    box.appendChild(row);
+  }
+}
+
+async function loginMcp(name) {
+  try {
+    const j = await api('/api/rpc', { method: 'mcpServer/oauth/login', params: { name } });
+    const url = j.result?.authorizationUrl;
+    if (!url) throw new Error('没有返回授权地址');
+    window.open(url, '_blank', 'noopener');
+    toast('已打开授权页面，完成后点「重新加载」', 6000);
+  } catch (err) {
+    toast(err.message || 'MCP 登录失败');
+  }
+}
+
+async function loadSettings() {
+  renderEnv();
+  const [providers, mcp] = await Promise.allSettled([
+    api('/api/rpc', { method: 'modelProvider/list', params: {} }),
+    api('/api/rpc', { method: 'mcpServerStatus/list', params: { limit: 50, detail: 'full' } }),
+  ]);
+  renderProviders(providers.status === 'fulfilled' ? providers.value.result : null);
+  renderMcp(mcp.status === 'fulfilled' ? mcp.value.result : null);
+}
+
 /* ------------------------------------------------------------------ boot */
 
 async function boot() {
@@ -619,6 +836,14 @@ function handleEvent(ev) {
 function onNotification(method, p, tid) {
   const current = !tid || !state.threadId || tid === state.threadId;
   switch (method) {
+    case 'command/exec/outputDelta': {
+      if (term.proc && p.processId === term.proc) termAppend(b64ToText(p.deltaBase64 || ''));
+      return;
+    }
+    case 'web/execExited': {
+      if (term.proc && p.processId === term.proc) endTerm(p.error ? `进程退出：${p.error}` : '进程已退出');
+      return;
+    }
     case 'thread/started': {
       const t = p.thread || {};
       if (t.id) {
@@ -2487,6 +2712,26 @@ function wireUI() {
     }
   });
 
+  $('#btn-term')?.addEventListener('click', openTerm);
+  $('#term-close')?.addEventListener('click', closeTerm);
+  $('#term-modal')?.addEventListener('click', (e) => { if (e.target.id === 'term-modal') closeTerm(); });
+  $('#term-form')?.addEventListener('submit', startTerm);
+  $('#term-stdin')?.addEventListener('submit', sendTerm);
+  $('#term-stop')?.addEventListener('click', stopTerm);
+  $('#term-input')?.addEventListener('keydown', (e) => {
+    if (e.key === 'c' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      api('/api/exec/write', { processId: term.proc, deltaBase64: textToB64('\x03') }).catch(() => {});
+    }
+  });
+  $('#btn-settings')?.addEventListener('click', openSettings);
+  $('#settings-close')?.addEventListener('click', closeSettings);
+  $('#settings-modal')?.addEventListener('click', (e) => { if (e.target.id === 'settings-modal') closeSettings(); });
+  $('#mcp-reload')?.addEventListener('click', async () => {
+    try { await api('/api/rpc', { method: 'config/mcpServer/reload', params: {} }); toast('已重新加载 MCP 配置'); }
+    catch (err) { toast(err.message || '重新加载失败'); }
+    loadSettings();
+  });
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
@@ -2759,6 +3004,8 @@ function wireUI() {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
       if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
+      else if (!$('#term-modal').hidden) closeTerm();
+      else if (!$('#settings-modal').hidden) closeSettings();
       else if (!$('#picker').hidden) closePicker();
       else if (!$('#thread-menu').hidden) $('#thread-menu').hidden = true;
       else if (isMobile() && $('#sidebar').classList.contains('open')) showSidebar(false);

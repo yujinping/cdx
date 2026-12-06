@@ -63,6 +63,8 @@
         <div id="thread-sub" class="sub"></div>
       </div>
       <div class="top-actions">
+        <button id="btn-term" class="mini set-btn" title="本地终端（PTY）" aria-label="本地终端">▮_</button>
+        <button id="btn-settings" class="mini set-btn" title="设置（提供方 / MCP / 环境）" aria-label="设置">⚙</button>
         <span id="usage-pill" class="usage-pill" hidden></span>
         <span id="turn-status" class="status-pill" role="status">就绪</span>
       </div>
@@ -139,6 +141,54 @@
     <div class="risk-actions">
       <button id="risk-cancel" class="btn ghost">取消</button>
       <button id="risk-ok" class="btn danger" disabled>启用完全权限</button>
+    </div>
+  </div>
+</div>
+
+<div id="term-modal" class="modal" hidden>
+  <div class="term" role="dialog" aria-modal="true" aria-labelledby="term-title">
+    <div class="term-head">
+      <h2 id="term-title">本地终端</h2>
+      <span id="term-proc" class="set-tag">未启动</span>
+      <button id="term-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <pre id="term-out" class="term-out" tabindex="0">在下面输入命令并启动：bash、python3、htop、vim…
+终端运行在左侧工作区目录：<span id="term-cwd"></span></pre>
+    <form id="term-form" class="term-form" autocomplete="off">
+      <input id="term-cmd" placeholder="要启动的命令，例如 bash" autocomplete="off" spellcheck="false" />
+      <button id="term-run" class="btn send" type="submit">启动</button>
+      <button id="term-stop" class="btn ghost" type="button" hidden>停止</button>
+    </form>
+    <form id="term-stdin" class="term-form" hidden>
+      <input id="term-input" placeholder="输入内容，Enter 发送（Ctrl+C 中断）" autocomplete="off" spellcheck="false" />
+      <button id="term-send" class="btn" type="submit">发送</button>
+    </form>
+  </div>
+</div>
+
+<div id="settings-modal" class="modal" hidden>
+  <div class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="settings-head">
+      <h2 id="settings-title">设置</h2>
+      <button id="settings-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div class="settings-body">
+      <section>
+        <h3>模型提供方</h3>
+        <p class="set-hint">切换后对新会话生效；当前会话继续使用创建时的提供方。</p>
+        <div id="set-providers" class="set-list"><div class="set-empty">读取中…</div></div>
+      </section>
+      <section>
+        <div class="sec-head">
+          <h3>MCP 服务器</h3>
+          <button id="mcp-reload" class="mini" title="重新加载 MCP 配置">重新加载</button>
+        </div>
+        <div id="set-mcp" class="set-list"><div class="set-empty">读取中…</div></div>
+      </section>
+      <section>
+        <h3>运行环境</h3>
+        <dl id="set-env" class="set-env"></dl>
+      </section>
     </div>
   </div>
 </div>

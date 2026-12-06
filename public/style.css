@@ -1550,3 +1550,69 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
 :root[data-theme="light"] .btn.primary { background: #5f9e1f; color: #fff; border-color: #5f9e1f; }
 :root[data-theme="light"] .btn.send:hover:not(:disabled),
 :root[data-theme="light"] .btn.primary:hover { background: #548c1a; }
+
+/* ---------- settings sheet ---------- */
+.set-btn { font-size: 14px; padding: 3px 7px; color: var(--muted); }
+.settings {
+  width: min(640px, calc(100vw - 32px)); max-height: min(80vh, 760px);
+  display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+}
+.settings-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 18px 12px; border-bottom: 1px solid var(--border-soft);
+}
+.settings-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.settings-body { overflow: auto; padding: 6px 18px 18px; }
+.settings-body section { padding: 14px 0; border-bottom: 1px solid var(--border-soft); }
+.settings-body section:last-child { border-bottom: 0; }
+.settings-body h3 { margin: 0 0 4px; font-size: 12.5px; font-weight: 600; color: var(--muted); letter-spacing: 0.02em; }
+.sec-head { display: flex; align-items: center; justify-content: space-between; }
+.set-hint { margin: 2px 0 10px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
+.set-list { display: flex; flex-direction: column; gap: 6px; }
+.set-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 10px; border: 1px solid var(--border-soft); border-radius: 10px;
+  background: transparent; color: var(--text); text-align: left; font: inherit; font-size: 13px;
+}
+button.set-item { cursor: pointer; }
+button.set-item:hover { background: var(--panel-2); border-color: var(--border); }
+.set-item.is-current { border-color: rgba(184, 242, 75, 0.28); background: var(--accent-dim); }
+.set-main { flex: 1; min-width: 0; }
+.set-name { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-sub { color: var(--muted-2); font-size: 11.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-tag {
+  font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+  color: var(--muted); border: 1px solid var(--border); white-space: nowrap;
+}
+.set-tag.ok { color: #8fd25a; border-color: rgba(143, 210, 90, 0.35); }
+.set-empty { color: var(--muted-2); font-size: 12.5px; padding: 6px 2px; }
+.set-env { margin: 0; display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 12.5px; }
+.set-env dt { color: var(--muted-2); }
+.set-env dd { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+:root[data-theme="light"] .set-item.is-current { border-color: rgba(95, 158, 31, 0.35); background: rgba(95, 158, 31, 0.07); }
+:root[data-theme="light"] .set-tag.ok { color: #3f7a12; }
+
+/* ---------- local terminal ---------- */
+.term {
+  width: min(900px, calc(100vw - 32px)); height: min(72vh, 620px);
+  display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55); overflow: hidden;
+}
+.term-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border-soft); }
+.term-head h2 { margin: 0; font-size: 13px; font-weight: 600; flex: 1; }
+.term-out {
+  flex: 1; margin: 0; padding: 12px 14px; overflow: auto;
+  background: var(--code-bg); color: #c9d1d9;
+  font: 12.5px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word;
+}
+:root[data-theme="light"] .term-out { color: #24303b; }
+.term-form { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
+.term-form input {
+  flex: 1; min-width: 0; padding: 8px 10px; font: 12.5px var(--mono);
+  color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
+  border-radius: 9px; outline: none;
+}
+.term-form input:focus { border-color: #3a414c; }
