@@ -288,12 +288,26 @@ button { cursor: pointer; }
 
 .foot {
   display: flex;
+  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: space-between;
   padding-top: 10px;
   border-top: 1px solid var(--border-soft);
 }
+.cli-ver {
+  color: var(--muted-2);
+  font: 11px var(--mono);
+  white-space: nowrap;
+}
+.foot-badges {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.foot .badge { padding: 2px 6px; }
 
 .badge {
   font: 11px var(--mono);

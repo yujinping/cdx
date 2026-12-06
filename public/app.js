@@ -210,6 +210,24 @@ function initTheme() {
 
 /* ------------------------------------------------------------------ boot */
 
+/* Codex CLI 版本只在页面加载时取一次；没有轮询，刷新页面才会重新读取。 */
+async function loadCliVersion() {
+  const el = $('#cli-ver');
+  if (!el) return;
+  try {
+    const r = await fetch('/api/codex-version', { credentials: 'same-origin' });
+    const j = await r.json();
+    if (j && j.version) {
+      el.textContent = `Codex CLI ${j.version}`;
+      if (j.raw) el.title = j.raw;
+    } else {
+      el.textContent = 'Codex CLI 版本未知';
+    }
+  } catch {
+    el.textContent = 'Codex CLI 版本未知';
+  }
+}
+
 function hideBoot() {
   const el = $('#boot');
   if (!el) return;
@@ -280,6 +298,7 @@ async function boot() {
   state.connected = true;
   connectSSE();
   wireUI();
+  loadCliVersion();
   state.booted = true;
   maybeFinishBoot();
   setTimeout(() => maybeFinishBoot(true), 3500);

@@ -16,7 +16,7 @@ import { parseCookies, timingSafeEqualStr, hostAllowed, originAllowed } from './
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
 const PORT_START = Number(process.env.PORT || 5299);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');
@@ -653,6 +653,16 @@ async function handle(req, res) {
       workspaces: workspaceView(loadWorkspaceState()),
       pending: [...pendingRequests.values()],
       uploads: true,
+    });
+  }
+
+  if (req.method === 'GET' && pathname === '/api/codex-version') {
+    // 每次页面加载取一次，不做服务端长期缓存；不轮询。
+    return execFile('codex', ['--version'], { timeout: 3000 }, (err, stdout) => {
+      if (err) return sendJson(res, 200, { ok: false, version: '', raw: '' });
+      const raw = String(stdout).trim();
+      const m = raw.match(/(\d+\.\d+\.\d+(?:[-+][\w.]+)?)/);
+      sendJson(res, 200, { ok: true, version: m ? m[1] : raw, raw });
     });
   }
 
