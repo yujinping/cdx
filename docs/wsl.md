@@ -65,19 +65,16 @@ source ~/.bashrc
 
 ## 3. 安装 cdx
 
-下载 Linux x64 版（当前 Windows 用户基本都是 x64）：
+在 WSL 里执行与 macOS / Linux 相同的一键安装：
 
 ```bash
-mkdir -p ~/.local/bin
-curl -fL -o /tmp/cdx \
-  https://github.com/yujinping/cdx/releases/latest/download/cdx-linux-amd64
-chmod +x /tmp/cdx
-install -m 755 /tmp/cdx ~/.local/bin/cdx
-
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash
 source ~/.bashrc
 cdx version
 ```
+
+脚本会自动识别 `linux-amd64`、下载最新 Release、校验 SHA256、安装到
+`~/.local/bin/cdx`，并把该目录写进 `~/.bashrc` 的 `PATH`。
 
 > Release 目前只提供 `linux-amd64`。Windows on ARM（ARM64）需要自己在 WSL 里
 > `go build -o cdx ./cmd/cdx`，或者在 x64 模拟下运行 x64 版。
@@ -185,7 +182,7 @@ cdx restart
 cdx stop
 ```
 
-升级：用第 3 步的 `curl` 覆盖 `~/.local/bin/cdx`，再 `cdx restart`。
+升级：重新执行第 3 步的一键安装命令，再 `cdx restart`。
 
 WSL 不会开机自启，所以每次重启 Windows 后，要打开一次 WSL 并执行 `cdx start`。
 如果确实需要开机自启，可以用 Windows 任务计划程序调用：

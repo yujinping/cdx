@@ -87,7 +87,7 @@ cdx status
 
 想换令牌就删掉 `~/.codex-web/token` 再 `./cdx restart`；旧链接随即失效。
 
-从 0.5.2 Node 版迁移：如果旧目录还保留原来的 `cdx.sh`，先在那里 `./cdx.sh stop`，再在本仓库编译并 `./cdx start`。
+从 0.5.2 Node 版迁移：如果旧的 Node 服务还在运行，先在旧目录执行 `./cdx.sh stop`；旧目录已删除的话，先确认 5299 端口没有被占用。
 状态目录、令牌、会话 Cookie 都沿用 `~/.codex-web`，已登录的浏览器不需要重新打开。
 
 启动后浏览器会自动打开；网址形如：
@@ -106,13 +106,10 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 
 1. 管理员 PowerShell 安装 WSL2：`wsl --install -d Ubuntu`，然后 `wsl --update`
 2. 在 Ubuntu 里按[官方文档](https://developers.openai.com/codex/cli)装 Codex CLI，确认 `codex exec "你好"` 能用
-3. 安装 cdx：
+3. 安装 cdx（与 macOS/Linux 同一条命令）：
    ```bash
-   mkdir -p ~/.local/bin
-   curl -fL -o /tmp/cdx \
-     https://github.com/yujinping/cdx/releases/latest/download/cdx-linux-amd64
-   chmod +x /tmp/cdx && install -m 755 /tmp/cdx ~/.local/bin/cdx
-   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+   curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash
+   source ~/.bashrc
    ```
 4. 启动：`CDX_NO_OPEN=1 cdx start`，把打印的 `http://127.0.0.1:5299/?token=...` 复制到 Windows 浏览器
 5. 连不上：Windows 11 22H2+ 可在 `C:\Users\<你>\.wslconfig` 写 `[wsl2]` / `networkingMode=mirrored`，再 `wsl --shutdown`；老版本用端口转发
