@@ -374,7 +374,9 @@ button { cursor: pointer; }
   min-height: 0;
   overflow-y: auto;
   padding: 22px 20px 8px;
-  scroll-behavior: smooth;
+  /* 不要用 smooth：流式输出时每次贴底都会被动画打断，滚动事件还会把
+     nearBottom 误判成 false，导致后续增量不再自动跟随。 */
+  scroll-behavior: auto;
 }
 
 .item {

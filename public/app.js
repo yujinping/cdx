@@ -524,6 +524,7 @@ function closeRisk() {
 function applyPermission(value) {
   LS.set('perm', value);
   renderBanner();
+  autoApprovePending();
   const preset = permissionPreset(value);
   if (value !== DEFAULT_PERMISSION) toast(`权限：${preset.label}`, 3200);
 }
@@ -754,14 +755,19 @@ function handleEvent(ev) {
     if (ev.pending) {
       state.pending.clear();
       for (const r of ev.pending) addPending(r);
+      autoApprovePending();
       paintApprovals();
     }
     return;
   }
   if (ev.type === 'notification') return onNotification(ev.method, ev.params || {}, ev.threadId || null);
-  if (ev.type === 'request') { addPending(ev); paintApprovals(); return; }
+  if (ev.type === 'request') {
+    const entry = addPending(ev);
+    if (!autoApproveEntry(entry)) paintApprovals();
+    return;
+  }
   if (ev.type === 'request/resolved') {
-    state.pending.delete(ev.id);
+    state.pending.delete(String(ev.id));
     paintApprovals();
     return;
   }
@@ -891,7 +897,7 @@ function onNotification(method, p, tid) {
       break;
     }
     case 'serverRequest/resolved': {
-      state.pending.delete(p.requestId);
+      state.pending.delete(String(p.requestId));
       paintApprovals();
       break;
     }
@@ -972,6 +978,7 @@ async function refreshPending() {
   if (!j.ok) return;
   state.pending.clear();
   for (const r of j.pending || []) addPending(r);
+  autoApprovePending();
   paintApprovals();
 }
 
@@ -2121,6 +2128,9 @@ function rebuildFromThread(thread) {
   }
   rebuilding = false;
   updateEmpty();
+  // 历史消息重建后直接贴底，避免刷新后停在顶部。
+  state.nearBottom = true;
+  scrollToBottom(true);
   scheduleRailRender();
   if (fp.open && fp.tab === 'changes') renderChanges();
 }
@@ -2398,14 +2408,38 @@ function planHtml(text) {
 /* ------------------------------------------------------------------ approvals */
 
 function addPending(r) {
-  if (!r || r.id == null) return;
-  state.pending.set(r.id, {
-    id: r.id,
+  if (!r || r.id == null) return null;
+  // app-server 的 JSON-RPC id 是数字，而 DOM dataset 取出来是字符串。
+  // 统一按 String 存 key，否则点审批按钮时 pending.get(rid) 永远取不到。
+  const key = String(r.id);
+  const entry = {
+    id: key,
     method: r.method,
     params: r.params || {},
     threadId: r.threadId || r.params?.threadId || r.params?.conversationId || null,
     ts: r.ts || Date.now(),
-  });
+  };
+  state.pending.set(key, entry);
+  return entry;
+}
+
+// 完全权限下，命令/文件类审批直接放行；权限申请、用户输入、MCP 表单仍需人工处理。
+function autoApprovable(method) {
+  return method === 'item/commandExecution/requestApproval'
+    || method === 'item/fileChange/requestApproval'
+    || method === 'execCommandApproval'
+    || method === 'applyPatchApproval';
+}
+
+function autoApproveEntry(entry) {
+  if (!entry || state.ddPerm?.value !== 'full-access' || !autoApprovable(entry.method)) return false;
+  respondEntry(entry, decisionPayload(entry.method, 'accept', entry.params || {}));
+  return true;
+}
+
+function autoApprovePending() {
+  if (state.ddPerm?.value !== 'full-access') return;
+  for (const entry of [...state.pending.values()]) autoApproveEntry(entry);
 }
 
 function approvalSort(a, b) {
@@ -2695,17 +2729,29 @@ function updateStatus() {
 function scrollToBottom(force = false) {
   const box = $('#messages');
   if (!box) return;
-  if (force || state.nearBottom) box.scrollTop = box.scrollHeight;
+  if (force || state.nearBottom) {
+    // 显式 behavior:auto，避免全局 smooth 让滚动动画追不上流式增量。
+    box.scrollTo({ top: box.scrollHeight, behavior: 'auto' });
+    state.nearBottom = true;
+  }
   updateLatest();
 }
 
-let scrollRaf = null;
+let lastScrollAt = 0;
+let scrollTrail = null;
 function scheduleScroll() {
-  if (scrollRaf) return;
-  scrollRaf = requestAnimationFrame(() => {
-    scrollRaf = null;
+  // 同步节流：不能依赖 rAF，后台标签页里它会被暂停，流式输出就永远不跟底。
+  const now = Date.now();
+  if (now - lastScrollAt >= 40) {
+    lastScrollAt = now;
     scrollToBottom();
-  });
+  }
+  // markdown/字体/代码块会在最后一次增量之后继续撑高，补一次收尾滚动。
+  if (scrollTrail) clearTimeout(scrollTrail);
+  scrollTrail = setTimeout(() => {
+    scrollTrail = null;
+    if (state.nearBottom) scrollToBottom(true);
+  }, 160);
 }
 
 function updateLatest() {
@@ -3094,6 +3140,9 @@ async function send() {
 
 async function startTurn(msg) {
   state.running = true;
+  // 发送即视为“跟随最新”，即使用户之前往上翻过也回到会话底部。
+  state.nearBottom = true;
+  scrollToBottom(true);
   // Tell other tabs this thread is in use so they do not send a competing turn.
   broadcast({ type: 'busy', threadId: state.threadId });
   updateStatus();
@@ -3534,6 +3583,9 @@ function wireUI() {
       paintQueue();
     }
   });
+  messages.addEventListener('load', (e) => {
+    if (e.target?.tagName === 'IMG' && state.nearBottom) scheduleScroll();
+  }, true);
   messages.addEventListener('toggle', (e) => {
     const d = e.target;
     if (d.classList?.contains('file-row') && d.dataset.id) openState.set(d.dataset.id, d.open);
