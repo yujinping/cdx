@@ -6,7 +6,7 @@
 #   ./cdx.sh restart   重启（令牌与会话 Cookie 保持不变）
 #   ./cdx.sh status    查看运行状态
 #
-# 环境变量：PORT（默认 4599）、CDX_NO_OPEN=1（不自动开浏览器）、CODEX_WEB_TOKEN（指定令牌）。
+# 环境变量：PORT（默认 5299）、CDX_NO_OPEN=1（不自动开浏览器）、CODEX_WEB_TOKEN（指定令牌）。
 set -uo pipefail
 # 注意：macOS 自带 bash 3.2 在 UTF-8 locale 下会把紧跟变量的中文全角标点
 # （如 “$pid）”）并进变量名，触发 set -u 的 unbound variable；变量后接非 ASCII 时
@@ -18,7 +18,7 @@ STATE_DIR="${CODEX_WEB_STATE_DIR:-$HOME/.codex-web}"
 PID_FILE="$STATE_DIR/cdx.pid"
 LOG_FILE="$STATE_DIR/cdx.log"
 TOKEN_FILE="$STATE_DIR/token"
-PORT="${PORT:-4599}"
+PORT="${PORT:-5299}"
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 chmod 700 "$STATE_DIR" 2>/dev/null || true
@@ -194,7 +194,7 @@ usage() {
   restart   重启（令牌与会话 Cookie 保持不变）
   status    查看运行状态
 
-环境变量：PORT=4599  CDX_NO_OPEN=1（不自动开浏览器）  CODEX_WEB_TOKEN=...
+环境变量：PORT=5299  CDX_NO_OPEN=1（不自动开浏览器）  CODEX_WEB_TOKEN=...
 USAGE
 }
 

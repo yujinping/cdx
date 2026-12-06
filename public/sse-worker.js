@@ -44,5 +44,7 @@ onconnect = (event) => {
   };
   ensureStream();
   if (helloFrame) post(port, { type: '__raw', data: helloFrame });
-  post(port, { type: '__conn', ok: es?.readyState === 1 });
+  // Only report an established stream. While it is still CONNECTING, stay
+  // quiet: a premature ok:false made the page flash "正在重连" on every load.
+  if (es?.readyState === 1) post(port, { type: '__conn', ok: true });
 };

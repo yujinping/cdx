@@ -54,11 +54,11 @@ npm start
 启动后浏览器会自动打开；网址形如：
 
 ```
-http://127.0.0.1:4599/?token=xxxxxxxx
+http://127.0.0.1:5299/?token=xxxxxxxx
 ```
 
 打开带 `?token=` 的地址后，服务端会校验令牌、种下一个 `HttpOnly` 的会话 Cookie，
-然后 302 跳到干净的 `http://127.0.0.1:4599/`。之后地址栏、浏览历史、截图里都不再有 token；
+然后 302 跳到干净的 `http://127.0.0.1:5299/`。之后地址栏、浏览历史、截图里都不再有 token；
 刷新或新开标签页只要 Cookie 还在（7 天有效）就能直接访问。会话密钥存在
 `~/.codex-web/session-id`，`restart` 不会让已登录的浏览器掉线。
 
@@ -188,7 +188,7 @@ http://127.0.0.1:4599/?token=xxxxxxxx
 
 | 变量 | 作用 |
 | --- | --- |
-| `PORT` | 起始端口，默认 4599，占用时自动往后试 |
+| `PORT` | 起始端口，默认 5299，占用时自动往后试 |
 | `CODEX_WEB_TOKEN` | 固定访问令牌（默认随机生成） |
 | `CODEX_WEB_STATE_DIR` | 状态目录，默认 `~/.codex-web` |
 | `CODEX_WEB_CWD` | 新对话的默认目录，默认 `$HOME` |
@@ -198,7 +198,7 @@ http://127.0.0.1:4599/?token=xxxxxxxx
 
 ## 常见问题
 
-**端口被占用**：默认 4599，会自动往后试 4600、4601…；也可 `PORT=5000 ./cdx.sh start`
+**端口被占用**：默认 5299，会自动往后试 5300、5301…；也可 `PORT=5000 ./cdx.sh start`
 
 **提示「缺少 CODEX_API_KEY」**：脚本会自动从 `~/.zshrc` 读取 `export CODEX_API_KEY=...`；也可以在启动它的终端里先 `export CODEX_API_KEY=...` 再 `./cdx.sh start`；
 或者确认 `~/.zshrc` 里有 `export CODEX_API_KEY="..."`。用 ChatGPT 登录的话底部会显示「已登录 · 邮箱」。

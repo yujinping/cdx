@@ -16,9 +16,9 @@ import { parseCookies, timingSafeEqualStr, hostAllowed, originAllowed } from './
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
-const PORT_START = Number(process.env.PORT || 4599);
+const PORT_START = Number(process.env.PORT || 5299);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');
 const SESSION_COOKIE = 'codex_web_session';
 const OPEN_BROWSER = process.env.CODEX_WEB_NO_OPEN !== '1';

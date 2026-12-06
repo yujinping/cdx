@@ -15,16 +15,16 @@ test('timingSafeEqualStr compares equal-length strings only', () => {
 });
 
 test('hostAllowed rejects DNS-rebinding hosts', () => {
-  assert.equal(hostAllowed('127.0.0.1:4599', 4599), true);
-  assert.equal(hostAllowed('localhost:4599', 4599), true);
-  assert.equal(hostAllowed('evil.test:4599', 4599), false);
-  assert.equal(hostAllowed('127.0.0.1:4600', 4599), false);
+  assert.equal(hostAllowed('127.0.0.1:5299', 5299), true);
+  assert.equal(hostAllowed('localhost:5299', 5299), true);
+  assert.equal(hostAllowed('evil.test:5299', 5299), false);
+  assert.equal(hostAllowed('127.0.0.1:5300', 5299), false);
 });
 
 test('originAllowed only accepts loopback on the same port', () => {
-  assert.equal(originAllowed(undefined, 4599), true);
-  assert.equal(originAllowed('http://127.0.0.1:4599', 4599), true);
-  assert.equal(originAllowed('http://localhost:4599', 4599), true);
-  assert.equal(originAllowed('https://evil.test', 4599), false);
-  assert.equal(originAllowed('http://127.0.0.1:4600', 4599), false);
+  assert.equal(originAllowed(undefined, 5299), true);
+  assert.equal(originAllowed('http://127.0.0.1:5299', 5299), true);
+  assert.equal(originAllowed('http://localhost:5299', 5299), true);
+  assert.equal(originAllowed('https://evil.test', 5299), false);
+  assert.equal(originAllowed('http://127.0.0.1:5300', 5299), false);
 });

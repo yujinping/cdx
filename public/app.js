@@ -118,6 +118,9 @@ const state = {
   threadMeta: {},
   readStates: {},
   connected: false,
+  booted: false,
+  streamUp: false,
+  ready: false,
   bannerKinds: new Set(),
 };
 
@@ -171,6 +174,8 @@ async function respond(id, payload) {
 function showFatal(msg) {
   if (state.fatal) return;
   state.fatal = true;
+  const boot = $('#boot');
+  if (boot) boot.hidden = true;
   try { state.sse?.close(); } catch { /* ignore */ }
   const box = document.createElement('div');
   box.className = 'fatal';
@@ -204,6 +209,22 @@ function initTheme() {
 }
 
 /* ------------------------------------------------------------------ boot */
+
+function hideBoot() {
+  const el = $('#boot');
+  if (!el) return;
+  el.classList.add('done');
+  setTimeout(() => { el.hidden = true; }, 450);
+}
+
+/* 等启动快照和 SSE 都就绪再揭幕；force 用于兜底，绝不把用户永远挡在加载页。 */
+function maybeFinishBoot(force = false) {
+  if (state.ready) return;
+  if (!force && !(state.booted && state.streamUp)) return;
+  state.ready = true;
+  hideBoot();
+  renderBanner();
+}
 
 async function boot() {
   initTheme();
@@ -259,6 +280,9 @@ async function boot() {
   state.connected = true;
   connectSSE();
   wireUI();
+  state.booted = true;
+  maybeFinishBoot();
+  setTimeout(() => maybeFinishBoot(true), 3500);
   renderBanner();
   updateStatus();
 
@@ -545,7 +569,9 @@ function applySseFrame(data) {
 function onStreamUp() {
   const wasDown = !state.connected;
   state.connected = true;
+  state.streamUp = true;
   paintConn(true);
+  maybeFinishBoot();
   if (wasDown) {
     refreshPending().catch(() => {});
     syncActiveThread().catch(() => {});
@@ -556,6 +582,7 @@ function onStreamUp() {
 
 function onStreamDown() {
   state.connected = false;
+  state.streamUp = false;
   paintConn(false);
   // EventSource hides the HTTP status. Probe /api/health so an expired token
   // (server restarted) produces a useful message instead of an endless spinner.
@@ -2317,14 +2344,24 @@ function updateTitle() {
   document.title = `${pending}${state.running ? '… ' : ''}${name} · Codex Web`;
 }
 
+const SEND_ICON = '<svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor"></path></svg>';
+const STOP_ICON = '<svg class="stop-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2" fill="currentColor"></rect></svg>';
+
+function updateSendEnabled() {
+  const send = $('#btn-send');
+  if (!send) return;
+  send.disabled = !state.running && !$('#input').value.trim() && !state.images.length;
+}
+
 function updateStatus() {
   const send = $('#btn-send');
+  updateSendEnabled();
   if (send) {
-    send.textContent = state.running ? '排队 ↵' : '发送 ↵';
-    send.title = state.running ? '当前回合结束后自动发送' : '发送';
+    send.innerHTML = state.running ? STOP_ICON : SEND_ICON;
+    send.classList.toggle('is-stop', state.running);
+    send.title = state.running ? '停止本轮（Enter 仍可排队）' : '发送（Enter）';
+    send.setAttribute('aria-label', state.running ? '停止' : '发送');
   }
-  const stop = $('#btn-stop');
-  if (stop) stop.hidden = !state.running;
   updateTitle();
 }
 
@@ -2511,7 +2548,7 @@ function renderBanner() {
   if (!el) return;
   const msgs = [];
   if (state.fatal) { el.hidden = true; return; }
-  if (!state.connected) msgs.push(['warn', '与服务端的连接已断开，正在重连…']);
+  if (!state.connected && state.ready) msgs.push(['warn', '与服务端的连接已断开，正在重连…']);
   if (state.ddPerm?.value === 'full-access') {
     msgs.push(['danger', '完全权限已启用：Codex 不受工作区沙箱限制，且不再请求确认。']);
   }
@@ -2566,6 +2603,7 @@ function paintAttachments() {
   if (!state.images.length) {
     box.hidden = true;
     box.innerHTML = '';
+    updateSendEnabled();
     return;
   }
   box.hidden = false;
@@ -2574,6 +2612,7 @@ function paintAttachments() {
     <span>${esc(img.name || '图片')}</span>
     <button type="button" class="mini" data-remove-img="${i}" aria-label="移除图片">✕</button>
   </div>`).join('');
+  updateSendEnabled();
 }
 
 function paintQueue() {
@@ -2710,6 +2749,7 @@ async function send() {
     state.images = [];
     autosize();
     paintAttachments();
+    updateSendEnabled();
     paintQueue();
     LS.del('draft:' + threadKey());
     toast('已加入队列，本轮结束后自动发送');
@@ -2720,6 +2760,7 @@ async function send() {
   state.images = [];
   autosize();
   paintAttachments();
+  updateSendEnabled();
   LS.del('draft:' + threadKey());
   await startTurn({ text, images });
 }
@@ -2898,7 +2939,7 @@ function filePopKey(e) {
 
 function wireUI() {
   const input = $('#input');
-  input.addEventListener('input', () => { autosize(); saveDraft(); updateFilePop(); });
+  input.addEventListener('input', () => { autosize(); saveDraft(); updateFilePop(); updateSendEnabled(); });
   input.addEventListener('keydown', (e) => {
     if (filePopKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -2927,8 +2968,7 @@ function wireUI() {
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
-  $('#btn-send').addEventListener('click', send);
-  $('#btn-stop').addEventListener('click', stop);
+  $('#btn-send').addEventListener('click', () => { if (state.running) stop(); else send(); });
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
   $('#btn-refresh').addEventListener('click', () => loadThreads({ reset: true }));
