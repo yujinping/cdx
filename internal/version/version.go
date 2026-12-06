@@ -2,4 +2,4 @@
 package version
 
 // Version is overridable at build time with -ldflags "-X .../internal/version.Version=...".
-var Version = "0.7.4"
+var Version = "0.7.5"

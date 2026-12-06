@@ -688,6 +688,7 @@ function onStreamUp() {
   const wasDown = !state.connected;
   state.connected = true;
   state.streamUp = true;
+  stopProbe();
   paintConn(true);
   maybeFinishBoot();
   if (wasDown) {
@@ -698,19 +699,42 @@ function onStreamUp() {
   }
 }
 
+let probeTimer = null;
+let probeAttempts = 0;
+
+function stopProbe() {
+  if (probeTimer) { clearInterval(probeTimer); probeTimer = null; }
+  probeAttempts = 0;
+}
+
+function startProbe() {
+  if (probeTimer) return;
+  probeAttempts = 0;
+  probeTimer = setInterval(async () => {
+    if (state.connected || state.fatal) { stopProbe(); return; }
+    probeAttempts += 1;
+    try {
+      const r = await fetch(withBase('/api/health'), { credentials: 'same-origin' });
+      if (r.status === 401) {
+        showFatal('服务端已重启，旧的访问令牌已失效。请用终端里新打印的完整网址重新打开。');
+        stopProbe();
+        return;
+      }
+      if (r.ok) {
+        // 服务已经回来了：催 SharedWorker 立刻重开 SSE，而不是等浏览器退避。
+        if (sharedSse) sharedSse.port.postMessage({ type: 'ping' });
+        else if (state.sse && state.sse.readyState === 2) connectSSE();
+        paintConn(false, '服务已恢复，正在连接…');
+      }
+    } catch { /* server still down */ }
+  }, 3000);
+}
+
 function onStreamDown() {
   state.connected = false;
   state.streamUp = false;
   paintConn(false);
-  // EventSource hides the HTTP status. Probe /api/health so an expired token
-  // (server restarted) produces a useful message instead of an endless spinner.
-  setTimeout(async () => {
-    if (state.fatal) return;
-    try {
-      const r = await fetch(withBase('/api/health'), { credentials: 'same-origin' });
-      if (r.status === 401) showFatal('服务端已重启，旧的访问令牌已失效。请用终端里新打印的完整网址重新打开。');
-    } catch { /* offline */ }
-  }, 1800);
+  startProbe();
 }
 
 let sharedSse = null;
@@ -748,13 +772,16 @@ function connectSSE() {
   const es = new EventSource(withBase('/api/events'));
   state.sse = es;
   es.onopen = onStreamUp;
-  es.onerror = onStreamDown;
+  es.onerror = () => {
+    onStreamDown();
+    if (es.readyState === 2) { try { es.close(); } catch {} setTimeout(connectSSE, 3000); }
+  };
   es.onmessage = (e) => applySseFrame(e.data);
 }
 
-function paintConn(ok) {
+function paintConn(ok, note = '') {
   const b = $('#conn-status');
-  b.textContent = ok ? '已连接' : '重连中…';
+  b.textContent = ok ? '已连接' : (note || '重连中…');
   b.className = 'badge ' + (ok ? 'ok' : 'bad');
   renderBanner();
 }
