@@ -2316,10 +2316,6 @@ function updateTitle() {
 }
 
 function updateStatus() {
-  const pill = $('#turn-status');
-  const text = state.running ? (state.awaiting ? '等待审批…' : '思考中…') : '就绪';
-  pill.textContent = text;
-  pill.className = 'status-pill' + (state.running ? ' busy' : '');
   const send = $('#btn-send');
   if (send) {
     send.textContent = state.running ? '排队 ↵' : '发送 ↵';
@@ -2805,12 +2801,39 @@ function wireUI() {
     }
   });
 
+  function openSearch(show) {
+    $('#search-box').hidden = !show;
+    $('#btn-search').hidden = show;
+    $('#btn-archived').hidden = show;
+    $('#btn-search').setAttribute('aria-expanded', String(show));
+    if (show) {
+      const input = $('#thread-search');
+      input.focus();
+      input.select();
+    }
+  }
+  function closeSearch() {
+    const had = !!state.search;
+    openSearch(false);
+    if (had) {
+      $('#thread-search').value = '';
+      state.search = '';
+      loadThreads({ reset: true }).catch(() => {});
+    }
+    $('#btn-search').focus();
+  }
+
   const search = $('#thread-search');
   const doSearch = debounce(() => {
     state.search = search.value.trim();
     loadThreads({ reset: true }).catch(() => {});
   }, 280);
   search.addEventListener('input', doSearch);
+  $('#btn-search').addEventListener('click', () => openSearch(true));
+  $('#search-close').addEventListener('click', () => closeSearch());
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeSearch(); }
+  });
   $('#btn-archived').addEventListener('click', () => {
     state.archivedView = !state.archivedView;
     $('#btn-archived').setAttribute('aria-pressed', String(state.archivedView));
@@ -3047,6 +3070,7 @@ function wireUI() {
       if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
       else if (!$('#filepanel').hidden) setFilePanel(false);
+      else if (!$('#search-box').hidden) closeSearch();
       else if (!$('#picker').hidden) closePicker();
       else if (!$('#thread-menu').hidden) $('#thread-menu').hidden = true;
       else if (isMobile() && $('#sidebar').classList.contains('open')) showSidebar(false);
@@ -3055,7 +3079,7 @@ function wireUI() {
     }
     if (!meta) return;
     if (e.key.toLowerCase() === 'n') { e.preventDefault(); newThread(); }
-    else if (e.key.toLowerCase() === 'k') { e.preventDefault(); $('#thread-search').focus(); }
+    else if (e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(true); }
     else if (e.key === '.') {
       if (state.running) { e.preventDefault(); stop(); }
     } else if (e.key === 'Enter') {

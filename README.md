@@ -114,7 +114,8 @@ http://127.0.0.1:4599/?token=xxxxxxxx
 
 ### 会话管理
 
-- 左侧可以**搜索**会话（服务端 `thread/list searchTerm`），支持「加载更多」和「归档」视图
+- 左侧默认只放一个放大镜：点它或按 `Cmd/Ctrl+K` 才展开搜索框，`Esc` 收起并清空（服务端 `thread/list searchTerm`）；旁边是归档图标
+- 会话列表支持「加载更多」
 - 每个会话行右侧「⋯」菜单：重命名、分叉、压缩上下文、导出 Markdown / JSON、复制 `codex resume …` 命令、归档、删除
 - 会话行会显示运行中/未读状态；后台会话完成时会标记未读
 - 恢复会话时通过分页接口（`thread/turns/list`）加载完整历史，兼容新版 app-server
