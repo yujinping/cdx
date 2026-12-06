@@ -8,11 +8,38 @@
 - 前端是纯静态文件，没有构建步骤、没有 npm 依赖
 - 只监听 `127.0.0.1`，带随机访问令牌和 HttpOnly Cookie
 - 会话仍然是 Codex 自己的会话，存在 `~/.codex`，可以和 CLI 互相 `codex resume`
-- macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）
+- macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）；Windows 10/11 通过 WSL2 使用 Linux 版，见 [docs/wsl.md](docs/wsl.md)
 
 当前版本：**0.6.1**（Go 实现，功能对齐 0.5.2）。
 支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、命令输出默认折叠、底栏上下文占比与生成速度，
 以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
+
+## 一键安装（macOS / Linux / WSL2）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash
+```
+
+脚本会：
+
+- 自动识别 macOS / Linux 与 CPU 架构（amd64 / arm64）
+- 从 GitHub Release 下载**最新版**对应的二进制
+- 用 `SHA256SUMS` 校验下载内容
+- 安装到 `/usr/local/bin`（可写时）或 `~/.local/bin`，并设置可执行权限
+- 目录不在 `PATH` 时，自动写入 `~/.zshrc` / `~/.bashrc`
+
+常用变体：
+
+```bash
+# 安装指定版本
+curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash -s -- --version v0.6.1
+
+# 安装到自定义目录，不修改 PATH
+curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash -s -- --dir "$HOME/bin" --no-path
+```
+
+Windows 用户先按 [docs/wsl.md](docs/wsl.md) 装好 WSL2，再在 WSL 里执行上面同一行命令。
+安装完成后仍然需要本机 Codex CLI 可用，然后 `cdx start`。
 
 ## 前置条件
 
@@ -72,6 +99,25 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 打开带 `?token=` 的地址后，服务端会校验令牌、种下一个 `HttpOnly` 的会话 Cookie，
 然后 302 跳到干净的 `http://127.0.0.1:5299/`。之后地址栏、浏览历史、截图里都不再有 token；
 刷新或新开标签页只要 Cookie 还在（7 天有效）就能直接访问。
+
+## Windows：通过 WSL2 使用
+
+没有原生 Windows 二进制；Windows 10/11 在 WSL2 里跑 Linux 版 `cdx`，用 Windows 浏览器访问。
+
+1. 管理员 PowerShell 安装 WSL2：`wsl --install -d Ubuntu`，然后 `wsl --update`
+2. 在 Ubuntu 里按[官方文档](https://developers.openai.com/codex/cli)装 Codex CLI，确认 `codex exec "你好"` 能用
+3. 安装 cdx：
+   ```bash
+   mkdir -p ~/.local/bin
+   curl -fL -o /tmp/cdx \
+     https://github.com/yujinping/cdx/releases/latest/download/cdx-linux-amd64
+   chmod +x /tmp/cdx && install -m 755 /tmp/cdx ~/.local/bin/cdx
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+   ```
+4. 启动：`CDX_NO_OPEN=1 cdx start`，把打印的 `http://127.0.0.1:5299/?token=...` 复制到 Windows 浏览器
+5. 连不上：Windows 11 22H2+ 可在 `C:\Users\<你>\.wslconfig` 写 `[wsl2]` / `networkingMode=mirrored`，再 `wsl --shutdown`；老版本用端口转发
+
+完整步骤、端口转发、文件存放和已知限制见 [docs/wsl.md](docs/wsl.md)。
 
 ## 用法
 
@@ -258,7 +304,7 @@ Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便�
 - 只做了中文界面，没有 i18n；浅色主题已支持，但没有独立的主题编辑器
 - MCP elicitation 只支持拒绝/取消，复杂的表单请求建议到 CLI 里处理
 - 历史一次最多加载 3000 个 turn（30 页 × 100），足够日常使用
-- Linux 下自动打开浏览器依赖 `xdg-open`；Windows 未做专门测试
+- Linux 下自动打开浏览器依赖 `xdg-open`；Windows 通过 WSL2 使用，见 [docs/wsl.md](docs/wsl.md)
 
 ## 目录
 
@@ -269,6 +315,8 @@ codex-web/
 ├── internal/web/           # HTTP/SSE、安全校验、文件/工作区、上传、审计
 ├── internal/version/       # 版本号（可用 -ldflags 覆盖）
 ├── assets.go               # go:embed public/
+├── install.sh              # 一键安装（curl | bash）
+├── docs/wsl.md             # Windows / WSL2 使用说明
 ├── public/
 │   ├── index.html
 │   ├── style.css
