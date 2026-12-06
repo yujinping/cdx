@@ -528,19 +528,24 @@ function paintAuthBadge() {
   const el = $('#key-status');
   const b = state.boot || {};
   const account = b.account;
+  // 成功状态是噪音：API key 正常时不占底栏，只有出问题才显示。
   if (account?.type === 'chatgpt') {
+    el.hidden = false;
     el.textContent = `已登录 · ${account.email || account.planType || 'ChatGPT'}`;
     el.className = 'badge ok';
     el.title = [account.planType && `套餐 ${account.planType}`, account.workspaceName].filter(Boolean).join(' · ');
   } else if (account?.type === 'apiKey' || b.keyPresent) {
-    el.textContent = 'API Key 就绪';
-    el.className = 'badge ok';
+    el.hidden = true;
+    el.textContent = '';
+    el.className = 'badge';
     el.title = b.provider ? `provider: ${b.provider}` : '';
   } else if (b.requiresOpenaiAuth) {
+    el.hidden = false;
     el.textContent = '未登录';
     el.className = 'badge bad';
     el.title = '在终端运行 codex login，或在 shell 里 export CODEX_API_KEY 后重启';
   } else {
+    el.hidden = false;
     el.textContent = '登录状态未知';
     el.className = 'badge';
   }
