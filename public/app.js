@@ -72,10 +72,12 @@ if (bus) {
     if (m.type === 'busy' && m.threadId) {
       remoteBusy.set(m.threadId, m.at || Date.now());
       if (m.threadId === state.threadId && !state.running) {
-        toast('另一个标签页正在这个会话里运行，这里会只读同步显示。', 5000);
+        toast('另一个标签页正在这个会话里运行，这里会自动同步它的进度。', 5000);
       }
     } else if (m.type === 'idle' && m.threadId) {
       remoteBusy.delete(m.threadId);
+      // Pull the finished turn from the other tab so both views agree.
+      if (m.threadId === state.threadId && !state.running) syncActiveThread().catch(() => {});
     }
   };
 }

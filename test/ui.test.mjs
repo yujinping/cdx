@@ -9,7 +9,7 @@ const read = (p) => readFileSync(path.join(root, p), 'utf8');
 
 test('index.html ships the settings, terminal and theme controls', () => {
   const html = read('public/index.html');
-  for (const id of ['settings-modal', 'term-modal', 'btn-theme', 'btn-term', 'btn-settings', 'set-providers', 'set-mcp']) {
+  for (const id of ['settings-modal', 'term-modal', 'btn-theme', 'btn-term', 'btn-settings', 'set-providers', 'set-mcp', 'mcp-form', 'mcp-name', 'mcp-target', 'mcp-save']) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   }
   // The theme must be chosen before first paint, otherwise light users see a dark flash.
@@ -23,6 +23,7 @@ test('app.js keeps the edit, file-link, terminal and settings entry points', () 
   }
   assert.ok(js.includes("BroadcastChannel('codex-web')"));
   assert.ok(js.includes("'/api/exec'") && js.includes("'/api/open'"));
+  assert.ok(js.includes("'/api/mcp'"));
 });
 
 test('server whitelists the RPC methods used by the new panels', () => {
@@ -30,5 +31,7 @@ test('server whitelists the RPC methods used by the new panels', () => {
   for (const method of ['modelProvider/list', 'modelProvider/default/set', 'mcpServerStatus/list', 'config/mcpServer/reload', 'command/exec', 'command/exec/write', 'command/exec/terminate']) {
     assert.ok(server.includes(`'${method}'`), `missing ${method}`);
   }
+  assert.ok(server.includes("/api/mcp"), 'missing MCP management route');
+
   assert.match(server, /const VERSION = '[^']+'/);
 });
