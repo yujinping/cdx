@@ -291,12 +291,6 @@ async function boot() {
   buildModelSelect(j);
   buildEffortOptions();
 
-  const savedPerm = LS.get('perm', DEFAULT_PERMISSION);
-  if (savedPerm === 'full-access') {
-    // A persisted full-access mode must not silently apply to every future chat.
-    LS.set('perm', DEFAULT_PERMISSION);
-    setTimeout(() => toast('上次的「完全权限」已重置为「工作区内修改」。需要时请重新选择并确认。', 8000), 800);
-  }
   buildPermissionOptions();
 
   paintAuthBadge();
@@ -359,6 +353,7 @@ function createDropdown(host, { title = '', options = [], value = '', onSelect }
 
   function paint() {
     const opt = currentOption();
+    host.classList.toggle('danger', !!opt?.danger);
     labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
     labelEl.classList.toggle('placeholder', !opt);
     trigger.title = title ? `${title}：${opt?.desc || opt?.label || ''}` : (opt?.desc || '');
@@ -637,7 +632,7 @@ function paintStats() {
   spEl.hidden = !show;
   if (show) {
     spEl.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '生成速度：流式中按字符估算，回合结束后按 token 用量校准';
+    spEl.title = '整回合输出速度：输出 token ÷ 首字到结束时间；工具等待和隐藏推理会拉低这个数，不等同于你看到的打字速度';
   }
 }
 
@@ -3180,9 +3175,6 @@ function renderBanner() {
   const msgs = [];
   if (state.fatal) { el.hidden = true; return; }
   if (!state.connected && state.ready) msgs.push(['warn', '与服务端的连接已断开，正在重连…']);
-  if (state.ddPerm?.value === 'full-access') {
-    msgs.push(['danger', '完全权限已启用：Codex 不受工作区沙箱限制，且不再请求确认。']);
-  }
   const missing = (state.workspaces || []).filter((w) => w.exists === false);
   if (missing.length) msgs.push(['warn', `${missing.length} 个工作区目录不存在：${missing.map((w) => baseName(w.path)).join('、')}`]);
   const b = state.boot || {};
