@@ -29,6 +29,13 @@ go build -o cdx ./cmd/cdx
 ./cdx start
 ```
 
+想在任何目录直接使用 `cdx`：
+
+```bash
+install -m 755 cdx /usr/local/bin/cdx
+cdx status
+```
+
 常用命令：
 
 ```bash
