@@ -760,7 +760,13 @@ function handleEvent(ev) {
     }
     return;
   }
-  if (ev.type === 'notification') return onNotification(ev.method, ev.params || {}, ev.threadId || null);
+  if (ev.type === 'notification') {
+    if (ev.method === 'skills/changed') {
+      skillPop.loadedAt = 0; skillPop.cwd = ''; skillPop.skills = [];
+      if (skillPop.open) updateSkillPop();
+    }
+    return onNotification(ev.method, ev.params || {}, ev.threadId || null);
+  }
   if (ev.type === 'request') {
     const entry = addPending(ev);
     if (!autoApproveEntry(entry)) paintApprovals();
@@ -3338,6 +3344,7 @@ async function handleSlash(text) {
 }
 
 async function send() {
+  closeFilePop(); closeSkillPop();
   const inputEl = $('#input');
   const text = inputEl.value.trim();
   const images = state.images.slice();
@@ -3506,6 +3513,7 @@ function paintFilePopActive() {
 function updateFilePop() {
   const ctx = fileToken();
   if (!ctx) return closeFilePop();
+  closeSkillPop();
   clearTimeout(filePop.timer);
   const seq = ++filePop.seq;
   filePop.timer = setTimeout(async () => {
@@ -3549,22 +3557,156 @@ function filePopKey(e) {
   return false;
 }
 
+
+/* ------------------------------------------------- / 技能与命令 */
+
+const BUILTIN_COMMANDS = [
+  { insert: '/new ', label: '/new', desc: '开始新对话', kind: '命令' },
+  { insert: '/stop ', label: '/stop', desc: '停止当前回合', kind: '命令' },
+  { insert: '/compact ', label: '/compact', desc: '压缩上下文', kind: '命令' },
+  { insert: '/model ', label: '/model', desc: '查看或切换模型（可跟名称）', kind: '命令' },
+  { insert: '/status ', label: '/status', desc: '查看当前状态', kind: '命令' },
+  { insert: '/export ', label: '/export', desc: '导出为 Markdown', kind: '命令' },
+  { insert: '/help ', label: '/help', desc: '查看内置命令', kind: '命令' },
+];
+
+const skillPop = { open: false, items: [], index: 0, query: null, skills: [], cwd: '', loadedAt: 0, loading: '' };
+
+function skillToken() {
+  const input = $('#input');
+  if (!input || document.activeElement !== input) return null;
+  const pos = input.selectionStart ?? 0;
+  const m = input.value.slice(0, pos).match(/(^|[\s(])\/([^\s/]*)$/);
+  if (!m) return null;
+  return { start: pos - m[2].length - 1, query: m[2], end: pos };
+}
+
+function closeSkillPop() {
+  skillPop.open = false; skillPop.items = []; skillPop.index = 0; skillPop.query = null;
+  const box = $('#skill-pop');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+async function ensureSkills(cwd) {
+  if (!cwd || skillPop.loading === cwd) return;
+  skillPop.loading = cwd;
+  try {
+    const r = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`, { credentials: 'same-origin' });
+    const j = await r.json();
+    if (j.ok) { skillPop.skills = j.skills || []; skillPop.cwd = cwd; skillPop.loadedAt = Date.now(); }
+  } catch { /* 技能加载失败时只显示内置命令 */ }
+  finally {
+    skillPop.loading = '';
+    if (skillPop.open) updateSkillPop();
+  }
+}
+
+function skillItems(query) {
+  const q = (query || '').toLowerCase();
+  const cmd = BUILTIN_COMMANDS
+    .filter((c) => !q || c.label.slice(1).toLowerCase().includes(q) || c.desc.includes(q))
+    .map((c) => ({ ...c }));
+  const skills = skillPop.skills
+    .filter((s) => !q || s.name.toLowerCase().includes(q) ||
+      (s.shortDescription || s.description || '').toLowerCase().includes(q))
+    .map((s) => ({
+      insert: '$' + s.name + ' ',
+      label: '$' + s.name,
+      desc: s.shortDescription || s.description || s.path || '',
+      kind: '技能',
+    }));
+  return cmd.concat(skills);
+}
+
+function paintSkillPopActive() {
+  const box = $('#skill-pop');
+  if (!box) return;
+  box.querySelectorAll('.skill-pop-item').forEach((el, i) => el.classList.toggle('on', i === skillPop.index));
+  box.querySelector('.skill-pop-item.on')?.scrollIntoView({ block: 'nearest' });
+}
+
+function renderSkillPop() {
+  const box = $('#skill-pop');
+  if (!box) return;
+  const ctx = skillToken();
+  if (!ctx) return closeSkillPop();
+  if (skillPop.query !== ctx.query) { skillPop.query = ctx.query; skillPop.index = 0; }
+  const items = skillItems(ctx.query).slice(0, 18);
+  skillPop.items = items;
+  if (!items.length) {
+    const msg = skillPop.loading ? '正在加载技能…' : '没有匹配的技能或命令';
+    box.innerHTML = `<div class="skill-pop-empty">${msg}</div>`;
+  } else {
+    box.innerHTML = items.map((it, i) => `
+      <button type="button" class="skill-pop-item${i === skillPop.index ? ' on' : ''}" data-skill-i="${i}" role="option">
+        <span class="sp-main"><span class="sp-name">${esc(it.label)}</span><span class="sp-desc">${esc(it.desc)}</span></span>
+        <span class="sp-kind${it.kind === '技能' ? ' skill' : ''}">${it.kind}</span>
+      </button>`).join('');
+  }
+  box.hidden = false;
+  skillPop.open = true;
+}
+
+function updateSkillPop() {
+  const ctx = skillToken();
+  if (!ctx) return closeSkillPop();
+  closeFilePop();
+  if (state.cwd && (skillPop.cwd !== state.cwd || Date.now() - skillPop.loadedAt > 60000)) ensureSkills(state.cwd);
+  renderSkillPop();
+}
+
+function acceptSkill(i) {
+  const item = skillPop.items[i];
+  const ctx = skillToken();
+  const input = $('#input');
+  if (!item || !ctx || !input) return closeSkillPop();
+  const insert = item.insert;
+  input.value = input.value.slice(0, ctx.start) + insert + input.value.slice(ctx.end);
+  const caret = ctx.start + insert.length;
+  input.setSelectionRange(caret, caret);
+  closeSkillPop();
+  autosize(); saveDraft(); input.focus();
+}
+
+function skillPopKey(e) {
+  if (!skillPop.open) return false;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = skillPop.items.length;
+    if (n) { skillPop.index = (skillPop.index + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; paintSkillPopActive(); }
+    return true;
+  }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    if (!skillPop.items.length) return false;
+    e.preventDefault();
+    acceptSkill(skillPop.index);
+    return true;
+  }
+  if (e.key === 'Escape') { e.preventDefault(); closeSkillPop(); return true; }
+  return false;
+}
+
 /* ------------------------------------------------------------------ wiring */
 
 function wireUI() {
   const input = $('#input');
-  input.addEventListener('input', () => { autosize(); saveDraft(); updateFilePop(); updateSendEnabled(); });
+  input.addEventListener('input', () => { autosize(); saveDraft(); updateSkillPop(); updateFilePop(); updateSendEnabled(); });
   input.addEventListener('keydown', (e) => {
+    if (skillPopKey(e)) return;
     if (filePopKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
     }
   });
-  input.addEventListener('blur', () => setTimeout(closeFilePop, 150));
+  input.addEventListener('blur', () => setTimeout(() => { closeFilePop(); closeSkillPop(); }, 150));
   $('#file-pop').addEventListener('click', (e) => {
     const row = e.target.closest('[data-file]');
     if (row) acceptFile(row.dataset.file);
+  });
+  $('#skill-pop').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-skill-i]');
+    if (row) acceptSkill(Number(row.dataset.skillI));
   });
   input.addEventListener('paste', (e) => {
     const files = e.clipboardData?.files;

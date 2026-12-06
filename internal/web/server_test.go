@@ -58,6 +58,13 @@ for line in sys.stdin:
         send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "a1", "delta": "收到"}})
         sys.stdout.flush()
         send({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "c1", "command": "curl http://example.com", "cwd": "/tmp", "reason": "network"}})
+    elif method == "skills/list":
+        cwd = (msg.get("params") or {}).get("cwds", ["/tmp"])[0]
+        send({"id": rid, "result": {"data": [{"cwd": cwd, "skills": [
+            {"name": "handoff", "description": "交接现场", "path": "/tmp/SKILL.md", "scope": "user", "enabled": True},
+            {"name": "handoff", "description": "duplicate", "path": "/tmp/dup/SKILL.md", "scope": "system", "enabled": True},
+            {"name": "archify", "description": "画架构图", "path": "/tmp/arch/SKILL.md", "scope": "user", "enabled": True}
+        ], "errors": []}]}})
     elif method == "turn/interrupt":
         send({"id": rid, "result": {}})
     else:
@@ -233,6 +240,32 @@ func TestSecurityAndStatic(t *testing.T) {
 		t.Fatalf("traversal leaked a file")
 	}
 	res.Body.Close()
+}
+
+func TestSkillsList(t *testing.T) {
+	_, ts, _ := newServer(t)
+	res := request(t, ts, "GET", "/api/skills?cwd=/tmp", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("skills status %d", res.StatusCode)
+	}
+	b := decode(t, res)
+	if b["ok"] != true {
+		t.Fatalf("skills = %#v", b)
+	}
+	list, _ := b["skills"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("dedupe failed: %#v", b["skills"])
+	}
+	first, _ := list[0].(map[string]any)
+	if first["name"] != "archify" {
+		t.Fatalf("sort order: %#v", list)
+	}
+	// 第二次应命中服务端缓存。
+	res = request(t, ts, "GET", "/api/skills?cwd=/tmp", nil, nil)
+	b = decode(t, res)
+	if b["cached"] != true {
+		t.Fatalf("expected cached response: %#v", b)
+	}
 }
 
 func TestBootstrapAndThreads(t *testing.T) {

@@ -53,6 +53,14 @@ type Server struct {
 	http   *http.Server
 	stop   chan struct{}
 	stopMu sync.Once
+
+	skillsMu sync.Mutex
+	skills   map[string]skillsCacheEntry
+}
+
+type skillsCacheEntry struct {
+	at     time.Time
+	skills []map[string]any
 }
 
 func New(cfg Config) *Server {
@@ -60,13 +68,21 @@ func New(cfg Config) *Server {
 		cfg.Bind = "127.0.0.1"
 	}
 	s := &Server{
-		cfg:   cfg,
-		hub:   NewHub(),
-		store: NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
-		start: time.Now(),
-		stop:  make(chan struct{}),
+		cfg:    cfg,
+		hub:    NewHub(),
+		store:  NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
+		start:  time.Now(),
+		stop:   make(chan struct{}),
+		skills: map[string]skillsCacheEntry{},
 	}
-	cfg.Client.Sink = s.hub.Broadcast
+	cfg.Client.Sink = func(ev any) {
+		if m, ok := ev.(map[string]any); ok && m["method"] == "skills/changed" {
+			s.skillsMu.Lock()
+			s.skills = map[string]skillsCacheEntry{}
+			s.skillsMu.Unlock()
+		}
+		s.hub.Broadcast(ev)
+	}
 	return s
 }
 
@@ -211,6 +227,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFS(w, r)
 	case r.Method == http.MethodGet && p == "/api/files":
 		s.handleFiles(w, r)
+	case r.Method == http.MethodGet && p == "/api/skills":
+		s.handleSkills(w, r)
 	case p == "/api/workspaces" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		s.handleWorkspaces(w, r)
 	case r.Method == http.MethodGet && p == "/api/threads":
@@ -501,6 +519,75 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, mergeOK(res))
 }
 
+// handleSkills 把 app-server 的技能列表按工作区缓存一分钟；技能文件变化时
+// app-server 会发 skills/changed，Sink 会清空缓存。
+func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
+	cwd := strings.TrimSpace(r.URL.Query().Get("cwd"))
+	if cwd == "" {
+		cwd = s.store.DefaultCWD
+	}
+	cwd = NormalizePath(cwd, s.store.Home)
+	if !isDir(cwd) {
+		cwd = s.store.DefaultCWD
+	}
+	s.skillsMu.Lock()
+	hit, ok := s.skills[cwd]
+	s.skillsMu.Unlock()
+	if ok && time.Since(hit.at) < time.Minute {
+		sendJSON(w, 200, map[string]any{"ok": true, "skills": hit.skills, "cwd": cwd, "cached": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	raw, err := s.cfg.Client.Call(ctx, "skills/list", map[string]any{"cwds": []string{cwd}}, 20*time.Second)
+	if err != nil {
+		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
+		return
+	}
+	var parsed struct {
+		Data []struct {
+			Cwd    string `json:"cwd"`
+			Skills []struct {
+				Name             string `json:"name"`
+				Description      string `json:"description"`
+				ShortDescription string `json:"shortDescription"`
+				Path             string `json:"path"`
+				Scope            string `json:"scope"`
+				Enabled          *bool  `json:"enabled"`
+			} `json:"skills"`
+			Errors []any `json:"errors"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "解析技能列表失败：" + err.Error()}})
+		return
+	}
+	seen := map[string]bool{}
+	out := make([]map[string]any, 0, 64)
+	var errs []any
+	for _, entry := range parsed.Data {
+		errs = append(errs, entry.Errors...)
+		for _, sk := range entry.Skills {
+			if sk.Name == "" || seen[sk.Name] || (sk.Enabled != nil && !*sk.Enabled) {
+				continue
+			}
+			seen[sk.Name] = true
+			out = append(out, map[string]any{
+				"name":             sk.Name,
+				"description":      sk.Description,
+				"shortDescription": sk.ShortDescription,
+				"path":             sk.Path,
+				"scope":            sk.Scope,
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return str(out[i]["name"]) < str(out[j]["name"]) })
+	s.skillsMu.Lock()
+	s.skills[cwd] = skillsCacheEntry{at: time.Now(), skills: out}
+	s.skillsMu.Unlock()
+	sendJSON(w, 200, map[string]any{"ok": true, "skills": out, "errors": errs, "cwd": cwd})
+}
+
 func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		st := s.store.LoadWorkspaces()
@@ -699,6 +786,7 @@ var rpcAllow = map[string]bool{
 	"thread/delete": true, "thread/compact/start": true, "thread/turns/list": true, "thread/items/list": true,
 	"turn/start": true, "turn/steer": true, "turn/interrupt": true,
 	"model/list": true, "config/read": true, "account/read": true, "account/rateLimits/read": true,
+	"skills/list": true,
 }
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {

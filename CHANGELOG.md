@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2 — 2026-12-06
+
+- 输入框支持 `/` 调出技能选择器：内置命令（/new、/stop、/compact、/model、/status、/export、/help）与 Codex 技能一起列出，支持搜索、方向键选择、Enter/Tab 插入、Esc 关闭
+- 技能列表来自 app-server 的 `skills/list`，按工作区缓存一分钟，并在 `skills/changed` 时自动失效；插入的技能以 `$name` 显式调用
+- 新增 `GET /api/skills?cwd=` 与 RPC 白名单 `skills/list`；技能菜单适配深浅色主题
+
 ## 0.7.1 — 2026-12-06
 
 - 「打开文件」菜单与子菜单改用真实 macOS 应用图标（Finder、Zed、VS Code、Cursor、系统默认应用），由服务端从 `.icns` 转换并缓存，不再使用手绘近似图标

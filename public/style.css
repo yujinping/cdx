@@ -1522,6 +1522,29 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .file-pop-item.on, .file-pop-item:hover { background: rgba(255, 255, 255, .06); }
 .fp-dir { color: var(--muted-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 .fp-name { color: var(--text); white-space: nowrap; }
+.skill-pop { width: min(600px, calc(100% - 16px)); }
+.skill-pop-item {
+  display: flex; gap: 10px; align-items: center; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text);
+  cursor: pointer; text-align: left;
+}
+.skill-pop-item.on, .skill-pop-item:hover { background: rgba(255, 255, 255, .06); }
+.skill-pop-item .sp-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.skill-pop-item .sp-name { font: 12px/1.35 var(--mono); color: var(--text); }
+.skill-pop-item .sp-desc {
+  font: 11px/1.4 var(--mono); color: var(--muted-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.skill-pop-item .sp-kind {
+  flex: none; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px;
+  font: 10px/1.5 var(--mono); color: var(--muted-2);
+}
+.skill-pop-item .sp-kind.skill { color: var(--accent); border-color: rgba(184, 242, 75, .26); }
+.skill-pop-empty { padding: 10px; color: var(--muted-2); font: 12px/1.5 var(--mono); }
+:root[data-theme="light"] .skill-pop { background: #fff; border-color: #dfe4ea; box-shadow: 0 16px 40px rgba(20, 30, 40, .18); }
+:root[data-theme="light"] .skill-pop-item.on, :root[data-theme="light"] .skill-pop-item:hover { background: #f1f4f7; }
+:root[data-theme="light"] .skill-pop-item .sp-kind { border-color: #dfe4ea; color: #6b7480; }
+:root[data-theme="light"] .skill-pop-item .sp-kind.skill { color: #4f7a12; border-color: rgba(79, 122, 18, .25); }
 .msg-body.streaming { white-space: pre-wrap; }
 .out-fold > summary {
   cursor: pointer; padding: 6px 10px; color: var(--muted);
