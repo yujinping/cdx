@@ -1868,18 +1868,94 @@ function openThreadMenu(id, anchor) {
   }, 0);
 }
 
+let dialogResolve = null;
+let dialogPrevFocus = null;
+let dialogMode = 'confirm';
+
+function openDialog({ title, text = '', prompt = null, placeholder = '', okText = '确定', cancelText = '取消', danger = false }) {
+  const modal = $('#dialog');
+  if (!modal) return Promise.resolve(null);
+  if (!modal.hidden) closeDialog(null);
+  dialogMode = prompt === null ? 'confirm' : 'prompt';
+  dialogPrevFocus = document.activeElement;
+  $('#dialog-title').textContent = title || '';
+  const desc = $('#dialog-text');
+  desc.textContent = text;
+  desc.hidden = !text;
+  const field = $('#dialog-input');
+  field.hidden = prompt === null;
+  if (prompt !== null) {
+    field.value = prompt;
+    field.placeholder = placeholder;
+  }
+  const ok = $('#dialog-ok');
+  ok.textContent = okText;
+  ok.className = 'btn ' + (danger ? 'danger' : 'primary');
+  ok.disabled = false;
+  $('#dialog-cancel').textContent = cancelText;
+  modal.hidden = false;
+  const sync = () => { if (dialogMode === 'prompt') ok.disabled = !field.value.trim(); };
+  field.oninput = sync;
+  sync();
+  setTimeout(() => {
+    if (dialogMode === 'prompt') { field.focus(); field.select(); }
+    else ok.focus();
+  }, 30);
+  return new Promise((resolve) => { dialogResolve = resolve; });
+}
+
+function closeDialog(value = null) {
+  const modal = $('#dialog');
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  const resolve = dialogResolve;
+  dialogResolve = null;
+  if (dialogPrevFocus && document.contains(dialogPrevFocus)) {
+    try { dialogPrevFocus.focus(); } catch {}
+  }
+  dialogPrevFocus = null;
+  if (resolve) resolve(value);
+}
+
+function appConfirm(opts) {
+  return openDialog({ ...opts, prompt: null }).then((value) => value === true);
+}
+
+function appPrompt(opts) {
+  return openDialog({ ...opts, prompt: opts.value ?? '' }).then((value) => (typeof value === 'string' ? value : null));
+}
+
+function confirmDialog() {
+  const modal = $('#dialog');
+  if (!modal || modal.hidden) return;
+  if (dialogMode === 'prompt') {
+    const value = $('#dialog-input').value.trim();
+    if (!value) return;
+    closeDialog(value);
+    return;
+  }
+  closeDialog(true);
+}
+
 async function handleThreadMenu(act) {
   const id = menuThreadId;
   if (!id) return;
   const thread = state.threads.find((t) => t.id === id);
   $('#thread-menu').hidden = true;
   if (act === 'rename') {
-    const name = prompt('新的会话名称', threadLabel(thread || { id }));
+    const name = await appPrompt({
+      title: '重命名会话',
+      text: '换一个更好找的名字，只影响本地会话列表。',
+      value: threadLabel(thread || { id }),
+      okText: '保存',
+    });
     if (name == null) return;
-    const j = await api('/api/threads/rename', { threadId: id, name });
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const j = await api('/api/threads/rename', { threadId: id, name: trimmed });
     if (!j.ok) return toast(j.error?.message || '重命名失败');
-    if (thread) thread.name = name.trim();
-    if (id === state.threadId) { state.title = name.trim(); paintHeader(); }
+    if (thread) thread.name = trimmed;
+    if (id === state.threadId) { state.title = trimmed; paintHeader(); }
     paintWorkspaces();
     return;
   }
@@ -1929,7 +2005,14 @@ async function handleThreadMenu(act) {
     return;
   }
   if (act === 'delete') {
-    if (!confirm('永久删除这个会话？此操作不可撤销。')) return;
+    const label = threadLabel(thread || { id });
+    const ok = await appConfirm({
+      title: '删除这个会话？',
+      text: `「${label}」会从本地永久删除，记录和上下文都无法恢复。`,
+      okText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
     const j = await api('/api/threads/delete', { threadId: id });
     if (!j.ok) return toast(j.error?.message || '删除失败');
     state.threads = state.threads.filter((t) => t.id !== id);
@@ -3375,6 +3458,33 @@ function wireUI() {
     }
   });
 
+  // Generic confirm/prompt dialog (delete, rename, ...) — replaces window.confirm/prompt.
+  $('#dialog-ok').addEventListener('click', confirmDialog);
+  $('#dialog-cancel').addEventListener('click', () => closeDialog(null));
+  $('#dialog').addEventListener('click', (e) => {
+    if (e.target === $('#dialog')) closeDialog(null);
+  });
+  $('#dialog').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDialog(null);
+      return;
+    }
+    if (e.key === 'Enter' && dialogMode === 'prompt') {
+      e.preventDefault();
+      confirmDialog();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusable = [...$('#dialog').querySelectorAll('button:not([disabled]), input:not([hidden]):not([disabled])')];
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
   function openSearch(show) {
     $('#search-box').hidden = !show;
     $('#btn-search').hidden = show;
@@ -3644,7 +3754,8 @@ function wireUI() {
   document.addEventListener('keydown', (e) => {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
-      if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
+      if (!$('#dialog').hidden) closeDialog(null);
+      else if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
       else if (!$('#filepanel').hidden) setFilePanel(false);
       else if (!$('#search-box').hidden) closeSearch();

@@ -2099,3 +2099,27 @@ body.side-collapsed #topbar { padding-left: 146px; }
 @media (max-width: 820px) {
   #topbar { padding-right: 56px; }
 }
+
+/* 通用确认/输入对话框（替代原生 confirm/prompt） */
+.dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 22px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+}
+.dialog h2 { margin: 0 0 8px; font-size: 16px; line-height: 1.35; letter-spacing: -0.01em; }
+.dialog p { margin: 0; font-size: 13px; line-height: 1.65; color: var(--muted); overflow-wrap: anywhere; }
+.dialog p[hidden] { display: none; }
+.dialog-input {
+  display: block; width: 100%; margin: 16px 0 0; padding: 9px 11px;
+  font: 13px/1.4 var(--sans); color: var(--text); background: #0e1014;
+  border: 1px solid var(--border); border-radius: 9px; outline: none;
+}
+.dialog-input[hidden] { display: none; }
+.dialog-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(184, 242, 75, 0.12); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+:root[data-theme="light"] .dialog { background: #fff; }
+:root[data-theme="light"] #dialog.modal { background: rgba(15, 23, 32, 0.34); }
+:root[data-theme="light"] .dialog-input { background: #fff; color: var(--text); border-color: #d9dfe6; }

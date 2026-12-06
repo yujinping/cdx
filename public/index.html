@@ -209,6 +209,20 @@
   </div>
 </div>
 
+<div id="dialog" class="modal" hidden>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-text">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-text"></p>
+    <input id="dialog-input" class="dialog-input" type="text" spellcheck="false"
+           autocomplete="off" autocorrect="off" autocapitalize="off"
+           data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" hidden />
+    <div class="dialog-actions">
+      <button id="dialog-cancel" class="btn ghost" type="button">取消</button>
+      <button id="dialog-ok" class="btn primary" type="button">确定</button>
+    </div>
+  </div>
+</div>
+
 <button id="btn-files" class="mini set-btn icon-btn" title="右侧栏" aria-label="切换右侧栏" aria-pressed="false" aria-controls="filepanel">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><path d="M15.5 4.5v15"></path></svg>
 </button>

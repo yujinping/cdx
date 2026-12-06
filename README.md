@@ -10,7 +10,7 @@
 - 会话仍然是 Codex 自己的会话，存在 `~/.codex`，可以和 CLI 互相 `codex resume`
 - macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）；Windows 10/11 通过 WSL2 使用 Linux 版，见 [docs/wsl.md](docs/wsl.md)
 
-当前版本：**0.6.2**（Go 实现，功能对齐 0.5.2）。
+当前版本：**0.6.3**（Go 实现，功能对齐 0.5.2）。
 支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、命令输出默认折叠、底栏上下文占比与生成速度，
 以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
 
@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | b
 
 ```bash
 # 安装指定版本
-curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash -s -- --version v0.6.2
+curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash -s -- --version v0.6.3
 
 # 安装到自定义目录，不修改 PATH
 curl -fsSL https://raw.githubusercontent.com/yujinping/cdx/master/install.sh | bash -s -- --dir "$HOME/bin" --no-path
