@@ -1,6 +1,9 @@
 'use strict';
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
+import {
+  DEFAULT_PERMISSION, PERMISSION_PRESETS, permissionPreset, presetFromPolicy, sandboxPolicyFor,
+} from './permissions.js';
 
 /* ------------------------------------------------------------------ utils */
 
@@ -162,20 +165,28 @@ async function boot() {
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
   $('#codex-home').textContent = j.codexHome || '~/.codex';
 
+  state.ddModel = createDropdown($('#dd-model'), {
+    title: '模型',
+    onSelect: (v) => { LS.set('model', v); state.model = v; buildEffortOptions(); },
+  });
+  state.ddEffort = createDropdown($('#dd-effort'), {
+    title: '推理强度（下一条消息生效）',
+    onSelect: (v) => { LS.set('effort', v); },
+  });
+  state.ddPerm = createDropdown($('#dd-perm'), {
+    title: '权限（新会话与下一条消息生效）',
+    onSelect: (v) => requestPermission(v),
+  });
   buildModelSelect(j);
   buildEffortOptions();
 
-  const savedSandbox = LS.get('sandbox', 'workspace-write');
-  if (savedSandbox === 'danger-full-access') {
+  const savedPerm = LS.get('perm', DEFAULT_PERMISSION);
+  if (savedPerm === 'full-access') {
     // A persisted full-access mode must not silently apply to every future chat.
-    LS.set('sandbox', 'workspace-write');
-    $('#sandbox').value = 'workspace-write';
-    setTimeout(() => toast('上次的「完全放行」已重置为「可写工作区」。需要时请重新选择并确认。', 8000), 800);
-  } else {
-    $('#sandbox').value = savedSandbox;
+    LS.set('perm', DEFAULT_PERMISSION);
+    setTimeout(() => toast('上次的「完全权限」已重置为「工作区内修改」。需要时请重新选择并确认。', 8000), 800);
   }
-  $('#approval').value = LS.get('approval', 'on-request');
-  $('#effort').value = LS.get('effort', '');
+  buildPermissionOptions();
 
   paintAuthBadge();
   paintRate();
@@ -202,46 +213,218 @@ async function boot() {
   paintApprovals();
 }
 
+/* ---------------------------------------------------------------- dropdowns */
+
+let ddSeq = 0;
+
+/**
+ * A DSH-style composer dropdown: a quiet chip trigger plus a floating list of
+ * labelled options. Deliberately not a native <select>, so the menu can carry
+ * descriptions, icons and keyboard navigation that match the rest of the UI.
+ */
+function createDropdown(host, { title = '', options = [], value = '', onSelect } = {}) {
+  const menuId = `dd-menu-${++ddSeq}`;
+  host.classList.add('dd');
+  host.innerHTML = `
+    <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false"
+            aria-controls="${menuId}" ${title ? `title="${esc(title)}"` : ''}>
+      <span class="dd-label"></span>
+      <span class="dd-chev" aria-hidden="true">›</span>
+    </button>
+    <div class="dd-menu" id="${menuId}" role="listbox" hidden></div>`;
+  const trigger = $('.dd-trigger', host);
+  const menu = $('.dd-menu', host);
+  const labelEl = $('.dd-label', host);
+  let opts = [];
+  let current = value;
+  let index = -1;
+  let open = false;
+
+  const currentOption = () => opts.find((o) => o.value === current) || opts[0] || null;
+
+  function paint() {
+    const opt = currentOption();
+    labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
+    labelEl.classList.toggle('placeholder', !opt);
+    trigger.title = title ? `${title}：${opt?.desc || opt?.label || ''}` : (opt?.desc || '');
+    menu.innerHTML = opts.length
+      ? opts.map((o, i) => `
+          <button type="button" class="dd-item${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}"
+                  role="option" aria-selected="${o.value === current}" data-i="${i}">
+            <span class="dd-main">
+              <span class="dd-item-label">${esc(o.label)}</span>
+              ${o.desc ? `<span class="dd-item-desc">${esc(o.desc)}</span>` : ''}
+            </span>
+            <span class="dd-check" aria-hidden="true">✓</span>
+          </button>`).join('')
+      : '<div class="dd-empty">没有可选项</div>';
+  }
+
+  function setOptions(next, preferred) {
+    opts = Array.isArray(next) ? next.slice() : [];
+    if (preferred !== undefined) current = preferred;
+    if (!opts.some((o) => o.value === current)) current = opts[0]?.value || '';
+    paint();
+  }
+
+  function setValue(next) {
+    current = next;
+    paint();
+  }
+
+  function markActive(i) {
+    index = i;
+    $$('.dd-item', menu).forEach((el, n) => el.classList.toggle('active', n === i));
+  }
+
+  function openMenu() {
+    if (!opts.length) return;
+    open = true;
+    menu.hidden = false;
+    host.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const at = opts.findIndex((o) => o.value === current);
+    markActive(at < 0 ? 0 : at);
+    const active = $('.dd-item.active', menu);
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function close() {
+    if (!open) return;
+    open = false;
+    menu.hidden = true;
+    host.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    markActive(-1);
+  }
+
+  function choose(i) {
+    const opt = opts[i];
+    if (!opt) return;
+    close();
+    trigger.focus();
+    if (opt.value === current) return;
+    current = opt.value;
+    paint();
+    onSelect?.(opt.value, opt);
+  }
+
+  trigger.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (open) close(); else openMenu();
+  });
+  menu.addEventListener('click', (e) => {
+    const item = e.target.closest('.dd-item');
+    if (item) choose(Number(item.dataset.i));
+  });
+  host.addEventListener('keydown', (e) => {
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openMenu();
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      trigger.focus();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      markActive(Math.min(index + 1, opts.length - 1));
+      $('.dd-item.active', menu)?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      markActive(Math.max(index - 1, 0));
+      $('.dd-item.active', menu)?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (index >= 0) choose(index);
+    } else if (e.key === 'Tab') {
+      close();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (open && !host.contains(e.target)) close();
+  });
+
+  setOptions(options, value);
+  return {
+    setOptions, setValue, close,
+    get value() { return current; },
+    get label() { return currentOption()?.label || ''; },
+    get options() { return opts.slice(); },
+  };
+}
+
 function buildModelSelect(j) {
-  const sel = $('#model');
   const models = [...(j.models || [])];
   const saved = LS.get('model', '');
   const preferred = saved && models.some((m) => m.value === saved)
     ? saved
     : (j.defaultModel || models.find((m) => m.isDefault)?.value || models[0]?.value || '');
-  sel.innerHTML = models
-    .map((m) => `<option value="${esc(m.value)}" title="${esc(m.description)}">${esc(m.label)}</option>`)
-    .join('');
-  if (!sel.options.length) {
-    sel.innerHTML = '<option value="">跟随 config.toml</option>';
+  const options = models.map((m) => ({ value: m.value, label: m.label, desc: m.description }));
+  if (!options.length) options.push({ value: '', label: '跟随 config.toml' });
+  if (preferred && !options.some((o) => o.value === preferred)) {
+    options.unshift({ value: preferred, label: preferred, desc: j.provider ? `provider：${j.provider}` : '' });
   }
-  if (preferred) {
-    const found = [...sel.options].some((o) => o.value === preferred);
-    if (!found) sel.insertAdjacentHTML('afterbegin', `<option value="${esc(preferred)}">${esc(preferred)}${j.provider ? ` · ${esc(j.provider)}` : ''}</option>`);
-    sel.value = preferred;
-  } else {
-    sel.value = sel.options[0]?.value || '';
-  }
-  sel.addEventListener('change', () => { LS.set('model', sel.value); buildEffortOptions(); });
+  state.ddModel.setOptions(options, preferred || options[0].value);
+  state.model = state.ddModel.value;
 }
 
 function currentModel() {
-  return state.models.find((m) => m.value === $('#model').value) || null;
+  return state.models.find((m) => m.value === state.ddModel.value) || null;
 }
 
 const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大', ultra: '超强' };
 
 function buildEffortOptions() {
-  const sel = $('#effort');
-  const want = sel.value || LS.get('effort', '');
   const model = currentModel();
   const allowed = model?.efforts?.length ? model.efforts : ['low', 'medium', 'high', 'xhigh'];
-  sel.innerHTML = '<option value="">默认</option>' + allowed
-    .map((e) => `<option value="${esc(e)}">${esc(EFFORT_LABELS[e] || e)}</option>`)
-    .join('');
-  if (want && allowed.includes(want)) sel.value = want;
-  else if (model?.defaultEffort && allowed.includes(model.defaultEffort)) sel.value = model.defaultEffort;
-  else sel.value = '';
+  const wanted = LS.get('effort', '');
+  const fallback = model?.defaultEffort && allowed.includes(model.defaultEffort) ? model.defaultEffort : '';
+  state.ddEffort.setOptions(
+    [{ value: '', label: '默认', desc: '使用模型的默认推理强度' }]
+      .concat(allowed.map((e) => ({ value: e, label: EFFORT_LABELS[e] || e, desc: `推理强度：${e}` }))),
+    allowed.includes(wanted) ? wanted : fallback,
+  );
+}
+
+/* --------------------------------------------------------------- permission */
+
+function buildPermissionOptions() {
+  const saved = LS.get('perm', DEFAULT_PERMISSION);
+  const value = PERMISSION_PRESETS.some((p) => p.value === saved) ? saved : DEFAULT_PERMISSION;
+  state.ddPerm.setOptions(PERMISSION_PRESETS.map((p) => ({
+    value: p.value, label: p.label, desc: p.desc, danger: p.danger,
+  })), value);
+}
+
+let pendingPerm = null;
+
+function requestPermission(value) {
+  if (value !== 'full-access') {
+    applyPermission(value);
+    return;
+  }
+  pendingPerm = value;
+  $('#risk').hidden = false;
+  $('#risk-ack').checked = false;
+  $('#risk-ok').disabled = true;
+  setTimeout(() => $('#risk-ack').focus(), 40);
+}
+
+function closeRisk() {
+  $('#risk').hidden = true;
+  pendingPerm = null;
+}
+
+function applyPermission(value) {
+  LS.set('perm', value);
+  renderBanner();
+  const preset = permissionPreset(value);
+  if (value !== DEFAULT_PERMISSION) toast(`权限：${preset.label}`, 3200);
 }
 
 function paintAuthBadge() {
@@ -766,27 +949,19 @@ function applyResumeSettings(res, thread) {
     setCwd(res.cwd);
   }
   if (res?.model) {
-    const sel = $('#model');
-    if (![...sel.options].some((o) => o.value === res.model)) {
-      sel.insertAdjacentHTML('afterbegin', `<option value="${esc(res.model)}">${esc(res.model)}</option>`);
+    const options = state.ddModel.options;
+    if (!options.some((o) => o.value === res.model)) {
+      options.unshift({ value: res.model, label: res.model, desc: '来自该会话' });
     }
-    sel.value = res.model;
-  }
-  if (typeof res?.approvalPolicy === 'string') {
-    const sel = $('#approval');
-    if ([...sel.options].some((o) => o.value === res.approvalPolicy)) sel.value = res.approvalPolicy;
+    state.ddModel.setOptions(options, res.model);
   }
   const sandbox = typeof res?.sandbox === 'string' ? res.sandbox : res?.sandbox?.type;
-  if (sandbox) {
-    const sel = $('#sandbox');
-    const norm = sandbox === 'dangerFullAccess' ? 'danger-full-access' : sandbox === 'readOnly' ? 'read-only' : sandbox === 'workspaceWrite' ? 'workspace-write' : sandbox;
-    if ([...sel.options].some((o) => o.value === norm)) sel.value = norm;
-  }
-  if (res?.reasoningEffort) {
-    const sel = $('#effort');
-    if ([...sel.options].some((o) => o.value === res.reasoningEffort)) sel.value = res.reasoningEffort;
+  if (sandbox || res?.approvalPolicy) {
+    // Show the thread's own policy; switching modes persists on explicit pick.
+    state.ddPerm.setValue(presetFromPolicy(sandbox, res?.approvalPolicy));
   }
   buildEffortOptions();
+  if (res?.reasoningEffort) state.ddEffort.setValue(res.reasoningEffort);
 }
 
 /**
@@ -884,6 +1059,9 @@ function newThread(clearStorage = true) {
   updateStatus();
   paintWorkspaces();
   if (clearStorage) LS.set('threadId', '');
+  // A new conversation starts from the saved default mode, not the previous
+  // thread's override (a resumed thread may carry full access).
+  state.ddPerm?.setValue(LS.get('perm', DEFAULT_PERMISSION));
   loadDraft();
   $('#input')?.focus();
 }
@@ -1745,12 +1923,8 @@ function renderBanner() {
   const msgs = [];
   if (state.fatal) { el.hidden = true; return; }
   if (!state.connected) msgs.push(['warn', '与服务端的连接已断开，正在重连…']);
-  const sb = $('#sandbox')?.value;
-  const ap = $('#approval')?.value;
-  if (sb === 'danger-full-access' && ap === 'never') {
-    msgs.push(['danger', '完全放行 + 从不询问：Codex 可以在没有任何确认的情况下执行任意命令。']);
-  } else if (sb === 'danger-full-access') {
-    msgs.push(['danger', '完全放行已启用：Codex 不再受工作区沙箱限制。']);
+  if (state.ddPerm?.value === 'full-access') {
+    msgs.push(['danger', '完全权限已启用：Codex 不受工作区沙箱限制，且不再请求确认。']);
   }
   const missing = (state.workspaces || []).filter((w) => w.exists === false);
   if (missing.length) msgs.push(['warn', `${missing.length} 个工作区目录不存在：${missing.map((w) => baseName(w.path)).join('、')}`]);
@@ -1865,11 +2039,8 @@ function normalizeCwd(p) {
   return p;
 }
 
-function sandboxPolicy() {
-  const v = $('#sandbox').value;
-  if (v === 'danger-full-access') return { type: 'dangerFullAccess' };
-  if (v === 'read-only') return { type: 'readOnly' };
-  return { type: 'workspaceWrite' };
+function sandboxPolicy(value) {
+  return sandboxPolicyFor(value || state.ddPerm.value);
 }
 
 function buildInput(text, images) {
@@ -1898,19 +2069,19 @@ async function handleSlash(text) {
   }
   if (cmd === '/model') {
     if (!arg) {
-      toast(`当前模型：${$('#model').selectedOptions[0]?.textContent || '(跟随 config)'}`);
+      toast(`当前模型：${state.ddModel.label || '(跟随 config)'}`);
       return true;
     }
     const m = state.models.find((x) => x.value === arg || x.label.toLowerCase().includes(arg.toLowerCase()));
     if (!m) { toast(`没找到模型：${arg}`); return true; }
-    $('#model').value = m.value;
+    state.ddModel.setValue(m.value);
     LS.set('model', m.value);
     buildEffortOptions();
     toast(`下一条消息使用 ${m.label}`);
     return true;
   }
   if (cmd === '/status') {
-    const model = $('#model').selectedOptions[0]?.textContent || '(跟随 config)';
+    const model = state.ddModel.label || '(跟随 config)';
     const u = state.usage;
     const tokens = u ? `累计 ${u.total?.totalTokens ?? 0} tokens` : '暂无用量数据';
     addSystemNote(`${model} · ${state.running ? '运行中' : '空闲'} · ${tokens}`);
@@ -1963,12 +2134,13 @@ async function send() {
 async function startTurn(msg) {
   state.running = true;
   updateStatus();
+  const perm = permissionPreset(state.ddPerm.value);
   const settings = {
-    model: $('#model').value || undefined,
-    approvalPolicy: $('#approval').value || undefined,
-    sandbox: $('#sandbox').value || undefined,
-    sandboxPolicy: sandboxPolicy(),
-    effort: $('#effort').value || undefined,
+    model: state.ddModel.value || undefined,
+    approvalPolicy: perm.approval,
+    sandbox: perm.sandbox,
+    sandboxPolicy: sandboxPolicy(perm.value),
+    effort: state.ddEffort.value || undefined,
     cwd: normalizeCwd(state.cwd),
   };
   try {
@@ -2161,31 +2333,24 @@ function wireUI() {
   $('#btn-attach').addEventListener('click', () => $('#file-input').click());
   $('#file-input').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 
-  $('#model').addEventListener('change', () => { LS.set('model', $('#model').value); buildEffortOptions(); });
-  $('#effort').addEventListener('change', () => LS.set('effort', $('#effort').value));
-  $('#sandbox').addEventListener('change', () => {
-    const prev = LS.get('sandbox', 'workspace-write');
-    const v = $('#sandbox').value;
-    if (v === 'danger-full-access' && prev !== 'danger-full-access') {
-      if (!confirm('「完全放行」会让 Codex 不受工作区沙箱限制，可以读写任意文件、访问网络。确定启用吗？')) {
-        $('#sandbox').value = prev;
-        return;
-      }
-    }
-    LS.set('sandbox', v);
-    renderBanner();
+  // Permission risk gate (the only modal the merged mode control needs).
+  $('#risk-ack').addEventListener('change', (e) => { $('#risk-ok').disabled = !e.target.checked; });
+  $('#risk-cancel').addEventListener('click', () => {
+    closeRisk();
+    state.ddPerm.setValue(LS.get('perm', DEFAULT_PERMISSION));
   });
-  $('#approval').addEventListener('change', () => {
-    const prev = LS.get('approval', 'on-request');
-    const v = $('#approval').value;
-    if (v === 'never' && prev !== 'never') {
-      if (!confirm('「从不询问」会让 Codex 不再为命令和文件修改请求确认。确定启用吗？')) {
-        $('#approval').value = prev;
-        return;
-      }
+  $('#risk-ok').addEventListener('click', () => {
+    if ($('#risk-ok').disabled) return;
+    const value = pendingPerm;
+    closeRisk();
+    if (value) applyPermission(value);
+  });
+  $('#risk').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeRisk();
+      state.ddPerm.setValue(LS.get('perm', DEFAULT_PERMISSION));
     }
-    LS.set('approval', v);
-    renderBanner();
   });
 
   const search = $('#thread-search');

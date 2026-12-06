@@ -74,20 +74,9 @@
                      placeholder="给 Codex 派个活…（Enter 发送，Shift+Enter 换行）"></textarea>
         <div class="composer-foot">
           <div class="sopts">
-            <label class="sopt" title="模型（下一条消息生效）">模型<select id="model" autocomplete="off"></select></label>
-            <label class="sopt" title="推理强度（下一条消息生效）">强度<select id="effort" autocomplete="off">
-              <option value="">默认</option>
-            </select></label>
-            <label class="sopt" title="沙箱（下一条消息生效）">沙箱<select id="sandbox" autocomplete="off">
-              <option value="workspace-write">可写工作区</option>
-              <option value="read-only">只读</option>
-              <option value="danger-full-access">完全放行</option>
-            </select></label>
-            <label class="sopt" title="审批（下一条消息生效）">审批<select id="approval" autocomplete="off">
-              <option value="on-request">需要时询问</option>
-              <option value="untrusted">仅信任命令</option>
-              <option value="never">从不询问</option>
-            </select></label>
+            <div class="dd" id="dd-model" data-placeholder="模型"></div>
+            <div class="dd" id="dd-effort" data-placeholder="强度"></div>
+            <div class="dd" id="dd-perm" data-placeholder="权限"></div>
             <button id="btn-attach" class="mini attach-btn" title="添加图片（也可以直接粘贴/拖入）" aria-label="添加图片">＋图片</button>
           </div>
           <div class="composer-actions">
@@ -124,6 +113,21 @@
       <div class="picker-here" id="picker-here"></div>
       <button id="picker-cancel" class="btn ghost">取消</button>
       <button id="picker-choose" class="btn send">选择此目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="risk" class="modal" hidden>
+  <div class="risk" role="dialog" aria-modal="true" aria-labelledby="risk-title" aria-describedby="risk-desc">
+    <h2 id="risk-title">确认启用完全权限？</h2>
+    <p id="risk-desc">启用完全权限后，智能体将不受工作区限制：可以读写任意文件、访问网络，并在不再询问的情况下执行命令。仅建议在你信任当前任务时使用。</p>
+    <label class="risk-ack">
+      <input type="checkbox" id="risk-ack" />
+      <span>我已了解风险，并愿意继续</span>
+    </label>
+    <div class="risk-actions">
+      <button id="risk-cancel" class="btn ghost">取消</button>
+      <button id="risk-ok" class="btn danger" disabled>启用完全权限</button>
     </div>
   </div>
 </div>
