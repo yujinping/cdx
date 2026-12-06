@@ -364,16 +364,28 @@ async function switchProvider(id, name) {
   }
 }
 
-function renderMcp(result) {
+function mcpTransportLabel(cfg) {
+  const t = cfg?.transport || cfg;
+  if (!t) return '已配置';
+  if (t.url || t.type === 'streamableHttp' || t.type === 'sse') return t.url || t.type;
+  const cmd = [t.command || cfg?.command].filter(Boolean).concat(t.args || cfg?.args || []);
+  return cmd.join(' ');
+}
+
+function renderMcp(result, configured) {
   const box = $('#set-mcp');
-  if (!result) { box.innerHTML = '<div class="set-empty">读取 MCP 状态失败</div>'; return; }
-  const rows = result.data || [];
-  if (!rows.length) {
-    box.innerHTML = '<div class="set-empty">还没有配置 MCP 服务器。可在 ~/.codex/config.toml 的 [mcp_servers] 中添加，然后点右上角「重新加载」。</div>';
+  if (!result && !configured) { box.innerHTML = '<div class="set-empty">读取 MCP 状态失败</div>'; return; }
+  const runtime = new Map(((result?.data) || []).map((s) => [s.name, s]));
+  const configs = Array.isArray(configured) ? configured : [];
+  const names = [...new Set([...configs.map((c) => c.name), ...runtime.keys()])];
+  if (!names.length) {
+    box.innerHTML = '<div class="set-empty">还没有配置 MCP 服务器。点「＋ 添加」填一条启动命令或 URL，保存后立即生效。</div>';
     return;
   }
   box.innerHTML = '';
-  for (const srv of rows) {
+  for (const name of names) {
+    const cfg = configs.find((c) => c.name === name) || {};
+    const srv = runtime.get(name) || {};
     const tools = Object.keys(srv.tools || {}).length;
     const status = srv.runtimeStatus || 'notStarted';
     const row = document.createElement('div');
@@ -383,17 +395,59 @@ function renderMcp(result) {
     tag.textContent = status;
     const main = document.createElement('div');
     main.className = 'set-main';
-    main.innerHTML = `<div class="set-name">${esc(srv.name)}</div><div class="set-sub">${esc(`${tools} 个工具${srv.httpOrigin ? ` · ${srv.httpOrigin}` : ''}`)}</div>`;
+    const label = mcpTransportLabel(cfg);
+    main.innerHTML = `<div class="set-name">${esc(name)}</div><div class="set-sub">${esc(`${tools} 个工具${label ? ` · ${label}` : ''}`)}</div>`;
     row.append(main, tag);
     if (srv.authStatus === 'oAuth' || srv.authStatus === 'notLoggedIn' || status === 'authenticationRequired') {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'mini';
       btn.textContent = '登录';
-      btn.addEventListener('click', () => loginMcp(srv.name));
+      btn.addEventListener('click', () => loginMcp(name));
       row.appendChild(btn);
     }
+    if (cfg.name) {
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'mini danger';
+      del.textContent = '移除';
+      del.addEventListener('click', () => removeMcp(name));
+      row.appendChild(del);
+    }
     box.appendChild(row);
+  }
+}
+
+async function removeMcp(name) {
+  if (!window.confirm(`移除 MCP 服务器「${name}」？\n只会删除配置，不会删除它的数据。`)) return;
+  try {
+    await api('/api/mcp', { op: 'remove', name });
+    toast(`已移除 ${name}`, 4000);
+    await loadSettings();
+  } catch (err) {
+    toast(err.message || '移除失败');
+  }
+}
+
+async function addMcp() {
+  const name = $('#mcp-name').value.trim();
+  const target = $('#mcp-target').value.trim();
+  if (!name) { toast('先给服务器起个名字'); $('#mcp-name').focus(); return; }
+  if (!target) { toast('填写启动命令或 URL'); $('#mcp-target').focus(); return; }
+  const btn = $('#mcp-save');
+  btn.disabled = true;
+  try {
+    const j = await api('/api/mcp', { op: 'add', name, target });
+    toast(`已添加 ${name}`, 5000);
+    $('#mcp-form').hidden = true;
+    $('#mcp-name').value = '';
+    $('#mcp-target').value = '';
+    await loadSettings();
+    if (j.output) toast(j.output, 6000);
+  } catch (err) {
+    toast(err.message || '添加失败');
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -411,12 +465,16 @@ async function loginMcp(name) {
 
 async function loadSettings() {
   renderEnv();
-  const [providers, mcp] = await Promise.allSettled([
+  const [providers, mcp, configured] = await Promise.allSettled([
     api('/api/rpc', { method: 'modelProvider/list', params: {} }),
     api('/api/rpc', { method: 'mcpServerStatus/list', params: { limit: 50, detail: 'full' } }),
+    api('/api/mcp'),
   ]);
   renderProviders(providers.status === 'fulfilled' ? providers.value.result : null);
-  renderMcp(mcp.status === 'fulfilled' ? mcp.value.result : null);
+  renderMcp(
+    mcp.status === 'fulfilled' ? mcp.value.result : null,
+    configured.status === 'fulfilled' ? (configured.value.servers || []) : null,
+  );
 }
 
 /* ------------------------------------------------------------------ boot */
@@ -2727,6 +2785,15 @@ function wireUI() {
   $('#btn-settings')?.addEventListener('click', openSettings);
   $('#settings-close')?.addEventListener('click', closeSettings);
   $('#settings-modal')?.addEventListener('click', (e) => { if (e.target.id === 'settings-modal') closeSettings(); });
+  $('#mcp-add-btn')?.addEventListener('click', () => {
+    const form = $('#mcp-form');
+    form.hidden = !form.hidden;
+    if (!form.hidden) $('#mcp-name').focus();
+  });
+  $('#mcp-save')?.addEventListener('click', addMcp);
+  $('#mcp-cancel')?.addEventListener('click', () => { $('#mcp-form').hidden = true; });
+  $('#mcp-target')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addMcp(); } });
+  $('#mcp-name')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#mcp-target').focus(); } });
   $('#mcp-reload')?.addEventListener('click', async () => {
     try { await api('/api/rpc', { method: 'config/mcpServer/reload', params: {} }); toast('已重新加载 MCP 配置'); }
     catch (err) { toast(err.message || '重新加载失败'); }

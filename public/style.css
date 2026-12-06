@@ -1616,3 +1616,18 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
   border-radius: 9px; outline: none;
 }
 .term-form input:focus { border-color: #3a414c; }
+
+/* ---- MCP management ---- */
+.sec-actions { display: flex; gap: 6px; }
+.mcp-form {
+  display: grid; gap: 8px; margin: 4px 0 12px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+}
+.mcp-form input {
+  width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--text); font-size: 12.5px; padding: 8px 10px; outline: none;
+}
+.mcp-form input:focus { border-color: #3a414c; }
+.mcp-form-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.mini.primary { color: #10140a; background: var(--accent); border-color: var(--accent); }
+.mini.danger { color: var(--danger); }

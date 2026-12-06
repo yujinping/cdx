@@ -181,7 +181,18 @@
       <section>
         <div class="sec-head">
           <h3>MCP 服务器</h3>
-          <button id="mcp-reload" class="mini" title="重新加载 MCP 配置">重新加载</button>
+          <span class="sec-actions">
+            <button id="mcp-add-btn" class="mini" title="添加 MCP 服务器">＋ 添加</button>
+            <button id="mcp-reload" class="mini" title="重新加载 MCP 配置">重新加载</button>
+          </span>
+        </div>
+        <div id="mcp-form" class="mcp-form" hidden>
+          <input id="mcp-name" placeholder="名称，例如 github" autocomplete="off" spellcheck="false">
+          <input id="mcp-target" placeholder="启动命令，或 https:// 开头的 MCP 地址" autocomplete="off" spellcheck="false">
+          <div class="mcp-form-actions">
+            <button id="mcp-save" class="mini primary" type="button">添加</button>
+            <button id="mcp-cancel" class="mini" type="button">取消</button>
+          </div>
         </div>
         <div id="set-mcp" class="set-list"><div class="set-empty">读取中…</div></div>
       </section>

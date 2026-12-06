@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 — 2026-12-06
+
+- MCP 管理：在设置面板里列出、添加、移除 MCP 服务器，支持 stdio 命令与 streamable HTTP 地址，保存后立即重载
+- MCP 配置读写通过 `codex mcp add/remove/list` 完成，不手改 TOML；命令解析支持引号与环境变量
+- 新增 `test/mcp.test.mjs`（4 组用例）
+
 ## 0.2.3 — 2026-12-06
 
 - 编辑并重发：从任意一条用户消息之前分叉，自动回填并重新发送

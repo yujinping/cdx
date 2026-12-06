@@ -90,7 +90,8 @@ http://127.0.0.1:4599/?token=xxxxxxxx
 
 ### 设置与终端
 
-- 右上角 **⚙** 打开设置：模型提供方（可切换默认）、MCP 服务器状态与 OAuth 登录、「重新加载」MCP 配置、运行环境信息
+- 右上角 **⚙** 打开设置：模型提供方（可切换默认）、MCP 服务器管理（列表 / 添加 / 移除 / OAuth 登录 / 重新加载）、运行环境信息
+- 添加 MCP：点「＋ 添加」，名称随意（字母数字），目标框填启动命令（如 `npx -y @modelcontextprotocol/server-filesystem /tmp`）或 `https://` 地址，保存后写回 `~/.codex/config.toml` 并立即重载
 - 右上角 **▮_** 打开本地终端：输入 `bash`、`python3`、`htop` 等启动 PTY，Enter 发送输入，`Ctrl+C` 中断，「停止」结束进程。终端默认在左侧工作区目录运行
 
 ### 主题与多标签

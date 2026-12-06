@@ -10,13 +10,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseCookies, timingSafeEqualStr, hostAllowed, originAllowed } from './server/lib/security.mjs';
+import { validMcpName, parseMcpTarget, buildMcpAddArgs } from './server/lib/mcp.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const VERSION = '0.2.3';
+const VERSION = '0.2.4';
 const BIND = process.env.CODEX_WEB_HOST || '127.0.0.1';
 const PORT_START = Number(process.env.PORT || 4599);
 const TOKEN = process.env.CODEX_WEB_TOKEN || crypto.randomBytes(18).toString('hex');
@@ -169,6 +170,22 @@ function appServerEnv() {
     if (k) env.CODEX_API_KEY = k;
   }
   return env;
+}
+
+function runCodexCli(args, timeoutMs = 45000) {
+  return new Promise((resolve, reject) => {
+    execFile('codex', args, {
+      env: appServerEnv(),
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+    }, (err, stdout, stderr) => {
+      if (err) {
+        const detail = String(stderr || stdout || err.message || '').trim().slice(0, 2000);
+        return reject(new Error(detail || 'codex 命令执行失败'));
+      }
+      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
 }
 
 function threadIdOf(params) {
@@ -825,6 +842,49 @@ async function handle(req, res) {
     });
     broadcast({ type: 'request/resolved', id, threadId: entry.threadId });
     return sendJson(res, 200, { ok: true });
+  }
+
+  // ---- MCP servers (add / remove / login via the codex CLI) ----
+  if (pathname === '/api/mcp' && (req.method === 'GET' || req.method === 'POST')) {
+    if (req.method === 'GET') {
+      try {
+        const { stdout } = await runCodexCli(['mcp', 'list', '--json']);
+        let parsed = [];
+        try { parsed = JSON.parse(stdout || '[]'); } catch { /* older CLI */ }
+        const servers = Array.isArray(parsed) ? parsed : (parsed.servers || parsed.data || []);
+        return sendJson(res, 200, { ok: true, servers });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: { message: `读取 MCP 配置失败：${err.message}` } });
+      }
+    }
+    let body;
+    try { body = await readJson(req); } catch (err) { return sendJson(res, err.status || 400, { ok: false, error: { message: err.message } }); }
+    const op = String(body.op || '');
+    const name = String(body.name || '').trim();
+    if (!validMcpName(name)) return sendJson(res, 400, { ok: false, error: { message: '名称只能包含字母、数字、点、短横线和下划线' } });
+    let args;
+    try {
+      if (op === 'add') {
+        const target = parseMcpTarget(body.target);
+        args = buildMcpAddArgs(name, { ...target, env: body.env });
+      } else if (op === 'remove') {
+        args = ['mcp', 'remove', name];
+      } else if (op === 'login' || op === 'logout') {
+        args = ['mcp', op, name];
+      } else {
+        return sendJson(res, 400, { ok: false, error: { message: `未知操作：${op}` } });
+      }
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: { message: err.message } });
+    }
+    try {
+      const { stdout, stderr } = await runCodexCli(args, op === 'login' ? 120000 : 45000);
+      audit({ kind: `mcp.${op}`, name });
+      rpc('config/mcpServer/reload', {}, 15000).catch(() => {});
+      return sendJson(res, 200, { ok: true, output: String(stdout || stderr || '').trim().slice(0, 4000) });
+    } catch (err) {
+      return sendJson(res, 500, { ok: false, error: { message: err.message } });
+    }
   }
 
   // ---- uploads (used for pasted / dropped images) ----
