@@ -443,6 +443,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"workspaces":         map[string]any{"workspaces": views, "hidden": hidden},
 		"pending":            pending,
 		"uploads":            true,
+		"openers":            AvailableOpeners(),
+		"defaultOpener":      DefaultOpener(),
 	})
 }
 

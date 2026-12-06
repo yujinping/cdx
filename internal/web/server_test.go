@@ -247,6 +247,13 @@ func TestBootstrapAndThreads(t *testing.T) {
 	if len(models) != 1 {
 		t.Fatalf("hidden model leaked: %#v", b["models"])
 	}
+	openers, _ := b["openers"].([]any)
+	if len(openers) != 5 {
+		t.Fatalf("openers = %#v", b["openers"])
+	}
+	if b["defaultOpener"] == "" {
+		t.Fatalf("defaultOpener missing")
+	}
 
 	res = request(t, ts, "GET", "/api/threads?limit=5", nil, nil)
 	tb := decode(t, res)

@@ -1360,16 +1360,116 @@ function hideCtxMenu() {
   if (el) el.hidden = true;
 }
 
+const SVG_PAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.9 1.8h5.1l3.3 3.4v9H3.9z"/><path d="M8.9 1.8v3.6h3.4"/></svg>';
+const SVG_IMAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.1" y="3" width="11.8" height="10" rx="1.6"/><circle cx="5.6" cy="6.3" r="1.05" fill="currentColor" stroke="none"/><path d="M3.2 11.8 6.3 8.7l2.1 2.1 1.7-1.6 2.6 2.6"/></svg>';
+const SVG_LOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.4" y="6.8" width="9.2" height="6.7" rx="1.3"/><path d="M5.4 6.8V5.1a2.6 2.6 0 0 1 5.2 0v1.7"/></svg>';
+const SVG_GIT = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.4" cy="3.6" r="1.25"/><circle cx="4.4" cy="12.4" r="1.25"/><circle cx="11.6" cy="5.8" r="1.25"/><path d="M4.4 4.9v6.2M11.6 7.1c0 2.5-3.2 2.1-5.1 3.3"/></svg>';
+const SVG_ARCHIVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.9" width="11.2" height="3.7" rx="1"/><path d="M3.4 6.6v6.5h9.2V6.6M6.3 9.2h3.4"/></svg>';
+
+function folderIcon() {
+  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>';
+}
+
+const FILE_BADGES = {
+  js: ['JS', '#e6c84f'], mjs: ['JS', '#e6c84f'], cjs: ['JS', '#e6c84f'], jsx: ['JSX', '#e6c84f'],
+  ts: ['TS', '#5aa7e8'], tsx: ['TSX', '#5aa7e8'],
+  py: ['PY', '#6aa9d8'], pyi: ['PY', '#6aa9d8'],
+  go: ['GO', '#55c2d8'], rs: ['RS', '#d08a5a'], java: ['JV', '#d97b5a'],
+  c: ['C', '#8ea4c8'], h: ['H', '#8ea4c8'], cpp: ['C+', '#6f9ed8'], cc: ['C+', '#6f9ed8'], cxx: ['C+', '#6f9ed8'], hpp: ['H+', '#6f9ed8'],
+  cs: ['C#', '#8fb0d8'], rb: ['RB', '#d46a6a'], php: ['PHP', '#8f8fd0'], swift: ['SW', '#e08a5a'],
+  kt: ['KT', '#b07ae0'], kts: ['KT', '#b07ae0'], sh: ['SH', '#8fbf7a'], bash: ['SH', '#8fbf7a'], zsh: ['SH', '#8fbf7a'], fish: ['SH', '#8fbf7a'],
+  sql: ['SQL', '#d0a26a'], html: ['<>', '#e08a5a'], htm: ['<>', '#e08a5a'],
+  css: ['CSS', '#6aa7d8'], scss: ['CSS', '#6aa7d8'], sass: ['CSS', '#6aa7d8'], less: ['CSS', '#6aa7d8'],
+  json: ['{}', '#d6c06a'], jsonc: ['{}', '#d6c06a'],
+  yml: ['Y', '#a8b0c0'], yaml: ['Y', '#a8b0c0'], toml: ['T', '#a8b0c0'], ini: ['I', '#a8b0c0'], conf: ['C', '#a8b0c0'], env: ['E', '#d0a26a'],
+  md: ['MD', '#8fa8c8'], mdx: ['MD', '#8fa8c8'], txt: ['TXT', '#9aa3ad'], log: ['TXT', '#9aa3ad'],
+  csv: ['CSV', '#7fbf9a'], tsv: ['CSV', '#7fbf9a'], xml: ['XML', '#a0b8d0'],
+  vue: ['V', '#5fbf9a'], svelte: ['S', '#e08a5a'], wasm: ['WA', '#b07ae0'], proto: ['PB', '#8fa8c8'],
+  ipynb: ['IPY', '#d0a26a'], gradle: ['G', '#8fbf7a'], pdf: ['PDF', '#e06a6a'], lock: ['LOCK', '#a0a8b0'],
+};
+
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'avif']);
+const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z']);
+
+function fileSpec(name) {
+  const base = String(name || '').toLowerCase();
+  const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+  if (base === 'dockerfile' || base.startsWith('dockerfile.') || base === 'containerfile') {
+    return { svg: SVG_PAGE, color: '#5aa7e8', badge: 'DK' };
+  }
+  if (base === 'makefile' || base === 'gnumakefile' || base === 'cmakelists.txt') {
+    return { svg: SVG_PAGE, color: '#c0a06a', badge: 'MK' };
+  }
+  if (base === '.gitignore' || base === '.gitattributes' || base === '.gitmodules' || base === '.gitkeep') {
+    return { svg: SVG_GIT, color: '#e08a5a' };
+  }
+  if (base === '.env' || base.startsWith('.env.')) return { svg: SVG_PAGE, color: '#d0a26a', badge: 'E' };
+  if (base === 'go.mod' || base === 'go.sum') return { svg: SVG_PAGE, color: '#55c2d8', badge: 'GO' };
+  if (base === 'package.json' || base === 'package-lock.json') return { svg: SVG_PAGE, color: '#d6c06a', badge: '{}' };
+  if (base === 'cargo.toml' || base === 'cargo.lock') return { svg: SVG_PAGE, color: '#d08a5a', badge: 'RS' };
+  if (IMAGE_EXTS.has(ext)) return { svg: SVG_IMAGE, color: '#7fbf9a' };
+  if (ARCHIVE_EXTS.has(ext)) return { svg: SVG_ARCHIVE, color: '#c0a06a' };
+  if (ext === 'lock' || base.endsWith('.lock')) return { svg: SVG_LOCK, color: '#a0a8b0' };
+  const badge = FILE_BADGES[ext];
+  if (badge) return { svg: SVG_PAGE, color: badge[1], badge: badge[0] };
+  return { svg: SVG_PAGE, color: '#8a9099' };
+}
+
+const OPENER_SVG = {
+  zed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.1 3.1h9.8L3.4 12.9h9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  code: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.7 1.9 4 6.2 7.2 8 4 9.8l6.7 4.3 3.1-1.5V3.4z" fill="#3fa4e0"/><path d="M7.2 8 10.7 6v4z" fill="#0b0c0e" opacity=".45"/></svg>',
+  cursor: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9 14 5.2v5.6L8 14.1 2 10.8V5.2z" fill="none" stroke="#d6d9de" stroke-width="1.2"/><path d="M8 5.2 11 6.9v3.2L8 11.8 5 10.1V6.9z" fill="none" stroke="#d6d9de" stroke-width="1.1" opacity=".7"/></svg>',
+  finder: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="#4aa3e0"/><path d="M5.2 6.2h1.1M9.7 6.2h1.1" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/><path d="M5.2 9.3c.7 1.1 1.5 1.6 2.8 1.6s2.1-.5 2.8-1.6" stroke="#fff" stroke-width="1.2" fill="none" stroke-linecap="round"/></svg>',
+  default: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.1" y="3" width="11.8" height="10" rx="2" fill="none" stroke="#9aa3ad" stroke-width="1.2"/><path d="M5 7.9h6M8 5v5.8" stroke="#9aa3ad" stroke-width="1.2" stroke-linecap="round"/></svg>',
+};
+
+function openerIcon(id) {
+  const svg = OPENER_SVG[id] || OPENER_SVG.default;
+  return `<span class="opener-ico" data-opener="${esc(id)}">${svg}</span>`;
+}
+
 function openCtxMenu(x, y, items) {
   const el = $('#ctx-menu');
   el.innerHTML = '';
-  for (const [label, fn, cls] of items) {
+  el.classList.remove('sub-left');
+  for (const item of items) {
+    if (item.sep) {
+      const sep = document.createElement('div');
+      sep.className = 'cm-sep';
+      el.appendChild(sep);
+      continue;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-wrap';
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = label;
-    if (cls) b.className = cls;
-    b.addEventListener('click', () => { hideCtxMenu(); fn(); });
-    el.appendChild(b);
+    b.className = 'cm-item' + (item.danger ? ' danger' : '');
+    b.innerHTML = `<span class="cm-label">${esc(item.label)}</span>`
+      + (item.icon ? `<span class="cm-right">${item.icon}${item.submenu ? '<span class="cm-chev">›</span>' : ''}</span>` : (item.submenu ? '<span class="cm-right"><span class="cm-chev">›</span></span>' : ''));
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      hideCtxMenu();
+      item.action?.();
+    });
+    wrap.appendChild(b);
+    if (item.submenu) {
+      const sub = document.createElement('div');
+      sub.className = 'cm-sub';
+      for (const child of item.submenu) {
+        const sb = document.createElement('button');
+        sb.type = 'button';
+        sb.className = 'cm-item' + (child.checked ? ' sel' : '');
+        sb.innerHTML = `<span class="cm-ico">${child.icon || ''}</span><span class="cm-label">${esc(child.label)}</span><span class="cm-check">✓</span>`;
+        sb.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          hideCtxMenu();
+          child.action?.();
+        });
+        sub.appendChild(sb);
+      }
+      wrap.appendChild(sub);
+    }
+    el.appendChild(wrap);
   }
   el.hidden = false;
   el.style.left = '0px';
@@ -1379,24 +1479,61 @@ function openCtxMenu(x, y, items) {
   const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
   el.style.left = `${left}px`;
   el.style.top = `${top}px`;
+  if (left + rect.width + 220 > window.innerWidth) el.classList.add('sub-left');
 }
 
 async function openWith(file, app) {
   try {
-    await api('/api/open', { path: file, line: 1, app });
+    const j = await api('/api/open', { path: file, line: 1, app });
+    if (!j.ok) throw new Error(j.error?.message || '打开失败');
+    if (app) LS.set('opener', app);
   } catch (err) {
     toast(err.message || '打开失败');
   }
 }
 
+const OPENER_FALLBACK = [
+  { id: 'zed', label: 'Zed', available: true },
+  { id: 'code', label: 'VS Code', available: true },
+  { id: 'cursor', label: 'Cursor', available: true },
+  { id: 'finder', label: 'Finder', available: true },
+  { id: 'default', label: '系统默认应用', available: true },
+];
+
+function openerCatalog() {
+  const list = Array.isArray(state.boot?.openers) && state.boot.openers.length
+    ? state.boot.openers
+    : OPENER_FALLBACK;
+  const available = list.filter((o) => o.available !== false);
+  return available.length ? available : OPENER_FALLBACK;
+}
+
+function currentOpener() {
+  const list = openerCatalog();
+  const saved = LS.get('opener', '');
+  if (saved && list.some((o) => o.id === saved)) return saved;
+  const preferred = state.boot?.defaultOpener;
+  if (preferred && list.some((o) => o.id === preferred)) return preferred;
+  return list[0]?.id || 'default';
+}
+
 function fileMenuItems(file) {
   const rel = relToRoot(file);
+  const current = currentOpener();
   return [
-    ['添加到会话', () => insertMention(rel)],
-    ['用 Zed 打开', () => openWith(file, 'zed')],
-    ['用 VS Code 打开', () => openWith(file, 'code')],
-    ['在 Finder 中显示', () => openWith(file, 'finder')],
-    ['用默认应用打开', () => openWith(file, 'default')],
+    { label: '添加到会话', action: () => insertMention(rel) },
+    { sep: true },
+    {
+      label: '打开文件',
+      icon: openerIcon(current),
+      action: () => openWith(file, current),
+      submenu: openerCatalog().map((o) => ({
+        label: o.label,
+        icon: openerIcon(o.id),
+        checked: o.id === current,
+        action: () => openWith(file, o.id),
+      })),
+    },
   ];
 }
 
@@ -1420,21 +1557,30 @@ function fpRow(entry, depth) {
   row.style.paddingLeft = `${8 + depth * 14}px`;
   row.setAttribute('role', 'treeitem');
   if (entry.type === 'dir') {
-    row.setAttribute('aria-expanded', fp.expanded.has(entry.path) ? 'true' : 'false');
+    const open = fp.expanded.has(entry.path);
+    row.setAttribute('aria-expanded', open ? 'true' : 'false');
     const caret = document.createElement('span');
-    caret.className = 'fp-caret' + (fp.expanded.has(entry.path) ? ' open' : '');
+    caret.className = 'fp-caret' + (open ? ' open' : '');
     caret.textContent = '▸';
+    const icon = document.createElement('span');
+    icon.className = 'fp-icon fp-icon-dir';
+    icon.innerHTML = folderIcon(open);
     const name = document.createElement('span');
     name.className = 'fp-name';
     name.textContent = entry.name;
-    row.append(caret, name);
+    row.append(caret, icon, name);
   } else {
     const spacer = document.createElement('span');
     spacer.className = 'fp-spacer';
+    const icon = document.createElement('span');
+    icon.className = 'fp-icon';
+    const spec = fileSpec(entry.name);
+    icon.style.color = spec.color;
+    icon.innerHTML = spec.svg + (spec.badge ? `<span class="fp-badge">${spec.badge}</span>` : '');
     const name = document.createElement('span');
     name.className = 'fp-name fp-file';
     name.textContent = entry.name;
-    row.append(spacer, name);
+    row.append(spacer, icon, name);
   }
   return row;
 }

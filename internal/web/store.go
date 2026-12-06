@@ -437,6 +437,50 @@ func DetectEditor() string {
 	return ""
 }
 
+// OpenerInfo describes an external application the UI can offer.
+type OpenerInfo struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Available bool   `json:"available"`
+}
+
+var openerLabels = map[string]string{
+	"zed":     "Zed",
+	"code":    "VS Code",
+	"cursor":  "Cursor",
+	"finder":  "Finder",
+	"default": "系统默认应用",
+}
+
+// OpenerOrder keeps the menu order stable.
+var OpenerOrder = []string{"zed", "code", "cursor", "finder", "default"}
+
+// AvailableOpeners reports which editors are actually installed on this machine.
+// Finder / the system default app are always offered.
+func AvailableOpeners() []OpenerInfo {
+	out := make([]OpenerInfo, 0, len(OpenerOrder))
+	for _, id := range OpenerOrder {
+		available := true
+		switch id {
+		case "zed", "code", "cursor":
+			_, err := exec.LookPath(id)
+			available = err == nil
+		}
+		out = append(out, OpenerInfo{ID: id, Label: openerLabels[id], Available: available})
+	}
+	return out
+}
+
+// DefaultOpener returns the editor used for file:line links, normalized to an
+// opener id the UI knows about.
+func DefaultOpener() string {
+	editor := DetectEditor()
+	if _, ok := Openers[editor]; ok && editor != "" {
+		return editor
+	}
+	return "default"
+}
+
 // Openers is the whitelist accepted by /api/open.
 var Openers = map[string][]string{
 	"zed":     {"zed", "{target}"},
