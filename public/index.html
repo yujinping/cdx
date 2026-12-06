@@ -152,19 +152,16 @@
   <aside id="filepanel" class="filepanel" aria-label="右侧面板" hidden>
     <div id="fp-resizer" class="resizer fp-resizer" role="separator" aria-orientation="vertical"
          aria-label="调整右侧栏宽度" title="拖动调整宽度，双击恢复默认" tabindex="0"></div>
-    <div class="fp-tabs" role="tablist" aria-label="右侧面板">
-      <button id="fp-tab-files" class="fp-tab active" role="tab" data-tab="files"
-              aria-selected="true" aria-controls="fp-pane-files" title="工作区文件">文件</button>
-      <button id="fp-tab-changes" class="fp-tab" role="tab" data-tab="changes"
-              aria-selected="false" aria-controls="fp-pane-changes" title="本会话的文件变更">变更
-        <span id="fp-change-count" class="fp-count" hidden>0</span>
-      </button>
-      <span class="fp-tab-gap"></span>
-      <button id="fp-refresh" class="mini" title="刷新" aria-label="刷新">↻</button>
-      <button id="fp-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+    <div class="fp-tabs">
+      <div id="fp-tabstrip" class="fp-tabstrip" role="tablist" aria-label="右侧面板"></div>
+      <div class="fp-actions">
+        <button id="fp-refresh" class="mini" title="刷新当前标签页" aria-label="刷新当前标签页">↻</button>
+        <button id="fp-full" class="mini" title="全屏" aria-label="全屏" aria-pressed="false">⤢</button>
+        <button id="fp-close" class="mini" title="关闭侧栏" aria-label="关闭侧栏">✕</button>
+      </div>
     </div>
 
-    <div id="fp-pane-files" class="fp-pane" role="tabpanel" aria-labelledby="fp-tab-files">
+    <div id="fp-pane-files" class="fp-pane" role="tabpanel" aria-label="工作区文件">
       <div class="fp-head">
         <span class="fp-title" id="fp-root">文件</span>
         <span class="fp-note">当前工作区</span>
@@ -173,9 +170,29 @@
       <div class="fp-hint">右键文件：添加到会话，或用外部工具打开</div>
     </div>
 
-    <div id="fp-pane-changes" class="fp-pane" role="tabpanel" aria-labelledby="fp-tab-changes" hidden>
+    <div id="fp-pane-changes" class="fp-pane" role="tabpanel" aria-label="工作区 Git 变更" hidden>
+      <div id="fp-git-head" class="fp-git-head" hidden>
+        <span class="fp-branch" id="fp-branch"></span>
+        <span class="fp-sync" id="fp-sync"></span>
+      </div>
       <div id="fp-changes" class="fp-changes"></div>
-      <div class="fp-hint">来自本会话的写文件操作</div>
+      <div class="fp-hint" id="fp-changes-hint">点击文件查看改动</div>
+    </div>
+
+    <div id="fp-pane-diff" class="fp-pane fp-pane-diff" role="tabpanel" aria-label="改动预览" hidden>
+      <div class="diff-head">
+        <span id="fp-diff-kind" class="chg-kind k-modified" aria-hidden="true">M</span>
+        <div class="diff-heading">
+          <div id="fp-diff-title" class="diff-title"></div>
+          <div id="fp-diff-sub" class="diff-sub"></div>
+        </div>
+        <div id="fp-diff-sides" class="diff-sides" role="group" aria-label="对比范围" hidden>
+          <button type="button" data-side="worktree" class="active">工作区</button>
+          <button type="button" data-side="staged">已暂存</button>
+        </div>
+        <button id="fp-diff-open" class="mini" title="用编辑器打开" aria-label="用编辑器打开">↗</button>
+      </div>
+      <div id="fp-diff-body" class="diff-body"></div>
     </div>
   </aside>
 </div>

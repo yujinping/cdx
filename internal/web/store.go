@@ -66,6 +66,36 @@ func NormalizePath(p, home string) string {
 	return abs
 }
 
+// cleanAbs expands ~, makes p absolute and cleans it without resolving
+// symlinks, so a path typed into the UI can be compared with the canonical
+// form that stores use.
+func cleanAbs(p, home string) string {
+	abs, err := filepath.Abs(expandHome(p, home))
+	if err != nil {
+		abs = expandHome(p, home)
+	}
+	return filepath.Clean(abs)
+}
+
+// canonicalDir resolves symlinks (e.g. /tmp -> /private/tmp on macOS) and
+// falls back to cleanAbs when the target does not exist yet.
+func canonicalDir(p, home string) string {
+	return NormalizePath(p, home)
+}
+
+// sameWorkspace reports whether a and b denote the same directory, treating
+// the symlinked and canonical spellings as equal.
+func sameWorkspace(a, b, home string) bool {
+	if a == b {
+		return true
+	}
+	ca, cb := canonicalDir(a, home), canonicalDir(b, home)
+	if ca == cb {
+		return true
+	}
+	return filepath.Clean(ca) == filepath.Clean(cb)
+}
+
 func isDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
@@ -150,12 +180,23 @@ func (s *Store) SaveWorkspaces(st WorkspaceState) error {
 
 func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 	out := make([]WorkspaceView, 0, len(st.Workspaces))
+	seen := map[string]bool{}
 	for _, w := range st.Workspaces {
+		key := canonicalDir(w.Path, s.Home)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		out = append(out, WorkspaceView{Path: w.Path, AddedAt: w.AddedAt, Exists: isDir(w.Path)})
 	}
-	hidden := st.Hidden
-	if hidden == nil {
-		hidden = []string{}
+	hidden := make([]string, 0, len(st.Hidden))
+	hiddenSeen := map[string]bool{}
+	for _, h := range st.Hidden {
+		if h == "" || hiddenSeen[h] {
+			continue
+		}
+		hiddenSeen[h] = true
+		hidden = append(hidden, h)
 	}
 	return out, hidden
 }

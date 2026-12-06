@@ -240,6 +240,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFS(w, r)
 	case r.Method == http.MethodGet && p == "/api/files":
 		s.handleFiles(w, r)
+	case r.Method == http.MethodGet && p == "/api/git/status":
+		s.handleGitStatus(w, r)
+	case r.Method == http.MethodGet && p == "/api/git/diff":
+		s.handleGitDiff(w, r)
 	case r.Method == http.MethodGet && p == "/api/skills":
 		s.handleSkills(w, r)
 	case p == "/api/workspaces" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
@@ -555,6 +559,39 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, mergeOK(res))
 }
 
+func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	if !ok {
+		fail(w, 400, "目录不存在")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	res, err := gitStatus(ctx, cwd)
+	if err != nil {
+		fail(w, 500, "读取 Git 变更失败："+err.Error())
+		return
+	}
+	sendJSON(w, 200, res)
+}
+
+func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	if !ok {
+		fail(w, 400, "目录不存在")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	res, err := gitFileDiff(ctx, cwd, r.URL.Query().Get("path"), r.URL.Query().Get("old"),
+		r.URL.Query().Get("staged") == "1", r.URL.Query().Get("untracked") == "1")
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	sendJSON(w, 200, res)
+}
+
 // handleSkills 把 app-server 的技能列表按工作区缓存一分钟；技能文件变化时
 // app-server 会发 skills/changed，Sink 会清空缓存。
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
@@ -652,7 +689,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, existing := range st.Workspaces {
-			if existing.Path == target {
+			if sameWorkspace(existing.Path, target, s.store.Home) {
 				found = true
 			}
 		}
@@ -661,7 +698,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		hidden := st.Hidden[:0]
 		for _, h := range st.Hidden {
-			if h != target {
+			if !sameWorkspace(h, target, s.store.Home) {
 				hidden = append(hidden, h)
 			}
 		}
@@ -676,19 +713,29 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	case "remove":
 		kept := st.Workspaces[:0]
 		for _, existing := range st.Workspaces {
-			if existing.Path != target {
+			if !sameWorkspace(existing.Path, target, s.store.Home) {
 				kept = append(kept, existing)
 			}
 		}
 		st.Workspaces = kept
-		seen := false
-		for _, h := range st.Hidden {
-			if h == target {
-				seen = true
+		// Remember every spelling the UI may show for this directory. The
+		// sidebar groups sessions by the raw cwd reported by Codex, which can
+		// be /tmp while the picker hands us the canonical /private/tmp (and
+		// vice versa); storing only one form left the row visibly stuck.
+		alias := cleanAbs(rawPath, s.store.Home)
+		for _, h := range []string{target, alias} {
+			if h == "" {
+				continue
 			}
-		}
-		if !seen {
-			st.Hidden = append(st.Hidden, target)
+			seen := false
+			for _, existing := range st.Hidden {
+				if existing == h {
+					seen = true
+				}
+			}
+			if !seen {
+				st.Hidden = append(st.Hidden, h)
+			}
 		}
 		if err := s.store.SaveWorkspaces(st); err != nil {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：" + err.Error()}})

@@ -462,6 +462,60 @@ func TestSSEHello(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRemoveSymlinkAlias(t *testing.T) {
+	_, ts, _ := newServer(t)
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	// 工作区保存的是规范化路径（/tmp -> /private/tmp），而侧栏分组用的是
+	// Codex 上报的原始 cwd。移除时两种写法都要记进 hidden，否则那一行会
+	// 看起来"点了没反应"。
+	if w := decode(t, request(t, ts, "POST", "/api/workspaces", map[string]any{"op": "add", "path": link}, nil)); w["ok"] != true {
+		t.Fatalf("add = %#v", w)
+	}
+	res := request(t, ts, "POST", "/api/workspaces", map[string]any{"op": "remove", "path": link}, nil)
+	if w := decode(t, res); w["ok"] != true {
+		t.Fatalf("remove = %#v", w)
+	}
+
+	list := decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	if ws, _ := list["workspaces"].([]any); len(ws) != 0 {
+		t.Fatalf("workspaces should be empty: %#v", list)
+	}
+	hidden, _ := list["hidden"].([]any)
+	hasRaw, hasCanonical := false, false
+	for _, h := range hidden {
+		if h == link {
+			hasRaw = true
+		}
+		if h == NormalizePath(real, "") {
+			hasCanonical = true
+		}
+	}
+	if !hasRaw || !hasCanonical {
+		t.Fatalf("hidden must keep both spellings (raw=%v canonical=%v): %#v", hasRaw, hasCanonical, hidden)
+	}
+
+	// 重新添加同一个目录应当把两种写法都从 hidden 里清掉。
+	if w := decode(t, request(t, ts, "POST", "/api/workspaces", map[string]any{"op": "add", "path": link}, nil)); w["ok"] != true {
+		t.Fatalf("re-add = %#v", w)
+	}
+	list = decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	if ws, _ := list["workspaces"].([]any); len(ws) != 1 {
+		t.Fatalf("workspaces after re-add = %#v", list)
+	}
+	if hidden, _ := list["hidden"].([]any); len(hidden) != 0 {
+		t.Fatalf("hidden should be cleared: %#v", hidden)
+	}
+}
+
 func TestWorkspacesAndUpload(t *testing.T) {
 	_, ts, state := newServer(t)
 	dir := t.TempDir()
