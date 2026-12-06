@@ -112,15 +112,17 @@
         <div id="attachments" class="attachments" hidden></div>
         <textarea id="input" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
                      data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
-                     placeholder="给 Codex 派个活…（/ 技能，@ 文件，Enter 发送）"></textarea>
+                     placeholder="给 Codex 派个活…（/ 技能，@ 文件）"></textarea>
         <div class="composer-foot">
-          <div class="sopts">
-            <div class="dd" id="dd-model" data-placeholder="模型"></div>
-            <div class="dd" id="dd-effort" data-placeholder="强度"></div>
+          <div class="composer-tools">
+            <button id="btn-attach" class="add-btn" title="添加图片（也可以直接粘贴/拖入）" aria-label="添加图片">
+              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </button>
             <div class="dd" id="dd-perm" data-placeholder="权限"></div>
-            <button id="btn-attach" class="mini attach-btn" title="添加图片（也可以直接粘贴/拖入）" aria-label="添加图片">＋图片</button>
           </div>
           <div class="composer-actions">
+            <div class="dd" id="dd-model" data-placeholder="模型"></div>
+            <div class="dd dd-effort" id="dd-effort" data-placeholder="强度"></div>
             <button id="btn-send" class="btn send" title="发送（Enter）" aria-label="发送">
               <svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor"></path></svg>
             </button>
@@ -128,11 +130,20 @@
         </div>
       </div>
       <div class="hint">
-        <span class="hint-left">
-          <span>本地运行 · 会话保存在 <code id="codex-home">~/.codex</code></span>
-          <span id="stat-ctx" class="hint-stat" hidden></span>
-          <span id="stat-speed" class="hint-stat" hidden></span>
-        </span>
+        <div class="composer-stats">
+          <span id="stat-speed" class="stat-pill" hidden title="可见文字输出速度；命令和工具执行时间不计入">
+            <svg class="stat-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 12.2a5.8 5.8 0 1 1 10.8 0" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M8 12.2 10.9 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="12.2" r="1" fill="currentColor"/></svg>
+            <span class="stat-text"></span>
+          </span>
+          <span id="stat-cache" class="stat-pill" hidden title="本轮输入中命中缓存的占比">
+            <svg class="stat-ico" viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5.2" ry="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.8 3.8v8.4c0 1.2 2.3 2.1 5.2 2.1s5.2-.9 5.2-2.1V3.8M2.8 8c0 1.2 2.3 2.1 5.2 2.1s5.2-.9 5.2-2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+            <span class="stat-text"></span>
+          </span>
+          <span id="stat-ctx" class="stat-pill" hidden title="当前上下文占用">
+            <svg class="stat-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity=".28"/><circle class="ctx-arc" cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 8 8)"/></svg>
+            <span class="stat-text"></span>
+          </span>
+        </div>
         <span id="toast" role="status"></span>
       </div>
     </div>

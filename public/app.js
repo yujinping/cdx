@@ -271,10 +271,6 @@ async function boot() {
   state.cwd = LS.get('cwd', '') || state.workspaces[0]?.path || j.cwd;
   state.rateLimits = j.rateLimits || null;
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
-  const codexHome = j.codexHome || '~/.codex';
-  // 界面里用 ~ 代替 /Users/<name>，完整路径留在 tooltip 里。
-  $('#codex-home').textContent = prettyPath(codexHome);
-  $('#codex-home').title = codexHome;
 
   state.ddModel = createDropdown($('#dd-model'), {
     title: '模型',
@@ -286,6 +282,7 @@ async function boot() {
   });
   state.ddPerm = createDropdown($('#dd-perm'), {
     title: '权限（新会话与下一条消息生效）',
+    icon: SHIELD_SVG,
     onSelect: (v) => requestPermission(v),
   });
   buildModelSelect(j);
@@ -326,17 +323,20 @@ async function boot() {
 
 let ddSeq = 0;
 
+const SHIELD_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.7 13.8 3.9v4c0 3.4-2.4 6-5.8 6.8-3.4-.8-5.8-3.4-5.8-6.8v-4L8 1.7Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="m5.5 8 1.7 1.7 3.3-3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
 /**
  * A DSH-style composer dropdown: a quiet chip trigger plus a floating list of
  * labelled options. Deliberately not a native <select>, so the menu can carry
  * descriptions, icons and keyboard navigation that match the rest of the UI.
  */
-function createDropdown(host, { title = '', options = [], value = '', onSelect } = {}) {
+function createDropdown(host, { title = '', options = [], value = '', icon = '', onSelect } = {}) {
   const menuId = `dd-menu-${++ddSeq}`;
   host.classList.add('dd');
   host.innerHTML = `
     <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false"
             aria-controls="${menuId}" ${title ? `title="${esc(title)}"` : ''}>
+      ${icon ? `<span class="dd-ico" aria-hidden="true">${icon}</span>` : ''}
       <span class="dd-label"></span>
       <span class="dd-chev" aria-hidden="true">›</span>
     </button>
@@ -620,23 +620,46 @@ function contextStat() {
   return { used, win: u.modelContextWindow, pct };
 }
 
+function cacheHitStat() {
+  const last = state.usage?.last;
+  if (!last) return null;
+  const input = Number(last.inputTokens || 0);
+  const cached = Number(last.cachedInputTokens || 0);
+  if (!input) return null;
+  return { pct: Math.max(0, Math.min(100, Math.round((cached / input) * 100))), cached, input };
+}
+
 function paintStats() {
   const ctxEl = $('#stat-ctx');
   const spEl = $('#stat-speed');
+  const cacheEl = $('#stat-cache');
   if (!ctxEl || !spEl) return;
   const c = contextStat();
   ctxEl.hidden = !c;
   if (c) {
-    ctxEl.textContent = `上下文 ${c.pct < 10 ? c.pct.toFixed(1) : Math.round(c.pct)}%`;
+    const text = ctxEl.querySelector('.stat-text');
+    if (text) text.textContent = `上下文 ${c.pct < 10 ? c.pct.toFixed(1) : Math.round(c.pct)}%`;
     ctxEl.classList.toggle('warn', c.pct >= 75 && c.pct < 92);
     ctxEl.classList.toggle('bad', c.pct >= 92);
     ctxEl.title = `本轮请求约 ${fmtNum(c.used)} / ${fmtNum(c.win)} tokens`;
+    const arc = ctxEl.querySelector('.ctx-arc');
+    if (arc) arc.setAttribute('stroke-dasharray', `${c.pct.toFixed(1)} ${(100 - c.pct).toFixed(1)}`);
   }
   const show = stats.value > 0 && (state.running || stats.keep);
   spEl.hidden = !show;
   if (show) {
-    spEl.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
+    const text = spEl.querySelector('.stat-text');
+    if (text) text.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
     spEl.title = '可见文字输出速度：只扣掉命令/工具执行的时间，模型自身停顿照常计入；token 数按字符估算';
+  }
+  if (cacheEl) {
+    const h = cacheHitStat();
+    cacheEl.hidden = !h;
+    if (h) {
+      const text = cacheEl.querySelector('.stat-text');
+      if (text) text.textContent = `缓存命中 ${h.pct}%`;
+      cacheEl.title = `本轮输入 ${fmtNum(h.input)} tokens，其中 ${fmtNum(h.cached)} 命中缓存`;
+    }
   }
 }
 
@@ -717,6 +740,7 @@ function finalizeStats() {
   updateSpeed();
   stats.start = 0;
   stats.keep = stats.value > 0;
+  if (stats.keep && state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
   paintStats();
 }
 
@@ -1367,6 +1391,8 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   state.usage = LS.get('usage:' + id, null) || null;
   paintUsage();
   resetStats(false);
+  const savedSpeed = Number(LS.get('speed:' + id, 0)) || 0;
+  if (savedSpeed > 0) { stats.value = savedSpeed; stats.keep = true; }
   paintStats();
   applyResumeSettings(res, thread);
   rebuildFromThread(thread);
