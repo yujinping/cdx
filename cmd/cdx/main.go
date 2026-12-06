@@ -36,6 +36,7 @@ type paths struct {
 	pid     string
 	port    string
 	exe     string
+	lock    string
 	log     string
 	token   string
 	session string
@@ -118,6 +119,7 @@ func statePaths() paths {
 		pid:     filepath.Join(dir, "cdx.pid"),
 		port:    filepath.Join(dir, "cdx.port"),
 		exe:     filepath.Join(dir, "cdx.exe"),
+		lock:    filepath.Join(dir, "cdx.lock"),
 		log:     filepath.Join(dir, "cdx.log"),
 		token:   filepath.Join(dir, "token"),
 		session: filepath.Join(dir, "session-id"),
@@ -178,10 +180,15 @@ func start() error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动失败: %w", err)
 	}
+	child := cmd.Process.Pid
 	_ = cmd.Process.Release()
 
 	port, err := waitReady(p, self, token, 20*time.Second)
 	if err != nil {
+		// Do not leave a half-started child behind; the next start would race it
+		// for the port and the shared pid/port files.
+		_ = syscall.Kill(-child, syscall.SIGKILL)
+		cleanupIf(p, child)
 		return err
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token)
@@ -248,6 +255,15 @@ func run() error {
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
 	}
+	lock, err := os.OpenFile(p.lock, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("无法打开运行锁: %w", err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("已有另一个 Codex Web 实例在运行")
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	token, err := ensureSecret(p.token, web.RandomToken)
 	if err != nil {
 		return err
@@ -271,7 +287,7 @@ func run() error {
 		return err
 	}
 	defer func() {
-		cleanup(p)
+		cleanupIf(p, os.Getpid())
 	}()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -304,13 +320,6 @@ func running(p paths) (runInfo, bool) {
 	pid := pidOf(p)
 	if pid <= 0 || !alive(pid) {
 		return runInfo{}, false
-	}
-	// Refuse to treat a process started from another binary as ours.
-	if recorded, err := os.ReadFile(p.exe); err == nil {
-		rec := strings.TrimSpace(string(recorded))
-		if rec != "" && selfPath() != "" && !samePath(rec, selfPath()) {
-			return runInfo{}, false
-		}
 	}
 	port := 0
 	if b, err := os.ReadFile(p.port); err == nil {
@@ -373,8 +382,17 @@ func rotateLog(path string) error {
 }
 
 func cleanup(p paths) {
-	for _, f := range []string{p.pid, p.port, p.exe} {
-		_ = os.Remove(f)
+	cleanupIf(p, 0)
+}
+
+// cleanupIf only removes the shared state files when they still belong to pid.
+// Two racing children used to delete each other's pid/port files, leaving a
+// running server that `cdx status` could no longer see.
+func cleanupIf(p paths, pid int) {
+	if pid == 0 || pidOf(p) == pid {
+		for _, f := range []string{p.pid, p.port, p.exe} {
+			_ = os.Remove(f)
+		}
 	}
 }
 
@@ -412,18 +430,6 @@ func selfPath() string {
 		return resolved
 	}
 	return self
-}
-
-func samePath(a, b string) bool {
-	if a == b {
-		return true
-	}
-	ai, err1 := os.Stat(a)
-	bi, err2 := os.Stat(b)
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return os.SameFile(ai, bi)
 }
 
 func codexBin() string {

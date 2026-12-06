@@ -221,6 +221,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleRPC(w, r)
 	case r.Method == http.MethodPost && p == "/api/respond":
 		s.handleRespond(w, r)
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/appicon/"):
+		s.handleAppIcon(w, r)
 	case r.Method == http.MethodPost && p == "/api/open":
 		s.handleOpen(w, r)
 	case r.Method == http.MethodPost && p == "/api/upload":
@@ -1141,6 +1143,24 @@ func (s *Server) shutdown() {
 		cancel()
 	}
 	s.cfg.Client.Close()
+}
+
+func (s *Server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/appicon/")
+	if id == "" || strings.ContainsAny(id, "/\\") {
+		fail(w, 404, "Not found")
+		return
+	}
+	data, err := appIconFor(id)
+	if err != nil {
+		fail(w, 404, "Not found")
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(200)
+	_, _ = w.Write(data)
 }
 
 func openBrowser(url string) {

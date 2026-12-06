@@ -1415,18 +1415,27 @@ function fileSpec(name) {
   return { svg: SVG_PAGE, color: '#8a9099' };
 }
 
-const OPENER_SVG = {
-  zed: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.1 3.1h9.8L3.4 12.9h9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  code: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.7 1.9 4 6.2 7.2 8 4 9.8l6.7 4.3 3.1-1.5V3.4z" fill="#3fa4e0"/><path d="M7.2 8 10.7 6v4z" fill="#0b0c0e" opacity=".45"/></svg>',
-  cursor: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9 14 5.2v5.6L8 14.1 2 10.8V5.2z" fill="none" stroke="#d6d9de" stroke-width="1.2"/><path d="M8 5.2 11 6.9v3.2L8 11.8 5 10.1V6.9z" fill="none" stroke="#d6d9de" stroke-width="1.1" opacity=".7"/></svg>',
-  finder: '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="#4aa3e0"/><path d="M5.2 6.2h1.1M9.7 6.2h1.1" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/><path d="M5.2 9.3c.7 1.1 1.5 1.6 2.8 1.6s2.1-.5 2.8-1.6" stroke="#fff" stroke-width="1.2" fill="none" stroke-linecap="round"/></svg>',
-  default: '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.1" y="3" width="11.8" height="10" rx="2" fill="none" stroke="#9aa3ad" stroke-width="1.2"/><path d="M5 7.9h6M8 5v5.8" stroke="#9aa3ad" stroke-width="1.2" stroke-linecap="round"/></svg>',
-};
-
-function openerIcon(id) {
-  const svg = OPENER_SVG[id] || OPENER_SVG.default;
-  return `<span class="opener-ico" data-opener="${esc(id)}">${svg}</span>`;
+function openerLabel(id) {
+  const hit = openerCatalog().find((o) => o.id === id);
+  return hit?.label || id;
 }
+
+// Real system app icons, converted from the installed .icns bundles by the
+// server. Rendering a hand-drawn logo at 16px never reads as the real app.
+function openerIcon(id) {
+  return `<img class="opener-ico" src="/api/appicon/${encodeURIComponent(id)}" alt="" aria-hidden="true" draggable="false" data-opener="${esc(id)}">`;
+}
+
+document.addEventListener('error', (ev) => {
+  const img = ev.target;
+  if (!(img instanceof HTMLImageElement) || !img.classList.contains('opener-ico')) return;
+  const id = img.dataset.opener || 'default';
+  const span = document.createElement('span');
+  span.className = 'opener-ico fallback';
+  span.title = openerLabel(id);
+  span.textContent = (openerLabel(id) || '?').slice(0, 1);
+  img.replaceWith(span);
+}, true);
 
 function openCtxMenu(x, y, items) {
   const el = $('#ctx-menu');

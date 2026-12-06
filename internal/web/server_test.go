@@ -5,10 +5,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +266,36 @@ func TestBootstrapAndThreads(t *testing.T) {
 	data, _ := tb["data"].([]any)
 	if len(data) != 1 {
 		t.Fatalf("threads data = %#v", tb["data"])
+	}
+}
+
+func TestAppIconEndpoint(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/appicon/not-a-real-app", nil, nil)
+	res.Body.Close()
+	if res.StatusCode != 404 {
+		t.Fatalf("unknown icon status = %d", res.StatusCode)
+	}
+
+	res = request(t, ts, "GET", "/api/appicon/finder", nil, nil)
+	defer res.Body.Close()
+	_, sipsErr := exec.LookPath("sips")
+	if runtime.GOOS != "darwin" || sipsErr != nil {
+		if res.StatusCode != 404 {
+			t.Fatalf("non-darwin icon status = %d", res.StatusCode)
+		}
+		return
+	}
+	if res.StatusCode != 200 {
+		t.Fatalf("finder icon status = %d", res.StatusCode)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("content type = %q", ct)
+	}
+	data, err := io.ReadAll(res.Body)
+	if err != nil || len(data) < 64 || !bytes.HasPrefix(data, []byte("\x89PNG")) {
+		t.Fatalf("icon payload invalid: n=%d err=%v", len(data), err)
 	}
 }
 
