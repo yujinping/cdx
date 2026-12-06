@@ -115,7 +115,7 @@
                      placeholder="给 Codex 派个活…（/ 技能，@ 文件）"></textarea>
         <div class="composer-foot">
           <div class="composer-tools">
-            <button id="btn-attach" class="add-btn" title="添加图片（工作区 / 拍照）" aria-label="添加图片">
+            <button id="btn-attach" class="add-btn" title="选择图片" aria-label="添加图片">
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
             </button>
             <div class="dd" id="dd-perm" data-placeholder="权限"></div>
@@ -242,16 +242,12 @@
   <div class="attach-panel" role="dialog" aria-modal="true" aria-labelledby="attach-title" tabindex="-1">
     <div class="attach-head">
       <div>
-        <h2 id="attach-title">添加图片</h2>
-        <p>从当前工作区选一张，或直接拍一张。</p>
+        <h2 id="attach-title">选择图片</h2>
+        <p>从当前工作区里选择一张图片。</p>
       </div>
       <button id="attach-close" class="mini" title="关闭" aria-label="关闭">✕</button>
     </div>
-    <div class="attach-tabs" role="tablist" aria-label="图片来源">
-      <button id="attach-tab-workspace" class="attach-tab active" role="tab" aria-selected="true">工作区</button>
-      <button id="attach-tab-camera" class="attach-tab" role="tab" aria-selected="false">拍照</button>
-    </div>
-    <div id="attach-pane-workspace" class="attach-pane">
+    <div class="attach-pane">
       <div class="attach-path">
         <button id="attach-up" class="mini" title="上一级" aria-label="上一级">↑</button>
         <span id="attach-path-text" class="attach-path-text"></span>
@@ -259,16 +255,6 @@
       </div>
       <div id="attach-grid" class="attach-grid"></div>
       <div id="attach-empty" class="attach-empty" hidden>这个目录里没有图片</div>
-    </div>
-    <div id="attach-pane-camera" class="attach-pane" hidden>
-      <div class="attach-cam">
-        <video id="attach-cam" playsinline muted autoplay></video>
-        <div id="attach-cam-hint" class="attach-cam-hint">正在打开相机…</div>
-      </div>
-      <div class="attach-cam-actions">
-        <span>照片只用于本轮对话</span>
-        <button id="attach-shot" class="btn send">拍照</button>
-      </div>
     </div>
   </div>
 </div>

@@ -3392,15 +3392,14 @@ async function addFiles(files) {
 /* ------------------------------------------------------- attach picker */
 
 const attachPick = {
-  open: false, tab: 'workspace', path: '', root: '', parent: '',
-  dirs: [], images: [], stream: null, loading: false,
+  open: false, path: '', root: '', parent: '',
+  dirs: [], images: [], loading: false,
 };
 
 function openAttach() {
   if (state.images.length >= 6) { toast('最多一次附 6 张图片'); return; }
   attachPick.open = true;
   $('#attach-modal').hidden = false;
-  setAttachTab('workspace');
   const start = state.cwd || state.boot?.cwd || '';
   loadAttachDir(start).catch((err) => {
     $('#attach-empty').hidden = false;
@@ -3411,22 +3410,8 @@ function openAttach() {
 
 function closeAttach() {
   attachPick.open = false;
-  stopAttachCamera();
   $('#attach-modal').hidden = true;
   $('#btn-attach')?.focus();
-}
-
-function setAttachTab(tab) {
-  attachPick.tab = tab;
-  const workspace = tab === 'workspace';
-  $('#attach-pane-workspace').hidden = !workspace;
-  $('#attach-pane-camera').hidden = workspace;
-  $('#attach-tab-workspace').classList.toggle('active', workspace);
-  $('#attach-tab-camera').classList.toggle('active', !workspace);
-  $('#attach-tab-workspace').setAttribute('aria-selected', String(workspace));
-  $('#attach-tab-camera').setAttribute('aria-selected', String(!workspace));
-  if (workspace) stopAttachCamera();
-  else startAttachCamera();
 }
 
 async function loadAttachDir(path) {
@@ -3477,65 +3462,10 @@ function attachWorkspaceImage(path, url, name) {
   toast('已加入 ' + (name || '图片'));
 }
 
-async function startAttachCamera() {
-  const video = $('#attach-cam');
-  const hint = $('#attach-cam-hint');
-  $('#attach-shot').disabled = true;
-  hint.textContent = '正在打开相机…';
-  if (!navigator.mediaDevices?.getUserMedia) {
-    hint.textContent = '当前浏览器不支持直接拍照，请从工作区选择图片';
-    return;
-  }
-  try {
-    stopAttachCamera();
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' } }, audio: false,
-    });
-    if (!attachPick.open || attachPick.tab !== 'camera') {
-      for (const track of stream.getTracks()) track.stop();
-      return;
-    }
-    attachPick.stream = stream;
-    video.srcObject = stream;
-    await video.play().catch(() => {});
-    $('#attach-shot').disabled = false;
-    hint.textContent = '对准画面，点下方「拍照」';
-  } catch (err) {
-    hint.textContent = '无法打开相机：' + (err?.message || '权限被拒绝');
-  }
-}
-
-function stopAttachCamera() {
-  if (attachPick.stream) {
-    for (const track of attachPick.stream.getTracks()) track.stop();
-    attachPick.stream = null;
-  }
-  const video = $('#attach-cam');
-  if (video && video.srcObject) video.srcObject = null;
-}
-
-function shootAttach() {
-  const video = $('#attach-cam');
-  if (!video.videoWidth) { toast('相机还没准备好'); return; }
-  const canvas = document.createElement('canvas');
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
-  canvas.getContext('2d').drawImage(video, 0, 0);
-  canvas.toBlob(async (blob) => {
-    if (!blob) { toast('拍照失败'); return; }
-    const file = new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
-    const before = state.images.length;
-    await addFiles([file]);
-    if (state.images.length > before) closeAttach();
-  }, 'image/jpeg', 0.9);
-}
-
 function initAttachPicker() {
   $('#btn-attach').addEventListener('click', openAttach);
   $('#attach-close').addEventListener('click', closeAttach);
   $('#attach-modal').addEventListener('click', (e) => { if (e.target.id === 'attach-modal') closeAttach(); });
-  $('#attach-tab-workspace').addEventListener('click', () => setAttachTab('workspace'));
-  $('#attach-tab-camera').addEventListener('click', () => setAttachTab('camera'));
   $('#attach-refresh').addEventListener('click', () => loadAttachDir(attachPick.path).catch(() => {}));
   $('#attach-up').addEventListener('click', () => {
     if (attachPick.parent) loadAttachDir(attachPick.parent).catch(() => {});
@@ -3546,7 +3476,6 @@ function initAttachPicker() {
     const img = e.target.closest('[data-img-path]');
     if (img) attachWorkspaceImage(img.dataset.imgPath, img.dataset.imgUrl, img.dataset.imgName);
   });
-  $('#attach-shot').addEventListener('click', shootAttach);
 }
 
 /* ------------------------------------------------------------------ send */
@@ -4474,7 +4403,6 @@ function wireUI() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopAttachCamera();
     if (!document.hidden && !state.connected) {
       refreshPending().catch(() => {});
       syncActiveThread().catch(() => {});
