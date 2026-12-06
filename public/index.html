@@ -28,6 +28,8 @@
 </div>
 <div id="app">
   <aside id="sidebar" aria-label="工作区与会话">
+    <div id="side-resizer" class="resizer side-resizer" role="separator" aria-orientation="vertical"
+         aria-label="调整左侧栏宽度" title="拖动调整宽度，双击恢复默认" tabindex="0"></div>
     <div class="brand">
       <span class="dot" aria-hidden="true"></span>
       <span>Codex Web</span>
@@ -135,16 +137,34 @@
     </div>
   </main>
 
-  <aside id="filepanel" class="filepanel" aria-label="工作区文件" hidden>
-    <div class="fp-head">
-      <span class="fp-title" id="fp-root">文件</span>
-      <span class="fp-acts">
-        <button id="fp-refresh" class="mini" title="刷新">↻</button>
-        <button id="fp-close" class="mini" title="关闭" aria-label="关闭">✕</button>
-      </span>
+  <aside id="filepanel" class="filepanel" aria-label="右侧面板" hidden>
+    <div id="fp-resizer" class="resizer fp-resizer" role="separator" aria-orientation="vertical"
+         aria-label="调整右侧栏宽度" title="拖动调整宽度，双击恢复默认" tabindex="0"></div>
+    <div class="fp-tabs" role="tablist" aria-label="右侧面板">
+      <button id="fp-tab-files" class="fp-tab active" role="tab" data-tab="files"
+              aria-selected="true" aria-controls="fp-pane-files" title="工作区文件">文件</button>
+      <button id="fp-tab-changes" class="fp-tab" role="tab" data-tab="changes"
+              aria-selected="false" aria-controls="fp-pane-changes" title="本会话的文件变更">变更
+        <span id="fp-change-count" class="fp-count" hidden>0</span>
+      </button>
+      <span class="fp-tab-gap"></span>
+      <button id="fp-refresh" class="mini" title="刷新" aria-label="刷新">↻</button>
+      <button id="fp-close" class="mini" title="关闭" aria-label="关闭">✕</button>
     </div>
-    <div id="fp-tree" class="fp-tree" role="tree"></div>
-    <div class="fp-hint">右键文件：添加到会话，或用外部工具打开</div>
+
+    <div id="fp-pane-files" class="fp-pane" role="tabpanel" aria-labelledby="fp-tab-files">
+      <div class="fp-head">
+        <span class="fp-title" id="fp-root">文件</span>
+        <span class="fp-note">当前工作区</span>
+      </div>
+      <div id="fp-tree" class="fp-tree" role="tree"></div>
+      <div class="fp-hint">右键文件：添加到会话，或用外部工具打开</div>
+    </div>
+
+    <div id="fp-pane-changes" class="fp-pane" role="tabpanel" aria-labelledby="fp-tab-changes" hidden>
+      <div id="fp-changes" class="fp-changes"></div>
+      <div class="fp-hint">来自本会话的写文件操作</div>
+    </div>
   </aside>
 </div>
 

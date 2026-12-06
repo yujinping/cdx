@@ -4,6 +4,7 @@ import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.
 import {
   DEFAULT_PERMISSION, PERMISSION_PRESETS, permissionPreset, presetFromPolicy, sandboxPolicyFor,
 } from './permissions.js';
+import { changeKind, collectChanges } from './changes.js';
 
 /* ------------------------------------------------------------------ utils */
 
@@ -1216,7 +1217,7 @@ function newThread(clearStorage = true) {
 
 /* -------------------------------------------------------------- file tree */
 
-const fp = { open: false, root: '', cache: new Map(), expanded: new Set(), busy: new Set() };
+const fp = { open: false, root: '', tab: LS.get('fp-tab', 'files'), cache: new Map(), expanded: new Set(), busy: new Set() };
 
 function relToRoot(p) {
   if (!fp.root) return p;
@@ -1383,8 +1384,12 @@ async function toggleFilePanel() {
   panel.hidden = false;
   fp.open = true;
   document.body.classList.add('fp-open');
+  applyWidth('side', widthValue('side'));
   $('#btn-files').setAttribute('aria-pressed', 'true');
   $('#btn-files').classList.add('active');
+  fp.root = state.cwd;
+  applyFileTab(fp.tab, { persist: false });
+  if (fp.tab === 'changes') { renderChanges(); return; }
   fp.root = '';
   await refreshFileTree(state.cwd);
 }
@@ -1394,9 +1399,15 @@ function setFilePanel(show) {
   panel.hidden = !show;
   fp.open = show;
   document.body.classList.toggle('fp-open', show);
+  if (show) applyWidth('side', widthValue('side'));
   $('#btn-files').setAttribute('aria-pressed', show ? 'true' : 'false');
   $('#btn-files').classList.toggle('active', show);
-  if (show) refreshFileTree(state.cwd).catch(() => {});
+  if (show) {
+    if (!fp.root) fp.root = state.cwd;
+    applyFileTab(fp.tab, { persist: false });
+    if (fp.tab === 'changes') renderChanges();
+    else refreshFileTree(state.cwd).catch(() => {});
+  }
 }
 
 function initFileTree() {
@@ -1431,8 +1442,34 @@ function initFileTree() {
     openCtxMenu(e.clientX, e.clientY, fileMenuItems(abs));
   });
 
+  $('#fp-tab-files')?.addEventListener('click', () => applyFileTab('files', { refresh: true }));
+  $('#fp-tab-changes')?.addEventListener('click', () => applyFileTab('changes'));
+
+  $('#fp-changes').addEventListener('click', (e) => {
+    const row = e.target.closest('.chg');
+    if (row) openFileRef(row.dataset.path, 1);
+  });
+  $('#fp-changes').addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.chg');
+    if (!row) return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+  });
+  $('#fp-changes').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest('.chg');
+    if (!row) return;
+    e.preventDefault();
+    openFileRef(row.dataset.path, 1);
+  });
+
+  $('#messages').addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('details.out-fold[data-out-id]');
+    if (d) openState.set('out:' + d.dataset.outId, d.open);
+  }, true);
+
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#ctx-menu') && !e.target.closest('.fp-row')) hideCtxMenu();
+    if (!e.target.closest('#ctx-menu') && !e.target.closest('.fp-row') && !e.target.closest('.chg')) hideCtxMenu();
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hideCtxMenu();
@@ -1458,6 +1495,155 @@ function initSidebarCollapse() {
     }
   });
 }
+
+/* --------------------------------------------------------- 可调栏宽 */
+
+const WIDTHS = {
+  side: { key: 'side-w', css: '--side-w', def: 288, min: 240, max: 460 },
+  fp: { key: 'fp-w', css: '--fp-w', def: 300, min: 280, max: 560 },
+};
+
+function widthValue(kind) {
+  const cfg = WIDTHS[kind];
+  const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(cfg.css));
+  return Number.isFinite(v) && v > 0 ? v : cfg.def;
+}
+
+/** 视口给会话区留至少 300px；两侧都展开时两个最小值 240+280 也放得下（≥821px）。 */
+function widthCap(kind) {
+  const cfg = WIDTHS[kind];
+  const vw = window.innerWidth;
+  let max = Math.min(cfg.max, Math.floor(vw * 0.45));
+  if (document.body.classList.contains('fp-open')) {
+    const other = widthValue(kind === 'side' ? 'fp' : 'side');
+    max = Math.min(max, vw - other - 300);
+  }
+  return Math.max(cfg.min, max);
+}
+
+function applyWidth(kind, width, persist = false) {
+  const cfg = WIDTHS[kind];
+  const v = Math.max(cfg.min, Math.min(widthCap(kind), Math.round(width)));
+  document.documentElement.style.setProperty(cfg.css, `${v}px`);
+  if (persist) LS.set(cfg.key, v);
+  return v;
+}
+
+function attachResizer(el, kind) {
+  if (!el) return;
+  const cfg = WIDTHS[kind];
+  let drag = null;
+
+  const down = (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, w: widthValue(kind) };
+    el.classList.add('dragging');
+    document.body.classList.add('resizing');
+    try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.preventDefault();
+  };
+  const move = (e) => {
+    if (!drag) return;
+    const dx = kind === 'side' ? e.clientX - drag.x : drag.x - e.clientX;
+    applyWidth(kind, drag.w + dx);
+  };
+  const up = () => {
+    if (!drag) return;
+    drag = null;
+    el.classList.remove('dragging');
+    document.body.classList.remove('resizing');
+    LS.set(cfg.key, Math.round(widthValue(kind)));
+  };
+
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
+  el.addEventListener('dblclick', () => { applyWidth(kind, cfg.def, true); toast('已恢复默认宽度', 1600); });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowLeft' ? -16 : 16;
+      applyWidth(kind, widthValue(kind) + (kind === 'side' ? delta : -delta), true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      applyWidth(kind, cfg.def, true);
+    }
+  });
+}
+
+function initResizers() {
+  const s = Number(LS.get('side-w', 0));
+  const f = Number(LS.get('fp-w', 0));
+  if (s) applyWidth('side', s);
+  if (f) applyWidth('fp', f);
+  attachResizer($('#side-resizer'), 'side');
+  attachResizer($('#fp-resizer'), 'fp');
+  let timer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      // 视口变窄时先收起到达下限，变宽后再恢复用户原本设定的宽度。
+      applyWidth('side', Number(LS.get('side-w', 0)) || widthValue('side'));
+      applyWidth('fp', Number(LS.get('fp-w', 0)) || widthValue('fp'));
+    }, 120);
+  });
+}
+
+/* ------------------------------------------------------ 右侧栏多 Tab */
+
+const FILE_TABS = { files: '#fp-pane-files', changes: '#fp-pane-changes' };
+
+function applyFileTab(tab, { persist = true, refresh = false } = {}) {
+  if (!FILE_TABS[tab]) tab = 'files';
+  fp.tab = tab;
+  for (const [name, sel] of Object.entries(FILE_TABS)) {
+    const pane = $(sel);
+    if (pane) pane.hidden = name !== tab;
+  }
+  document.querySelectorAll('.fp-tab').forEach((btn) => {
+    const on = btn.dataset.tab === tab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  const refreshBtn = $('#fp-refresh');
+  if (refreshBtn) refreshBtn.title = tab === 'changes' ? '刷新变更' : '刷新文件';
+  if (persist) LS.set('fp-tab', tab);
+  if (tab === 'changes') {
+    renderChanges();
+  } else if (refresh && fp.open && state.cwd) {
+    refreshFileTree(state.cwd).catch(() => {});
+  }
+}
+
+function renderChanges() {
+  const box = $('#fp-changes');
+  if (!box) return;
+  const list = collectChanges(state.order, state.items);
+  const badge = $('#fp-change-count');
+  if (badge) {
+    badge.textContent = String(list.length);
+    badge.hidden = list.length === 0;
+  }
+  if (!list.length) {
+    box.innerHTML = '<div class="fp-empty">本会话还没有文件变更</div>';
+    return;
+  }
+  const statusText = { completed: '完成', failed: '失败', declined: '已拒绝', inProgress: '进行中' };
+  box.innerHTML = list.map((c) => {
+    const info = changeKind(c.kind);
+    const rel = relToRoot(c.path);
+    const cut = rel.lastIndexOf('/');
+    const dir = cut >= 0 ? rel.slice(0, cut + 1) : '';
+    const name = cut >= 0 ? rel.slice(cut + 1) : rel;
+    return `<div class="chg" data-path="${esc(c.path)}" role="button" tabindex="0" title="${esc(c.path)}">
+      <span class="chg-kind ${info.cls}" aria-label="${info.text}">${info.letter}</span>
+      <span class="chg-path"><span class="chg-dir">${esc(dir)}</span>${esc(name)}</span>
+      <span class="chg-state">${esc(statusText[c.status] || '')}</span>
+    </div>`;
+  }).join('');
+}
+
 
 /* ------------------------------------------------------------------ picker */
 
@@ -1836,6 +2022,7 @@ function rebuildFromThread(thread) {
   rebuilding = false;
   updateEmpty();
   scheduleRailRender();
+  if (fp.open && fp.tab === 'changes') renderChanges();
 }
 
 function mergeItem(prev, item, final) {
@@ -1888,6 +2075,7 @@ function upsertItem(item, { final = false } = {}) {
     schedulePaint(merged);
   }
   if (!rebuilding) scheduleScroll();
+  if (!rebuilding && fp.open && fp.tab === 'changes' && merged.type === 'fileChange') renderChanges();
 }
 
 function applyDelta(itemId, field, delta, type, tail = false) {
@@ -1986,12 +2174,19 @@ function paintItem(it, force = false) {
       const MAX = 150000;
       const shown = out.length > MAX ? `…（前 ${out.length - MAX} 字符已省略）\n` + out.slice(-MAX) : out;
       const lines = shown ? shown.split('\n') : [];
-      const FOLD = 300;
-      const outHtml = out
-        ? (lines.length > FOLD
-          ? `<details class="out-fold" open><summary>输出 ${lines.length} 行，已折叠前 ${lines.length - FOLD} 行</summary><pre class="out ansi">${ansiToHtml(lines.slice(-FOLD).join('\n'))}</pre></details>`
-          : `<pre class="out ansi">${ansiToHtml(shown)}</pre>`)
-        : (st === 'inProgress' ? '<pre class="out" style="color:var(--muted-2)">运行中…</pre>' : '');
+      const TAIL = 300;
+      const running = st === 'inProgress';
+      const unfolded = isOpen(`out:${it.id}`, false);
+      let outHtml = '';
+      if (running) {
+        // 运行中保持展开，方便看进度；结束后默认折叠，避免占满屏幕。
+        outHtml = lines.length
+          ? `<div class="out-live"><pre class="out ansi">${ansiToHtml(lines.slice(-TAIL).join('\n'))}</pre><div class="out-live-note">输出中 · ${lines.length} 行</div></div>`
+          : '<pre class="out" style="color:var(--muted-2)">运行中…</pre>';
+      } else if (lines.length) {
+        const head = `输出 ${lines.length} 行${it.exitCode != null ? ` · exit ${it.exitCode}` : ''}`;
+        outHtml = `<details class="out-fold" data-out-id="${esc(it.id)}"${unfolded ? ' open' : ''}><summary>${esc(head)}</summary><pre class="out ansi">${ansiToHtml(lines.slice(-TAIL).join('\n'))}</pre></details>`;
+      }
       node.innerHTML = `<div class="card" data-for="${esc(it.id)}">
         <div class="card-head"><span class="pill ${cls}">${esc(label)}</span><span class="grow">命令</span><span class="meta">${esc(dur)}${esc(exit)}</span><button type="button" class="mini copy-card" data-copy-card title="复制命令和输出">复制</button></div>
         <pre class="cmd-line">${esc(commandText(it))}</pre>
@@ -2994,7 +3189,10 @@ function wireUI() {
 
   $('#btn-files')?.addEventListener('click', () => { toggleFilePanel().catch(() => {}); });
   $('#fp-close')?.addEventListener('click', () => setFilePanel(false));
-  $('#fp-refresh')?.addEventListener('click', () => refreshFileTree().catch((err) => toast(err.message || '刷新失败')));
+  $('#fp-refresh')?.addEventListener('click', () => {
+    if (fp.tab === 'changes') renderChanges();
+    else refreshFileTree().catch((err) => toast(err.message || '刷新失败'));
+  });
   $('#btn-collapse')?.addEventListener('click', () => setSidebarCollapsed(true));
   $('#capsule')?.addEventListener('click', () => setSidebarCollapsed(false));
   $('#btn-theme')?.addEventListener('click', () => {
@@ -3325,4 +3523,9 @@ function wireUI() {
 
 /* ------------------------------------------------------------------ entry */
 
-boot().then(() => { initFileTree(); initSidebarCollapse(); initTurnRail(); }).catch((err) => showFatal(err.message || String(err)));
+// 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
+if (new URLSearchParams(location.search).has('debug')) {
+  window.__cdxDebug = { state, fp, renderChanges, paintItem, openState };
+}
+
+boot().then(() => { initFileTree(); initSidebarCollapse(); initResizers(); initTurnRail(); }).catch((err) => showFatal(err.message || String(err)));
