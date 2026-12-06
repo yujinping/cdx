@@ -1,0 +1,16 @@
+{
+  "name": "codex-web",
+  "version": "0.2.1",
+  "private": true,
+  "type": "module",
+  "description": "A local web GUI for the Codex CLI (bridges codex app-server over HTTP + SSE)",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check server.mjs && node --check public/app.js && node --check public/md.js"
+  },
+  "license": "MIT"
+}

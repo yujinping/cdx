@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+*.log
+codex-web-data/
+.env
+*.pid
+audit.jsonl

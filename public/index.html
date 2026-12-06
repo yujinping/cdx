@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Codex Web</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" aria-label="工作区与会话">
+    <div class="brand">
+      <span class="dot" aria-hidden="true"></span>
+      <span>Codex Web</span>
+      <span class="ver" id="ver">local</span>
+      <button id="btn-sidebar-close" class="mini only-mobile" title="收起侧栏" aria-label="收起侧栏">✕</button>
+    </div>
+
+    <button id="btn-new" class="btn new"><span class="plus" aria-hidden="true">＋</span>新对话</button>
+
+    <div class="search-row">
+      <input id="thread-search" type="search" placeholder="搜索会话" aria-label="搜索会话"
+             autocomplete="off" spellcheck="false" data-1p-ignore="true" data-lpignore="true" />
+      <button id="btn-archived" class="mini" title="显示已归档会话" aria-pressed="false">归档</button>
+    </div>
+
+    <div class="ws-head">
+      <span>工作区</span>
+      <span class="ws-head-acts">
+        <button id="btn-refresh" class="mini" title="刷新会话" aria-label="刷新会话">↻</button>
+        <button id="btn-add-ws" class="mini" title="添加工作目录">＋ 添加</button>
+      </span>
+    </div>
+    <div id="ws-tree" class="ws-tree"></div>
+    <button id="btn-more" class="btn ghost small more-btn" hidden>加载更多</button>
+
+    <div class="foot">
+      <span id="key-status" class="badge">检查登录…</span>
+      <span id="rate-status" class="badge" hidden></span>
+      <span id="conn-status" class="badge">连接中…</span>
+    </div>
+  </aside>
+  <div id="backdrop" hidden></div>
+
+  <main id="main">
+    <header id="topbar">
+      <button id="btn-menu" class="mini menu-btn" title="会话列表" aria-label="打开会话列表" aria-expanded="false">☰</button>
+      <div class="title-wrap">
+        <div id="thread-title">新对话</div>
+        <div id="thread-sub" class="sub"></div>
+      </div>
+      <div class="top-actions">
+        <span id="usage-pill" class="usage-pill" hidden></span>
+        <span id="turn-status" class="status-pill" role="status">就绪</span>
+      </div>
+    </header>
+
+    <div id="banner" class="banner" hidden role="status"></div>
+
+    <div id="messages" aria-live="off"></div>
+    <button id="btn-latest" class="btn latest-btn" hidden>↓ 最新</button>
+
+    <div id="approvals" hidden aria-live="assertive"></div>
+
+    <div id="composer-wrap">
+      <div id="queue" class="queue" hidden></div>
+      <div id="composer">
+        <div id="attachments" class="attachments" hidden></div>
+        <textarea id="input" rows="1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                     data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
+                     placeholder="给 Codex 派个活…（Enter 发送，Shift+Enter 换行）"></textarea>
+        <div class="composer-foot">
+          <div class="sopts">
+            <label class="sopt" title="模型（下一条消息生效）">模型<select id="model" autocomplete="off"></select></label>
+            <label class="sopt" title="推理强度（下一条消息生效）">强度<select id="effort" autocomplete="off">
+              <option value="">默认</option>
+            </select></label>
+            <label class="sopt" title="沙箱（下一条消息生效）">沙箱<select id="sandbox" autocomplete="off">
+              <option value="workspace-write">可写工作区</option>
+              <option value="read-only">只读</option>
+              <option value="danger-full-access">完全放行</option>
+            </select></label>
+            <label class="sopt" title="审批（下一条消息生效）">审批<select id="approval" autocomplete="off">
+              <option value="on-request">需要时询问</option>
+              <option value="untrusted">仅信任命令</option>
+              <option value="never">从不询问</option>
+            </select></label>
+            <button id="btn-attach" class="mini attach-btn" title="添加图片（也可以直接粘贴/拖入）" aria-label="添加图片">＋图片</button>
+          </div>
+          <div class="composer-actions">
+            <button id="btn-stop" class="btn ghost" hidden>■ 停止</button>
+            <button id="btn-send" class="btn send">发送 ↵</button>
+          </div>
+        </div>
+      </div>
+      <div class="hint">
+        <span>本地运行 · 会话保存在 <code id="codex-home">~/.codex</code></span>
+        <span id="toast" role="status"></span>
+      </div>
+    </div>
+  </main>
+</div>
+
+<input id="file-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
+
+<div id="picker" class="modal" hidden>
+  <div class="picker" role="dialog" aria-modal="true" aria-label="选择工作目录">
+    <div class="picker-head">
+      <div class="picker-title">选择工作目录</div>
+      <button id="picker-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div class="picker-path">
+      <input id="picker-input" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+                   data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"
+                   placeholder="/path/to/project" aria-label="目录路径" />
+      <button id="picker-go" class="btn ghost small">跳转</button>
+    </div>
+    <div class="quick" id="picker-quick"></div>
+    <div class="picker-list" id="picker-list" tabindex="0" role="listbox" aria-label="子目录"></div>
+    <div class="picker-foot">
+      <div class="picker-here" id="picker-here"></div>
+      <button id="picker-cancel" class="btn ghost">取消</button>
+      <button id="picker-choose" class="btn send">选择此目录</button>
+    </div>
+  </div>
+</div>
+
+<div id="thread-menu" class="menu-pop" hidden role="menu" aria-label="会话操作"></div>
+<div id="lightbox" class="lightbox" hidden><img alt="图片预览" /></div>
+<div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
