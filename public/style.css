@@ -290,6 +290,7 @@ button { cursor: pointer; }
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  justify-content: flex-end;
   padding-top: 10px;
   border-top: 1px solid var(--border-soft);
 }
