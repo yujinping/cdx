@@ -256,6 +256,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAppIcon(w, r)
 	case r.Method == http.MethodPost && p == "/api/open":
 		s.handleOpen(w, r)
+	case r.Method == http.MethodGet && p == "/api/workspace-images":
+		s.handleWorkspaceImages(w, r)
+	case r.Method == http.MethodGet && p == "/api/workspace-image":
+		s.handleWorkspaceImage(w, r)
 	case r.Method == http.MethodPost && p == "/api/upload":
 		s.handleUpload(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/uploads/"):

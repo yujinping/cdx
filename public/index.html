@@ -115,7 +115,7 @@
                      placeholder="给 Codex 派个活…（/ 技能，@ 文件）"></textarea>
         <div class="composer-foot">
           <div class="composer-tools">
-            <button id="btn-attach" class="add-btn" title="添加图片（也可以直接粘贴/拖入）" aria-label="添加图片">
+            <button id="btn-attach" class="add-btn" title="添加图片（工作区 / 拍照）" aria-label="添加图片">
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
             </button>
             <div class="dd" id="dd-perm" data-placeholder="权限"></div>
@@ -182,8 +182,6 @@
 
 <div id="ctx-menu" class="menu-pop ctx-menu" hidden role="menu" aria-label="文件操作"></div>
 
-<input id="file-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
-
 <div id="picker" class="modal" hidden>
   <div class="picker" role="dialog" aria-modal="true" aria-label="选择工作目录">
     <div class="picker-head">
@@ -240,6 +238,41 @@
 </button>
 
 <div id="thread-menu" class="menu-pop" hidden role="menu" aria-label="会话操作"></div>
+<div id="attach-modal" class="modal" hidden>
+  <div class="attach-panel" role="dialog" aria-modal="true" aria-labelledby="attach-title" tabindex="-1">
+    <div class="attach-head">
+      <div>
+        <h2 id="attach-title">添加图片</h2>
+        <p>从当前工作区选一张，或直接拍一张。</p>
+      </div>
+      <button id="attach-close" class="mini" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div class="attach-tabs" role="tablist" aria-label="图片来源">
+      <button id="attach-tab-workspace" class="attach-tab active" role="tab" aria-selected="true">工作区</button>
+      <button id="attach-tab-camera" class="attach-tab" role="tab" aria-selected="false">拍照</button>
+    </div>
+    <div id="attach-pane-workspace" class="attach-pane">
+      <div class="attach-path">
+        <button id="attach-up" class="mini" title="上一级" aria-label="上一级">↑</button>
+        <span id="attach-path-text" class="attach-path-text"></span>
+        <button id="attach-refresh" class="mini" title="刷新" aria-label="刷新">↻</button>
+      </div>
+      <div id="attach-grid" class="attach-grid"></div>
+      <div id="attach-empty" class="attach-empty" hidden>这个目录里没有图片</div>
+    </div>
+    <div id="attach-pane-camera" class="attach-pane" hidden>
+      <div class="attach-cam">
+        <video id="attach-cam" playsinline muted autoplay></video>
+        <div id="attach-cam-hint" class="attach-cam-hint">正在打开相机…</div>
+      </div>
+      <div class="attach-cam-actions">
+        <span>照片只用于本轮对话</span>
+        <button id="attach-shot" class="btn send">拍照</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="lightbox" class="lightbox" hidden><img alt="图片预览" /></div>
 <button id="quote-pop" class="quote-pop" type="button" hidden aria-label="引用选中的文字"><span class="quote-mark" aria-hidden="true">“</span>引用</button>
 <div id="sr-status" class="sr-only" aria-live="polite"></div>

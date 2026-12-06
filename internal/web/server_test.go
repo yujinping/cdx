@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -528,4 +529,44 @@ func TestShutdownEndpoint(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("stop channel was not closed")
 	}
+}
+
+func TestWorkspaceImages(t *testing.T) {
+	s, ts, _ := newServer(t)
+	cwd := s.cfg.CWD
+	if err := os.Mkdir(filepath.Join(cwd, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	if err := os.WriteFile(filepath.Join(cwd, "a.png"), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := request(t, ts, "GET", "/api/workspace-images?path="+url.QueryEscape(cwd), nil, nil)
+	data := decode(t, res)
+	want := NormalizePath(cwd, s.store.Home)
+	if data["ok"] != true || data["path"] != want {
+		t.Fatalf("list = %#v", data)
+	}
+	dirs, _ := data["dirs"].([]any)
+	images, _ := data["images"].([]any)
+	if len(dirs) != 1 || len(images) != 1 {
+		t.Fatalf("dirs=%d images=%d", len(dirs), len(images))
+	}
+	imgURL, _ := images[0].(map[string]any)["url"].(string)
+	res = request(t, ts, "GET", imgURL, nil, nil)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("image = %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	res.Body.Close()
+
+	// A path outside the configured workspace must not be browsable.
+	res = request(t, ts, "GET", "/api/workspace-images?path="+url.QueryEscape(filepath.Dir(cwd)), nil, nil)
+	if res.StatusCode != 403 {
+		t.Fatalf("outside path = %d", res.StatusCode)
+	}
+	res.Body.Close()
 }

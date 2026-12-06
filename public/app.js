@@ -3340,7 +3340,7 @@ function paintAttachments() {
   }
   box.hidden = false;
   box.innerHTML = state.images.map((img, i) => `<div class="img-chip" title="${esc(img.name || '')}">
-    <img src="${esc(img.url)}" alt="" />
+    <img src="${esc(withBase(img.url))}" alt="" />
     <span>${esc(img.name || '图片')}</span>
     <button type="button" class="mini" data-remove-img="${i}" aria-label="移除图片">✕</button>
   </div>`).join('');
@@ -3387,6 +3387,166 @@ async function addFiles(files) {
       toast('上传失败：' + err.message);
     }
   }
+}
+
+/* ------------------------------------------------------- attach picker */
+
+const attachPick = {
+  open: false, tab: 'workspace', path: '', root: '', parent: '',
+  dirs: [], images: [], stream: null, loading: false,
+};
+
+function openAttach() {
+  if (state.images.length >= 6) { toast('最多一次附 6 张图片'); return; }
+  attachPick.open = true;
+  $('#attach-modal').hidden = false;
+  setAttachTab('workspace');
+  const start = state.cwd || state.boot?.cwd || '';
+  loadAttachDir(start).catch((err) => {
+    $('#attach-empty').hidden = false;
+    $('#attach-empty').textContent = err.message || '读取目录失败';
+  });
+  $('.attach-panel').focus();
+}
+
+function closeAttach() {
+  attachPick.open = false;
+  stopAttachCamera();
+  $('#attach-modal').hidden = true;
+  $('#btn-attach')?.focus();
+}
+
+function setAttachTab(tab) {
+  attachPick.tab = tab;
+  const workspace = tab === 'workspace';
+  $('#attach-pane-workspace').hidden = !workspace;
+  $('#attach-pane-camera').hidden = workspace;
+  $('#attach-tab-workspace').classList.toggle('active', workspace);
+  $('#attach-tab-camera').classList.toggle('active', !workspace);
+  $('#attach-tab-workspace').setAttribute('aria-selected', String(workspace));
+  $('#attach-tab-camera').setAttribute('aria-selected', String(!workspace));
+  if (workspace) stopAttachCamera();
+  else startAttachCamera();
+}
+
+async function loadAttachDir(path) {
+  attachPick.loading = true;
+  attachPick.path = path || attachPick.root || '';
+  const grid = $('#attach-grid');
+  grid.innerHTML = '<div class="attach-loading">正在读取…</div>';
+  $('#attach-empty').hidden = true;
+  try {
+    const res = await fetch(withBase('/api/workspace-images?path=' + encodeURIComponent(path || '')), {
+      credentials: 'same-origin',
+    });
+    if (res.status === 401) { showFatal('访问令牌已失效，请用新网址重新打开。'); return; }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) throw new Error(j.error?.message || '读取目录失败');
+    attachPick.root = j.root || '';
+    attachPick.path = j.path || '';
+    attachPick.parent = j.parent || '';
+    attachPick.dirs = j.dirs || [];
+    attachPick.images = j.images || [];
+    paintAttach();
+  } finally {
+    attachPick.loading = false;
+  }
+}
+
+function paintAttach() {
+  const grid = $('#attach-grid');
+  const dirs = attachPick.dirs.map((d) => `<button type="button" class="attach-cell" data-dir="${esc(d.path)}" title="${esc(d.path)}">
+      <span class="attach-folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 7.5h6l1.6 2h9.4v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V7.5Z"/><path d="M3.5 9.5V6.8A1.3 1.3 0 0 1 4.8 5.5h4.1l1.5 2h7.5"/></svg></span>
+      <span class="name">${esc(d.name)}</span></button>`);
+  const imgs = attachPick.images.map((im) => `<button type="button" class="attach-cell" data-img-path="${esc(im.path)}" data-img-url="${esc(im.url)}" data-img-name="${esc(im.name)}" title="${esc(im.name)}">
+      <img src="${esc(withBase(im.url))}" alt="" loading="lazy" />
+      <span class="name">${esc(im.name)}</span></button>`);
+  grid.innerHTML = dirs.join('') + imgs.join('');
+  $('#attach-path-text').textContent = shortPath(attachPick.path || attachPick.root || '');
+  $('#attach-up').disabled = !attachPick.parent;
+  const empty = $('#attach-empty');
+  empty.hidden = dirs.length + imgs.length > 0;
+  if (!empty.hidden) empty.textContent = '这个目录里没有图片';
+}
+
+function attachWorkspaceImage(path, url, name) {
+  if (state.images.length >= 6) { toast('最多一次附 6 张图片'); return; }
+  state.images.push({ path, url, name: (name || '图片').slice(0, 40) });
+  paintAttachments();
+  closeAttach();
+  toast('已加入 ' + (name || '图片'));
+}
+
+async function startAttachCamera() {
+  const video = $('#attach-cam');
+  const hint = $('#attach-cam-hint');
+  $('#attach-shot').disabled = true;
+  hint.textContent = '正在打开相机…';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    hint.textContent = '当前浏览器不支持直接拍照，请从工作区选择图片';
+    return;
+  }
+  try {
+    stopAttachCamera();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' } }, audio: false,
+    });
+    if (!attachPick.open || attachPick.tab !== 'camera') {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    attachPick.stream = stream;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    $('#attach-shot').disabled = false;
+    hint.textContent = '对准画面，点下方「拍照」';
+  } catch (err) {
+    hint.textContent = '无法打开相机：' + (err?.message || '权限被拒绝');
+  }
+}
+
+function stopAttachCamera() {
+  if (attachPick.stream) {
+    for (const track of attachPick.stream.getTracks()) track.stop();
+    attachPick.stream = null;
+  }
+  const video = $('#attach-cam');
+  if (video && video.srcObject) video.srcObject = null;
+}
+
+function shootAttach() {
+  const video = $('#attach-cam');
+  if (!video.videoWidth) { toast('相机还没准备好'); return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  canvas.toBlob(async (blob) => {
+    if (!blob) { toast('拍照失败'); return; }
+    const file = new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
+    const before = state.images.length;
+    await addFiles([file]);
+    if (state.images.length > before) closeAttach();
+  }, 'image/jpeg', 0.9);
+}
+
+function initAttachPicker() {
+  $('#btn-attach').addEventListener('click', openAttach);
+  $('#attach-close').addEventListener('click', closeAttach);
+  $('#attach-modal').addEventListener('click', (e) => { if (e.target.id === 'attach-modal') closeAttach(); });
+  $('#attach-tab-workspace').addEventListener('click', () => setAttachTab('workspace'));
+  $('#attach-tab-camera').addEventListener('click', () => setAttachTab('camera'));
+  $('#attach-refresh').addEventListener('click', () => loadAttachDir(attachPick.path).catch(() => {}));
+  $('#attach-up').addEventListener('click', () => {
+    if (attachPick.parent) loadAttachDir(attachPick.parent).catch(() => {});
+  });
+  $('#attach-grid').addEventListener('click', (e) => {
+    const dir = e.target.closest('[data-dir]');
+    if (dir) { loadAttachDir(dir.dataset.dir).catch((err) => toast(err.message)); return; }
+    const img = e.target.closest('[data-img-path]');
+    if (img) attachWorkspaceImage(img.dataset.imgPath, img.dataset.imgUrl, img.dataset.imgName);
+  });
+  $('#attach-shot').addEventListener('click', shootAttach);
 }
 
 /* ------------------------------------------------------------------ send */
@@ -3972,8 +4132,7 @@ function wireUI() {
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
   $('#btn-refresh').addEventListener('click', () => loadThreads({ reset: true }));
   $('#btn-more').addEventListener('click', () => loadThreads());
-  $('#btn-attach').addEventListener('click', () => $('#file-input').click());
-  $('#file-input').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
+  initAttachPicker();
 
   // Permission risk gate (the only modal the merged mode control needs).
   $('#risk-ack').addEventListener('change', (e) => { $('#risk-ok').disabled = !e.target.checked; });
@@ -4291,7 +4450,8 @@ function wireUI() {
   document.addEventListener('keydown', (e) => {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
-      if (!$('#dialog').hidden) closeDialog(null);
+      if (!$('#attach-modal').hidden) closeAttach();
+      else if (!$('#dialog').hidden) closeDialog(null);
       else if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
       else if (!$('#filepanel').hidden) setFilePanel(false);
@@ -4314,6 +4474,7 @@ function wireUI() {
   });
 
   document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopAttachCamera();
     if (!document.hidden && !state.connected) {
       refreshPending().catch(() => {});
       syncActiveThread().catch(() => {});
