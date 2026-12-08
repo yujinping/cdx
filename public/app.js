@@ -1133,6 +1133,7 @@ function onNotification(method, p, tid) {
     case 'thread/started': {
       const t = p.thread || {};
       if (t.id) {
+        if (t.id === state.threadId && !t.cwd && state.cwd) t.cwd = state.cwd;
         upsertThread(t);
         // thread/started 的通知不带 threadId；只更新已经由 thread/start
         // 响应绑定好的当前会话，不抢占其它标签页/工作区新开的线程。
@@ -1362,10 +1363,21 @@ async function syncActiveThread() {
 
 /* ------------------------------------------------------------------ threads */
 
+function mergeThread(prev, next) {
+  if (!prev) return next;
+  const out = { ...prev, ...next };
+  // thread/started 与 thread/list 的字段完整度不同；空值不要覆盖乐观插入的
+  // cwd / 标题 / 时间，否则新会话会从对应工作区里消失。
+  for (const key of ['cwd', 'name', 'preview', 'createdAt', 'updatedAt']) {
+    if (next[key] == null || next[key] === '') out[key] = prev[key];
+  }
+  return out;
+}
+
 function upsertThread(t) {
   if (!t || !t.id) return;
   const i = state.threads.findIndex((x) => x.id === t.id);
-  if (i >= 0) state.threads[i] = { ...state.threads[i], ...t };
+  if (i >= 0) state.threads[i] = mergeThread(state.threads[i], t);
   else state.threads.unshift(t);
 }
 
@@ -1382,8 +1394,18 @@ async function loadThreads({ reset = false } = {}) {
     toast(j.error?.message || '加载会话失败');
     return;
   }
+  const keep = reset
+    ? state.threads.filter((t) => t.id === state.threadId || state.threadMeta[t.id]?.running)
+    : [];
   if (reset) state.threads = [];
   for (const t of j.data || []) {
+    if (state.threads.some((x) => x.id === t.id)) continue;
+    const prev = keep.find((x) => x.id === t.id);
+    state.threads.push(mergeThread(prev, t));
+  }
+  // 新会话刚 thread/start，第一次 thread/list 往往还没落盘；把当前/运行中的
+  // 乐观条目补回来，避免执行中的会话从左侧栏消失。
+  for (const t of keep) {
     if (!state.threads.some((x) => x.id === t.id)) state.threads.push(t);
   }
   state.nextCursor = j.nextCursor || null;
@@ -4613,11 +4635,30 @@ async function startTurn(msg) {
         approvalPolicy: settings.approvalPolicy,
         sandbox: settings.sandbox,
       });
-      state.threadId = res.thread?.id || null;
+      const thread = res.thread || {};
+      state.threadId = thread.id || null;
       if (!state.threadId) throw new Error('thread/start 没有返回会话 ID');
-      state.title = res.thread?.name || msg.text.slice(0, 60) || '新对话';
+      state.title = thread.name || msg.text.slice(0, 60) || '新对话';
+      const now = Date.now();
+      upsertThread({
+        ...thread,
+        id: state.threadId,
+        name: thread.name || state.title,
+        preview: thread.preview || msg.text.slice(0, 80),
+        cwd: thread.cwd || settings.cwd || state.cwd,
+        createdAt: thread.createdAt || now,
+        updatedAt: thread.updatedAt || now,
+      });
+      const meta = metaOf(state.threadId);
+      meta.running = true;
+      meta.awaiting = false;
+      const groupPath = thread.cwd || settings.cwd || state.cwd;
+      if (groupPath) {
+        state.expanded[groupPath] = true;
+        LS.set('ws-expanded', state.expanded);
+      }
       LS.set('threadId', state.threadId);
-      if (state.cwd) LS.set('last:' + state.cwd, state.threadId);
+      if (groupPath) LS.set('last:' + groupPath, state.threadId);
       paintHeader();
       paintWorkspaces();
     }
@@ -4646,6 +4687,11 @@ async function startTurn(msg) {
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
     state.running = false;
+    if (state.threadId) {
+      const meta = metaOf(state.threadId);
+      meta.running = false;
+      meta.awaiting = false;
+    }
     updateStatus();
     toast(err.message || '发送失败');
     addSystemError(err.message || '发送失败');
@@ -5629,7 +5675,10 @@ function wireUI() {
 
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {
-  window.__cdxDebug = { state, fp, renderChanges, paintItem, openState, paintCost, openCostPanel };
+  window.__cdxDebug = {
+    state, fp, renderChanges, paintItem, openState, paintCost, openCostPanel,
+    upsertThread, threadGroups, paintWorkspaces, loadThreads,
+  };
 }
 
 restoreUiShell();
