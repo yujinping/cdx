@@ -389,6 +389,13 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
     labelEl.classList.toggle('placeholder', !opt);
     trigger.title = title ? `${title}：${opt?.desc || opt?.label || ''}` : (opt?.desc || '');
+    // 手机上权限下拉只显示盾牌图标，可见文字被隐藏；显式给按钮一个可读名称，
+    // 读屏时仍能听到当前档位（如「权限：完全权限」）。标题里的括号说明只留在
+    // tooltip，不进可读名称。
+    const name = title.replace(/（[^）]*）/g, '');
+    trigger.setAttribute('aria-label', opt
+      ? `${name ? `${name}：` : ''}${opt.label}`
+      : (name || host.dataset.placeholder || ''));
     menu.innerHTML = `<div class="dd-list">${opts.length
       ? opts.map((o, i) => `
           <button type="button" class="dd-item${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}"

@@ -2847,3 +2847,11 @@ body.side-collapsed #topbar { padding-left: 146px; }
 
 /* 键盘已经顶到底部时，底部安全区被键盘覆盖，不需要再留 Home Indicator 的空白。 */
 body.kb-open #composer-wrap { padding-bottom: 12px; }
+
+/* 手机输入框底栏：权限只留盾牌图标。「完全权限」这类四字标签会把模型、
+   推理强度、发送按钮挤到第二行；盾牌在完全权限下会变红，下拉菜单里仍有
+   完整档位与说明。 */
+@media (max-width: 820px), (pointer: coarse) {
+  #dd-perm .dd-label { display: none; }
+  #dd-perm .dd-trigger { max-width: none; padding-right: 4px; }
+}
