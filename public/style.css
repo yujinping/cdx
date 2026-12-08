@@ -520,8 +520,9 @@ button { cursor: pointer; }
 .card-head .grow { flex: 1; min-width: 0; }
 
 .cmd-title {
-  flex: 0 1 auto;
-  max-width: 42%;
+  flex: 0 0 auto;
+  max-width: 8em;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

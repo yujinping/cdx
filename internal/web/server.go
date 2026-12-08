@@ -267,6 +267,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAppIcon(w, r)
 	case r.Method == http.MethodPost && p == "/api/open":
 		s.handleOpen(w, r)
+	case r.Method == http.MethodPost && p == "/api/reveal":
+		s.handleReveal(w, r)
 	case r.Method == http.MethodGet && p == "/api/workspace-images":
 		s.handleWorkspaceImages(w, r)
 	case r.Method == http.MethodGet && p == "/api/workspace-image":
@@ -1056,6 +1058,54 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.Audit("file.open", map[string]any{"path": file, "line": line, "app": firstNonNilStr(app, s.store.Editor, "default")})
 	sendJSON(w, 200, map[string]any{"ok": true, "path": file, "line": line, "editor": firstNonNilStr(app, s.store.Editor, "default")})
+}
+
+// handleReveal reveals a file or directory in the OS file manager.
+func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
+	body, err := readJSONBody(r, 2<<20)
+	if err != nil {
+		fail(w, statusOf(err), err.Error())
+		return
+	}
+	raw := strings.TrimSpace(str(body["path"]))
+	if raw == "" {
+		fail(w, 400, "缺少路径")
+		return
+	}
+	cwd := ""
+	if c := str(body["cwd"]); c != "" {
+		cwd = NormalizePath(c, s.store.Home)
+	} else {
+		cwd, _ = os.Getwd()
+	}
+	file := expandHome(raw, s.store.Home)
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(cwd, file)
+	}
+	st, err := os.Stat(file)
+	if err != nil {
+		fail(w, 404, "路径不存在："+raw)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	switch runtime.GOOS {
+	case "darwin":
+		err = exec.CommandContext(ctx, "open", "-R", file).Run()
+	case "windows":
+		err = exec.CommandContext(ctx, "explorer", "/select,"+file).Run()
+	default:
+		target := file
+		if st.Mode().IsRegular() {
+			target = filepath.Dir(file)
+		}
+		err = exec.CommandContext(ctx, "xdg-open", target).Run()
+	}
+	if err != nil {
+		fail(w, 500, "显示失败："+err.Error())
+		return
+	}
+	sendJSON(w, 200, map[string]any{"ok": true, "path": file})
 }
 
 var uploadNameRe = regexp.MustCompile(`^[a-f0-9]{64}\.(png|jpg|gif|webp)$`)

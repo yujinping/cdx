@@ -1302,9 +1302,9 @@ function paintWorkspaces() {
       const act = t.id === state.threadId ? ' active' : '';
       const title = threadLabel(t);
       return `<div class="thread-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
+        ${unread ? '<span class="unread-dot" title="AI 已完成，未查看" aria-label="AI 已完成，未查看"></span>' : ''}
         <span class="t">${esc(title)}</span>
         ${meta.running ? '<span class="spin" title="运行中"></span>' : ''}
-        ${unread ? '<span class="unread-dot" aria-label="有新消息"></span>' : ''}
         <span class="when">${esc(relTime(t.updatedAt || t.createdAt))}</span>
         <button class="mini row-menu" data-act="thread-menu" data-id="${esc(t.id)}" aria-label="会话操作" aria-haspopup="menu">⋯</button>
       </div>`;
@@ -1618,6 +1618,26 @@ function openerLabel(id) {
   return hit?.label || id;
 }
 
+function revealLabel() {
+  const platform = String(state.boot?.platform || '');
+  if (platform.startsWith('darwin')) return '在 Finder 中显示';
+  if (platform.startsWith('windows')) return '在资源管理器中显示';
+  return '在文件管理器中显示';
+}
+
+async function revealPath(file) {
+  try {
+    const j = await api('/api/reveal', { path: file, cwd: state.cwd });
+    if (!j.ok) throw new Error(j.error?.message || '显示失败');
+  } catch (err) {
+    toast(err.message || '显示失败');
+  }
+}
+
+function revealMenuItem(file) {
+  return { label: revealLabel(), action: () => revealPath(file) };
+}
+
 // Real system app icons, converted from the installed .icns bundles by the
 // server. Rendering a hand-drawn logo at 16px never reads as the real app.
 function openerIcon(id) {
@@ -1741,7 +1761,12 @@ function fileMenuItems(file) {
         action: () => openWith(file, o.id),
       })),
     },
+    revealMenuItem(file),
   ];
+}
+
+function dirMenuItems(dir) {
+  return [revealMenuItem(dir)];
 }
 
 async function fpLoad(dir) {
@@ -1889,9 +1914,11 @@ function initFileTree() {
 
   $('#fp-tree').addEventListener('contextmenu', (e) => {
     const row = e.target.closest('.fp-row');
-    if (!row || row.dataset.type !== 'file') return;
+    if (!row) return;
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+    openCtxMenu(e.clientX, e.clientY, row.dataset.type === 'dir'
+      ? dirMenuItems(row.dataset.path)
+      : fileMenuItems(row.dataset.path));
   });
 
   $('#messages').addEventListener('contextmenu', (e) => {
@@ -4919,6 +4946,12 @@ function wireUI() {
   });
 
   const tree = $('#ws-tree');
+  tree.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.ws-row[data-path]');
+    if (!row) return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, dirMenuItems(row.dataset.path));
+  });
   tree.addEventListener('click', (e) => {
     const menuBtn = e.target.closest('[data-act="thread-menu"]');
     if (menuBtn) {
