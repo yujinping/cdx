@@ -848,6 +848,16 @@ pre.out {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.stat-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.stat-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+.stat-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.cost-cny { font: 700 12px/1 var(--mono); text-align: center; letter-spacing: -0.04em; }
 .stat-ico { width: 14px; height: 14px; flex: none; opacity: 0.82; }
 .stat-pill.warn .stat-text { color: var(--warn); }
 .stat-pill.bad .stat-text { color: var(--danger); }
@@ -2453,6 +2463,85 @@ body.side-collapsed #topbar { padding-left: 146px; }
 :root[data-theme="light"] .dialog { background: #fff; }
 :root[data-theme="light"] #dialog.modal { background: rgba(15, 23, 32, 0.34); }
 :root[data-theme="light"] .dialog-input { background: #fff; color: var(--text); border-color: #d9dfe6; }
+
+/* 省钱与缓存面板 */
+.cost-open { white-space: nowrap; }
+.cost-dialog {
+  width: min(700px, calc(100vw - 32px));
+  max-height: min(780px, calc(100dvh - 40px));
+  display: flex;
+  flex-direction: column;
+}
+.cost-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cost-head h2 { margin-bottom: 3px; }
+.cost-sub { margin: 0; font-size: 12px; color: var(--muted-2); }
+.cost-body {
+  margin-top: 16px;
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.cost-sec h3 {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.cost-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.cost-stat {
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.cost-stat b { display: block; font-size: 15px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.cost-stat span { display: block; margin-top: 1px; font-size: 11.5px; color: var(--muted-2); }
+.cost-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.cost-row:first-of-type { border-top: 0; padding-top: 0; }
+.cost-row input { margin: 5px 0 0; accent-color: var(--accent); }
+.cost-row input:disabled { opacity: 0.35; }
+.cost-row-title { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.cost-key { font: 11.5px var(--mono); color: var(--muted); }
+.cost-why { margin-top: 3px; font-size: 12px; line-height: 1.55; color: var(--muted-2); }
+.cost-val { display: flex; align-items: center; gap: 6px; font: 12px var(--mono); color: var(--text-dim); white-space: nowrap; }
+.cost-rec { color: var(--accent); }
+.cost-badge {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--muted);
+}
+.cost-badge.ok { color: #4ecb71; border-color: rgba(78, 203, 113, 0.32); background: rgba(78, 203, 113, 0.07); }
+.cost-badge.unset, .cost-badge.different { color: var(--warn); border-color: rgba(240, 180, 41, 0.34); background: rgba(240, 180, 41, 0.07); }
+.cost-badge.info { color: var(--muted-2); }
+.cost-note { font-size: 12px; line-height: 1.65; color: var(--muted-2); }
+.cost-note code { font: 11.5px var(--mono); color: var(--text-dim); overflow-wrap: anywhere; }
+.cost-note strong { color: var(--text-dim); font-weight: 600; }
+.cost-actions { align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.cost-guard { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.cost-guard input { accent-color: var(--accent); }
+.cost-spacer { flex: 1; }
+.cost-actions button[hidden] { display: none; }
+.cost-error { padding: 10px 12px; border: 1px solid rgba(255, 107, 107, 0.3); border-radius: 10px; background: var(--danger-dim); color: var(--danger); font-size: 12.5px; }
+@media (max-width: 620px) {
+  .cost-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cost-row { grid-template-columns: 18px minmax(0, 1fr); }
+  .cost-val { grid-column: 2; justify-content: flex-start; }
+}
 
 
 /* file tree icons */

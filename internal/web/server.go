@@ -253,6 +253,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleGitDiff(w, r)
 	case r.Method == http.MethodGet && p == "/api/skills":
 		s.handleSkills(w, r)
+	case r.Method == http.MethodGet && p == "/api/cost":
+		s.handleCostConfig(w, r)
+	case r.Method == http.MethodPost && p == "/api/cost/apply":
+		s.handleCostApply(w, r)
 	case p == "/api/workspaces" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		s.handleWorkspaces(w, r)
 	case r.Method == http.MethodGet && p == "/api/threads":
@@ -522,6 +526,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"requiresOpenaiAuth": requires,
 		"models":             models,
 		"defaultModel":       str(cfg["model"]),
+		"pricing":            s.store.LoadCostPricing(),
 		"provider":           provider,
 		"rateLimits":         rate,
 		"workspaces":         map[string]any{"workspaces": views, "hidden": hidden},

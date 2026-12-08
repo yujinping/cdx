@@ -11,7 +11,7 @@
 - macOS 12 / 13 / 14、Linux 都能用（只要能跑 Codex CLI）；Windows 10/11 通过 WSL2 使用 Linux 版，见 [docs/wsl.md](docs/wsl.md)
 
 支持可调宽度的左右栏、右侧面板多 Tab（文件 / 变更）、文件类型图标与「打开方式」子菜单、
-命令输出默认折叠、底栏上下文占比、缓存命中与生成速度，
+命令输出默认折叠、底栏上下文占比、缓存命中、生成速度与本轮花费，
 以及审批生命周期、分页历史、多会话、图片输入、队列发送、用量展示和安全加固。
 
 ## 一键安装（macOS / Linux / WSL2）
@@ -177,13 +177,25 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 - 左侧默认只放一个放大镜：点它或按 `Cmd/Ctrl+K` 才展开搜索框，`Esc` 收起并清空（服务端 `thread/list searchTerm`）；旁边是归档图标
 - 会话列表支持「加载更多」
 - 左下角底栏显示本机 Codex CLI 版本（`codex --version`）：页面加载时读一次，不轮询，刷新页面才更新
-- 输入框下方居中显示三项指标：生成速度 `tok/s`、缓存命中率、当前上下文占比；都带小图标和悬停说明
+- 输入框下方居中显示四项指标：生成速度 `tok/s`、缓存命中率、当前上下文占比、本轮估算花费；都带悬停说明
 - 上下文 = 上一轮请求的 tokens / 上下文窗口（例如「上下文 1.3%」），按会话缓存，刷新后仍能显示
 - 缓存命中率 = 上一轮 `cachedInputTokens / inputTokens`，让长会话的成本变化一眼可见
+- 花费按模型单价、忙闲时和缓存命中 token 估算；点击「本轮 ¥」或顶栏「¥ 省钱」打开省钱面板
 - 生成速度在流式过程中按可见文字实时估算，并扣掉命令/文件等工具执行时间；回合结束后的最后一次读数按会话保存，刷新或切回该会话仍能看到
 - 每个会话行右侧「⋯」菜单：重命名、分叉、压缩上下文、导出 Markdown / JSON、复制 `codex resume …` 命令、归档、删除
 - 会话行会显示运行中/未读状态；后台会话完成时会标记未读
 - 恢复会话时通过分页接口（`thread/turns/list`）加载完整历史，兼容新版 app-server
+
+### 省钱与缓存
+
+- 顶栏「¥ 省钱」或 `/cost` 打开面板：显示本轮、会话累计、缓存命中与「缓存已省」估算
+- 配置体检对比 5 个推荐项：`tool_output_token_limit`、`model_auto_compact_token_limit`、`project_doc_max_bytes`、`model_reasoning_effort`、`model_verbosity`
+- 勾选后一键写入 `~/.codex/config.toml`：走 app-server `config/batchWrite` 并带版本校验，写前备份到 `~/.codex-web/backups/`
+- 写入后不热加载，避免当前会话缓存失效；提示「新会话生效」
+- 会话中途换模型、改推理强度或压缩上下文时，按需提醒缓存会全量失效；可在面板里关闭「缓存破坏提醒」
+- 价格表内置百炼 `deepseek-v4.1-flash-1017` 忙闲时单价；其他模型或价格变动可在 `~/.codex-web/pricing.json` 覆盖
+- 覆盖格式：`{"currency":"CNY","timezone":"Asia/Shanghai","peakStart":8,"peakEnd":22,"models":{"<model>":{"label":"…","peak":{"input":2,"cachedInput":0.04,"output":8},"offPeak":{"input":1,"cachedInput":0.02,"output":4}}}}`
+- 实测 0.174 的 `PostToolUse` hook 只能追加 `additionalContext` 或修改 MCP 工具输出，不能替换 Bash 输出；因此不内置工具输出压缩 hook，统一依赖 `tool_output_token_limit`
 
 ### 审批
 

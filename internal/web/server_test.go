@@ -44,7 +44,10 @@ for line in sys.stdin:
             {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True}
         ]}})
     elif method == "config/read":
-        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider", "model_providers": {"fake-provider": {"env_key": "FAKE_PROVIDER_KEY"}}}}})
+        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider", "model_providers": {"fake-provider": {"env_key": "FAKE_PROVIDER_KEY"}}}, "layers": [{"name": {"type": "user", "file": os.environ.get("FAKE_CONFIG_FILE", "/tmp/fake-config.toml")}, "version": "cfg-v1"}], "origins": {}}})
+    elif method == "config/batchWrite":
+        open(os.environ.get("FAKE_BATCH", "/tmp/fake-batch.json"), "w").write(json.dumps(msg.get("params")))
+        send({"id": rid, "result": {"filePath": os.environ.get("FAKE_CONFIG_FILE", "/tmp/fake-config.toml"), "status": "ok", "version": "cfg-v2"}})
     elif method == "account/read":
         send({"id": rid, "result": {"account": None, "requiresOpenaiAuth": False}})
     elif method == "account/rateLimits/read":
@@ -667,6 +670,97 @@ func TestLocalImage(t *testing.T) {
 	res := request(t, ts, "GET", "/api/image?path="+url.QueryEscape(txt), nil, nil)
 	if res.StatusCode != 415 {
 		t.Fatalf("non-image = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
+func TestCostConfigAndApply(t *testing.T) {
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "config.toml")
+	orig := []byte("model = \"m1\"\n")
+	if err := os.WriteFile(cfgFile, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	batchFile := filepath.Join(dir, "batch.json")
+	t.Setenv("FAKE_CONFIG_FILE", cfgFile)
+	t.Setenv("FAKE_BATCH", batchFile)
+
+	_, ts, stateDir := newServer(t)
+
+	res := request(t, ts, "GET", "/api/cost", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("cost = %d", res.StatusCode)
+	}
+	j := decode(t, res)
+	if j["ok"] != true {
+		t.Fatalf("cost response = %#v", j)
+	}
+	items, _ := j["items"].([]any)
+	if len(items) != 6 {
+		t.Fatalf("items = %d", len(items))
+	}
+	first, _ := items[0].(map[string]any)
+	if first["key"] != "tool_output_token_limit" || first["status"] != "unset" || first["apply"] != true {
+		t.Fatalf("first item = %#v", first)
+	}
+	pricing, _ := j["pricing"].(map[string]any)
+	models, _ := pricing["models"].(map[string]any)
+	if _, ok := models["deepseek-v4.1-flash-1017"]; !ok {
+		t.Fatalf("pricing missing default model: %#v", pricing)
+	}
+
+	res = request(t, ts, "POST", "/api/cost/apply", map[string]any{
+		"keys": []string{"tool_output_token_limit", "model_verbosity"},
+	}, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("apply = %d", res.StatusCode)
+	}
+	applied := decode(t, res)
+	if applied["ok"] != true {
+		t.Fatalf("apply response = %#v", applied)
+	}
+	if changed, _ := applied["changed"].([]any); len(changed) != 2 {
+		t.Fatalf("changed = %#v", applied["changed"])
+	}
+
+	raw, err := os.ReadFile(batchFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch struct {
+		Edits []struct {
+			KeyPath       string `json:"keyPath"`
+			MergeStrategy string `json:"mergeStrategy"`
+			Value         any    `json:"value"`
+		} `json:"edits"`
+		ExpectedVersion  string `json:"expectedVersion"`
+		ReloadUserConfig bool   `json:"reloadUserConfig"`
+	}
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch.ExpectedVersion != "cfg-v1" || batch.ReloadUserConfig {
+		t.Fatalf("batch params = %#v", batch)
+	}
+	if len(batch.Edits) != 2 || batch.Edits[0].KeyPath != "tool_output_token_limit" || batch.Edits[0].MergeStrategy != "upsert" {
+		t.Fatalf("edits = %#v", batch.Edits)
+	}
+
+	backups, err := os.ReadDir(filepath.Join(stateDir, "backups"))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backups = %v err=%v", backups, err)
+	}
+	backup, _ := os.ReadFile(filepath.Join(stateDir, "backups", backups[0].Name()))
+	if !bytes.Equal(backup, orig) {
+		t.Fatalf("backup = %q", backup)
+	}
+
+	// Only the five cost keys are writable; arbitrary config paths are rejected.
+	res = request(t, ts, "POST", "/api/cost/apply", map[string]any{
+		"keys": []string{"model"},
+	}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("unknown key = %d", res.StatusCode)
 	}
 	res.Body.Close()
 }

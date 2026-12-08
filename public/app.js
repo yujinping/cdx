@@ -138,6 +138,7 @@ const state = {
   queue: [],
   images: [],
   usage: null,
+  costPricing: null,
   rateLimits: null,
   threadMeta: {},
   readStates: {},
@@ -274,6 +275,7 @@ async function boot() {
   if (!j.ok) return showFatal(j.error?.message || '启动 codex app-server 失败');
   state.boot = j;
   state.models = j.models || [];
+  state.costPricing = j.pricing || null;
   state.workspaces = Array.isArray(j.workspaces?.workspaces) ? j.workspaces.workspaces : [];
   state.hidden = Array.isArray(j.workspaces?.hidden) ? j.workspaces.hidden : [];
   state.expanded = LS.get('ws-expanded', {}) || {};
@@ -284,11 +286,20 @@ async function boot() {
 
   state.ddModel = createDropdown($('#dd-model'), {
     title: '模型',
-    onSelect: (v) => { LS.set('model', v); state.model = v; buildEffortOptions(); },
+    onSelect: (v) => {
+      const prev = state.model;
+      LS.set('model', v);
+      state.model = v;
+      buildEffortOptions();
+      if (prev && v !== prev) warnCacheBreak('已换模型：缓存前缀会全部失效，下一轮输入按全价计费；任务切换建议新开会话。');
+    },
   });
   state.ddEffort = createDropdown($('#dd-effort'), {
     title: '推理强度（下一条消息生效）',
-    onSelect: (v) => { LS.set('effort', v); },
+    onSelect: (v) => {
+      LS.set('effort', v);
+      warnCacheBreak('已改推理强度：部分上游会视为前缀变化，下一轮可能全价输入。');
+    },
   });
   state.ddPerm = createDropdown($('#dd-perm'), {
     title: '权限（新会话与下一条消息生效）',
@@ -645,6 +656,158 @@ function cacheHitStat() {
   const shown = cached >= input ? 100 : Math.min(99.9, pct);
   const label = shown >= 99 ? `${shown.toFixed(1)}%` : `${Math.round(shown)}%`;
   return { pct, label, cached, input };
+}
+
+/* -------------------------------------------- 成本估算（元 / 百万 tokens） */
+
+const COST_PER_MILLION = 1e6;
+
+function costModelName() {
+  return state.ddModel?.value || state.model || state.boot?.defaultModel || state.boot?.model || '';
+}
+
+function costPricingData() {
+  return state.costPricing || state.boot?.pricing || null;
+}
+
+function costPriceFor(model) {
+  const p = costPricingData();
+  if (!p || !p.models) return null;
+  const key = String(model || costModelName());
+  return p.models[key] || p.models['*'] || null;
+}
+
+function costPeriod(at = Date.now()) {
+  const p = costPricingData();
+  if (!p) return 'peak';
+  let h = new Date(at).getHours();
+  try {
+    const text = new Intl.DateTimeFormat('en-US', {
+      timeZone: p.timezone || undefined, hour: 'numeric', hour12: false,
+    }).format(new Date(at));
+    const parsed = parseInt(text, 10);
+    if (Number.isFinite(parsed)) h = parsed === 24 ? 0 : parsed;
+  } catch { /* 浏览器不支持时退回本地时区 */ }
+  const start = Number(p.peakStart);
+  const end = Number(p.peakEnd);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start === end) return 'peak';
+  const peak = start < end ? (h >= start && h < end) : (h >= start || h < end);
+  return peak ? 'peak' : 'offPeak';
+}
+
+function breakdownCost(b, price) {
+  const input = Math.max(0, Number(b?.inputTokens || 0));
+  const cached = Math.min(input, Math.max(0, Number(b?.cachedInputTokens || 0)));
+  const output = Math.max(0, Number(b?.outputTokens || 0));
+  const uncached = input - cached;
+  const cost = (uncached * price.input + cached * price.cachedInput + output * price.output) / COST_PER_MILLION;
+  const full = (input * price.input + output * price.output) / COST_PER_MILLION;
+  return { cost, saved: Math.max(0, full - cost), input, cached, output, uncached };
+}
+
+function costOfUsage(b, at = Date.now()) {
+  const model = costModelName();
+  const mp = costPriceFor(model);
+  if (!mp) return null;
+  const period = costPeriod(at);
+  const price = mp[period] || mp.peak;
+  if (!price) return null;
+  return { ...breakdownCost(b, price), model, period, label: mp.label || model };
+}
+
+// 用 thread/tokenUsage 的 total 做基准快照：多个标签页看到同一 total 时
+// 算出来的累计成本一致，不会因为各自累加 last 而重复计费。
+function costForThread(total) {
+  const id = state.threadId;
+  if (!id || !total) return null;
+  const snap = {
+    inputTokens: Number(total.inputTokens || 0),
+    cachedInputTokens: Number(total.cachedInputTokens || 0),
+    outputTokens: Number(total.outputTokens || 0),
+  };
+  let base = LS.get('costbase:' + id, null);
+  if (!base || !Number.isFinite(Number(base.input)) || !Number.isFinite(Number(base.cost))) {
+    const c = costOfUsage(snap, Date.now());
+    if (!c) return null;
+    base = {
+      input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens,
+      cost: c.cost, saved: c.saved, at: Date.now(), model: c.model,
+    };
+    LS.set('costbase:' + id, base);
+    return { ...c, total: c.cost, base: true };
+  }
+  const di = snap.inputTokens - Number(base.input || 0);
+  const dc = snap.cachedInputTokens - Number(base.cached || 0);
+  const dout = snap.outputTokens - Number(base.output || 0);
+  if (di < 0 || dc < 0 || dout < 0) {
+    const c = costOfUsage(snap, Date.now());
+    const spent = Number(base.cost || 0);
+    const savedTotal = Number(base.saved || 0);
+    LS.set('costbase:' + id, {
+      input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens,
+      cost: spent, saved: savedTotal, at: Date.now(), model: c?.model || base.model || '',
+    });
+    if (!c) return { cost: 0, saved: savedTotal, total: spent, input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens, base: true };
+    return { ...c, total: spent, saved: savedTotal, base: true };
+  }
+  const delta = costOfUsage({ inputTokens: di, cachedInputTokens: Math.min(di, dc), outputTokens: dout }, Date.now());
+  if (!delta) return { cost: 0, saved: Number(base.saved || 0), total: Number(base.cost || 0), input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens, base: true };
+  return {
+    ...delta,
+    total: Number(base.cost || 0) + delta.cost,
+    saved: Number(base.saved || 0) + delta.saved,
+    base: false,
+  };
+}
+
+function fmtMoney(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '¥0';
+  if (v >= 100) return '¥' + v.toFixed(1);
+  if (v >= 10) return '¥' + v.toFixed(2);
+  if (v >= 1) return '¥' + v.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
+  if (v >= 0.01) return '¥' + v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  return '¥' + v.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+}
+
+function fmtConfigValue(v, unit) {
+  if (v == null || v === '') return '未设置';
+  if (typeof v === 'number') return fmtNum(v) + (unit ? ' ' + unit : '');
+  return String(v);
+}
+
+function costGuardOn() {
+  return LS.get('cost-guard', true) !== false;
+}
+
+function warnCacheBreak(msg) {
+  if (!costGuardOn()) return;
+  const total = Number(state.usage?.total?.totalTokens || 0);
+  if (total <= 0) return;
+  toast(msg, 5600);
+}
+
+function paintCost() {
+  const el = $('#stat-cost');
+  if (!el) return;
+  const u = state.usage;
+  const last = u?.last;
+  const cur = last ? costOfUsage(last) : null;
+  if (!cur || !Number(last?.totalTokens || 0)) { el.hidden = true; return; }
+  const sess = costForThread(u.total);
+  el.hidden = false;
+  const text = el.querySelector('.stat-text');
+  if (text) text.textContent = `本轮 ${fmtMoney(cur.cost)}`;
+  const hit = cacheHitStat();
+  const lowHit = hit && hit.input >= 20000 && hit.pct < 30;
+  el.classList.toggle('warn', !!lowHit);
+  el.title = [
+    `本轮约 ${fmtMoney(cur.cost)}（${cur.period === 'peak' ? '忙时' : '闲时'}价）`,
+    sess ? `会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved)}` : '',
+    hit ? `本轮输入 ${fmtNum(hit.input)}，缓存命中 ${hit.label}` : '',
+    `模型：${cur.label}`,
+    '点击查看配置体检与价格表',
+  ].filter(Boolean).join('\n');
 }
 
 function paintStats() {
@@ -1084,6 +1247,7 @@ function onNotification(method, p, tid) {
         state.usage = p.tokenUsage;
         recordUsageSpeed(p.tokenUsage?.last, performance.now());
         paintUsage();
+        paintCost();
         if (state.threadId) {
           try { LS.set('usage:' + state.threadId, p.tokenUsage); } catch { /* 配额满时忽略 */ }
         }
@@ -1469,6 +1633,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   if (savedSpeed > 0) { stats.value = savedSpeed; stats.keep = true; }
   paintStats();
   applyResumeSettings(res, thread);
+  paintCost();
   rebuildFromThread(thread);
 
   const turns = thread.turns || res.turns || [];
@@ -1505,6 +1670,7 @@ function newThread(clearStorage = true) {
   state.usage = null;
   state.images = [];
   paintUsage();
+  paintCost();
   resetStats(false);
   paintStats();
   paintAttachments();
@@ -2780,6 +2946,155 @@ function appPrompt(opts) {
   return openDialog({ ...opts, prompt: opts.value ?? '' }).then((value) => (typeof value === 'string' ? value : null));
 }
 
+/* -------------------------------------------- 省钱面板 */
+
+const costPanel = { data: null, loading: false, error: '' };
+
+function costStatusText(status) {
+  return ({ ok: '已符合', unset: '未设置', different: '与建议不同', info: '只读' })[status] || status || '只读';
+}
+
+function renderCostStats() {
+  const u = state.usage;
+  const total = u?.total;
+  const hit = cacheHitStat();
+  const cur = u?.last ? costOfUsage(u.last) : null;
+  const sess = costForThread(total);
+  return `<div class="cost-stats">
+    <div class="cost-stat"><b>${hit ? esc(hit.label) : '—'}</b><span>缓存命中</span></div>
+    <div class="cost-stat"><b>${cur ? esc(fmtMoney(cur.cost)) : '—'}</b><span>本轮估算</span></div>
+    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.total)) : '—'}</b><span>会话累计</span></div>
+    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.saved)) : '—'}</b><span>缓存已省</span></div>
+  </div>`;
+}
+
+function updateCostApplyButton() {
+  const btn = $('#cost-apply');
+  if (!btn) return;
+  const keys = $$('#cost-body input[data-cost-key]:checked');
+  btn.disabled = keys.length === 0;
+  btn.textContent = keys.length ? `应用选中项（${keys.length}）` : '应用选中项';
+}
+
+function renderCostPanel() {
+  const body = $('#cost-body');
+  const sub = $('#cost-sub');
+  const applyBtn = $('#cost-apply');
+  if (!body || !applyBtn) return;
+  const d = costPanel.data;
+  if (sub) {
+    const bits = [d?.provider || state.boot?.provider, d?.model || state.boot?.defaultModel, d?.configPath ? prettyPath(d.configPath) : ''];
+    sub.textContent = bits.filter(Boolean).join(' · ') || '读取当前会话与 Codex 配置';
+  }
+  if (costPanel.loading) {
+    body.innerHTML = '<div class="cost-note">正在读取 Codex 配置…</div>';
+    applyBtn.hidden = true;
+    return;
+  }
+  if (costPanel.error) {
+    body.innerHTML = `<div class="cost-error">${esc(costPanel.error)}</div>`;
+    applyBtn.hidden = true;
+    return;
+  }
+  const items = d?.items || [];
+  const rows = items.map((it) => {
+    const checked = it.apply && it.editable ? ' checked' : '';
+    const disabled = it.editable ? '' : ' disabled';
+    const status = it.status || 'info';
+    const recommended = it.editable ? `<span class="cost-rec">→ ${esc(fmtConfigValue(it.recommended, it.unit))}</span>` : '';
+    return `<label class="cost-row">
+      <input type="checkbox" data-cost-key="${esc(it.key)}"${checked}${disabled} />
+      <span class="cost-row-main">
+        <span class="cost-row-title"><span>${esc(it.label)}</span><code class="cost-key">${esc(it.key)}</code><span class="cost-badge ${esc(status)}">${esc(costStatusText(status))}</span></span>
+        <span class="cost-why">${esc(it.why)}</span>
+      </span>
+      <span class="cost-val">${esc(fmtConfigValue(it.current, it.unit))} ${recommended}</span>
+    </label>`;
+  }).join('');
+  const p = d?.pricing || costPricingData();
+  const hasPrice = !!costPriceFor(costModelName());
+  const priceNote = p
+    ? `价格：${p.source === 'override' ? '本地覆盖' : '内置'} · ${esc(p.currency)}/百万 tokens · 忙时 ${p.peakStart}:00–${p.peakEnd}:00 · ${esc(p.timezone)}${p.note ? ` · ${esc(p.note)}` : ''}`
+    : '未找到价格表';
+  body.innerHTML = `
+    <section class="cost-sec"><h3>当前会话</h3>${renderCostStats()}${hasPrice ? '' : `<div class="cost-note">当前模型 <code>${esc(costModelName() || '未知')}</code> 没有价格；在 pricing.json 里补一条即可显示花费。</div>`}</section>
+    <section class="cost-sec"><h3>配置体检</h3>${rows || '<div class="cost-note">没有可检查的配置项。</div>'}</section>
+    <section class="cost-sec"><h3>价格与写入</h3>
+      <div class="cost-note">${priceNote}<br />
+      覆盖文件：<code>${esc(prettyPath(p?.file || ''))}</code><br />
+      写入目标：<code>${esc(prettyPath(d?.configPath || ''))}</code>，写前备份到 <code>${esc(prettyPath(d?.backupsDir || ''))}</code>。<br />
+      <strong>为避免当前会话缓存失效，应用后不热加载，新会话生效。</strong></div>
+    </section>`;
+  applyBtn.hidden = false;
+  updateCostApplyButton();
+}
+
+async function loadCostPanel() {
+  costPanel.loading = true;
+  costPanel.error = '';
+  renderCostPanel();
+  const j = await api('/api/cost');
+  costPanel.loading = false;
+  if (!j.ok) {
+    costPanel.error = j.error?.message || '读取 Codex 配置失败';
+    renderCostPanel();
+    return;
+  }
+  costPanel.data = j;
+  if (j.pricing) state.costPricing = j.pricing;
+  renderCostPanel();
+}
+
+function openCostPanel() {
+  const modal = $('#cost');
+  if (!modal) return;
+  modal.hidden = false;
+  const guard = $('#cost-guard');
+  if (guard) guard.checked = costGuardOn();
+  costPanel.data = null;
+  costPanel.error = '';
+  loadCostPanel().catch((e) => {
+    costPanel.loading = false;
+    costPanel.error = e.message || String(e);
+    renderCostPanel();
+  });
+  setTimeout(() => $('#cost-close')?.focus(), 30);
+}
+
+function closeCostPanel() {
+  const modal = $('#cost');
+  if (modal) modal.hidden = true;
+}
+
+async function applyCostConfig() {
+  const keys = $$('#cost-body input[data-cost-key]:checked').map((el) => el.dataset.costKey);
+  if (!keys.length) return;
+  const btn = $('#cost-apply');
+  btn.disabled = true;
+  btn.textContent = '写入中…';
+  const j = await api('/api/cost/apply', { keys });
+  if (!j.ok) {
+    toast(j.error?.message || '写入失败', 6000);
+    updateCostApplyButton();
+    return;
+  }
+  const n = j.changed?.length || 0;
+  toast(`已写入 ${n} 项${j.backupPath ? '，原配置已备份' : ''}；新会话生效`, 6000);
+  await loadCostPanel();
+  refreshBootstrap().catch(() => {});
+}
+
+async function confirmCompactCost() {
+  if (!costGuardOn()) return true;
+  const total = Number(state.usage?.total?.totalTokens || 0);
+  if (total < 10000) return true;
+  return appConfirm({
+    title: '压缩会打断缓存',
+    text: `压缩会重写历史，下一次请求必然全量 miss 一次。当前会话已累计 ${fmtNum(total)} tokens；如果只是任务切换，新开会话通常更省。`,
+    okText: '仍然压缩',
+  });
+}
+
 function confirmDialog() {
   const modal = $('#dialog');
   if (!modal || modal.hidden) return;
@@ -2824,6 +3139,7 @@ async function handleThreadMenu(act) {
     return;
   }
   if (act === 'compact') {
+    if (!(await confirmCompactCost())) return;
     const j = await api('/api/threads/compact', { threadId: id });
     if (!j.ok) return toast(j.error?.message || '压缩失败');
     toast('正在压缩上下文…');
@@ -4171,7 +4487,7 @@ function buildInput(text, images, skills) {
   return input;
 }
 
-const SLASH_COMMANDS = new Set(['/new', '/stop', '/compact', '/model', '/status', '/export', '/help']);
+const SLASH_COMMANDS = new Set(['/new', '/stop', '/compact', '/model', '/status', '/cost', '/export', '/help']);
 
 async function handleSlash(text) {
   const parts = text.trim().split(/\s+/);
@@ -4182,6 +4498,7 @@ async function handleSlash(text) {
   if (cmd === '/stop') { await stop(); return true; }
   if (cmd === '/compact') {
     if (!state.threadId) { toast('还没有会话可以压缩'); return true; }
+    if (!(await confirmCompactCost())) return true;
     const j = await api('/api/threads/compact', { threadId: state.threadId });
     toast(j.ok ? '正在压缩上下文…' : (j.error?.message || '压缩失败'));
     return true;
@@ -4196,7 +4513,12 @@ async function handleSlash(text) {
     state.ddModel.setValue(m.value);
     LS.set('model', m.value);
     buildEffortOptions();
+    warnCacheBreak('已换模型：缓存前缀会全部失效，下一轮输入按全价计费；任务切换建议新开会话。');
     toast(`下一条消息使用 ${m.label}`);
+    return true;
+  }
+  if (cmd === '/cost') {
+    openCostPanel();
     return true;
   }
   if (cmd === '/status') {
@@ -4212,7 +4534,7 @@ async function handleSlash(text) {
     return true;
   }
   if (cmd === '/help') {
-    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /export 导出 Markdown · / 或 $ 触发技能');
+    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /cost 省钱与缓存 · /export 导出 Markdown · / 或 $ 触发技能');
     return true;
   }
   return true;
@@ -4488,6 +4810,7 @@ const BUILTIN_COMMANDS = [
   { insert: '/compact ', label: '/compact', desc: '压缩上下文', kind: '命令' },
   { insert: '/model ', label: '/model', desc: '查看或切换模型（可跟名称）', kind: '命令' },
   { insert: '/status ', label: '/status', desc: '查看当前状态', kind: '命令' },
+  { insert: '/cost ', label: '/cost', desc: '省钱与缓存配置体检', kind: '命令' },
   { insert: '/export ', label: '/export', desc: '导出为 Markdown', kind: '命令' },
   { insert: '/help ', label: '/help', desc: '查看内置命令', kind: '命令' },
 ];
@@ -4800,6 +5123,21 @@ function wireUI() {
   quotePop.addEventListener('mousedown', (e) => e.preventDefault());
   quotePop.addEventListener('click', applyQuote);
   document.addEventListener('selectionchange', scheduleQuoteCheck);
+
+  $('#btn-cost')?.addEventListener('click', openCostPanel);
+  $('#stat-cost')?.addEventListener('click', openCostPanel);
+  $('#cost-close')?.addEventListener('click', closeCostPanel);
+  $('#cost')?.addEventListener('click', (e) => { if (e.target === $('#cost')) closeCostPanel(); });
+  $('#cost-refresh')?.addEventListener('click', () => {
+    loadCostPanel().catch((err) => toast(err.message || '读取失败'));
+  });
+  $('#cost-apply')?.addEventListener('click', () => {
+    applyCostConfig().catch((err) => toast(err.message || '写入失败'));
+  });
+  $('#cost-body')?.addEventListener('change', (e) => {
+    if (e.target.matches('input[data-cost-key]')) updateCostApplyButton();
+  });
+  $('#cost-guard')?.addEventListener('change', (e) => LS.set('cost-guard', !!e.target.checked));
   $('#messages').addEventListener('scroll', hideQuotePop, { passive: true });
   window.addEventListener('resize', hideQuotePop);
   window.addEventListener('blur', hideQuotePop);
@@ -5255,6 +5593,7 @@ function wireUI() {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
       if (!$('#attach-modal').hidden) closeAttach();
+      else if (!$('#cost').hidden) closeCostPanel();
       else if (!$('#dialog').hidden) closeDialog(null);
       else if (!$('#lightbox').hidden) closeLightbox();
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
@@ -5290,7 +5629,7 @@ function wireUI() {
 
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {
-  window.__cdxDebug = { state, fp, renderChanges, paintItem, openState };
+  window.__cdxDebug = { state, fp, renderChanges, paintItem, openState, paintCost, openCostPanel };
 }
 
 restoreUiShell();
