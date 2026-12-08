@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -139,19 +140,20 @@ func fail(w http.ResponseWriter, status int, message string) {
 }
 
 var mimeTypes = map[string]string{
-	".html": "text/html; charset=utf-8",
-	".js":   "text/javascript; charset=utf-8",
-	".mjs":  "text/javascript; charset=utf-8",
-	".css":  "text/css; charset=utf-8",
-	".svg":  "image/svg+xml",
-	".png":  "image/png",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif":  "image/gif",
-	".webp": "image/webp",
-	".ico":  "image/x-icon",
-	".json": "application/json; charset=utf-8",
-	".map":  "application/json; charset=utf-8",
+	".html":        "text/html; charset=utf-8",
+	".js":          "text/javascript; charset=utf-8",
+	".mjs":         "text/javascript; charset=utf-8",
+	".css":         "text/css; charset=utf-8",
+	".svg":         "image/svg+xml",
+	".png":         "image/png",
+	".jpg":         "image/jpeg",
+	".jpeg":        "image/jpeg",
+	".gif":         "image/gif",
+	".webp":        "image/webp",
+	".ico":         "image/x-icon",
+	".json":        "application/json; charset=utf-8",
+	".map":         "application/json; charset=utf-8",
+	".webmanifest": "application/manifest+json; charset=utf-8",
 }
 
 type httpError struct {
@@ -342,6 +344,10 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		sendText(w, 404, "Not found", "")
 		return
 	}
+	if name == "manifest.webmanifest" {
+		s.serveManifest(w, r)
+		return
+	}
 	data, err := fs.ReadFile(s.cfg.Public, name)
 	if err != nil {
 		sendText(w, 404, "Not found", "")
@@ -359,6 +365,54 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(200)
 	_, _ = w.Write(data)
+}
+
+// serveManifest renders the PWA manifest so Chrome can install the page as a
+// standalone app. start_url carries the access token whenever the caller is
+// already authenticated (Chrome fetches manifests with credentials); the app
+// then re-seeds its session cookie on every launch instead of dying once the
+// 7-day cookie expires. Unauthenticated callers get a clean start_url so a
+// local process cannot harvest the token from this endpoint. id stays "./" so
+// token rotation never registers as a different app.
+func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
+	startURL := "./"
+	if s.authed(r) {
+		startURL = "./?token=" + url.QueryEscape(s.cfg.Token)
+	}
+	icon := func(src string, size int, purpose string) map[string]any {
+		m := map[string]any{"src": src, "sizes": strconv.Itoa(size) + "x" + strconv.Itoa(size), "type": "image/png"}
+		if purpose != "" {
+			m["purpose"] = purpose
+		}
+		return m
+	}
+	manifest := map[string]any{
+		"id":               "./",
+		"name":             "Codex Web",
+		"short_name":       "Codex",
+		"description":      "本机 Codex 的浏览器控制台",
+		"lang":             "zh-CN",
+		"start_url":        startURL,
+		"scope":            "./",
+		"display":          "standalone",
+		"background_color": "#0b0c0e",
+		"theme_color":      "#0b0c0e",
+		"icons": []any{
+			icon("./icon-192.png", 192, ""),
+			icon("./icon-512.png", 512, ""),
+			icon("./icon-maskable-512.png", 512, "maskable"),
+		},
+	}
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		fail(w, 500, "manifest 序列化失败")
+		return
+	}
+	securityHeaders(w)
+	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(200)
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

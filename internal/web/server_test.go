@@ -260,6 +260,57 @@ func TestSecurityAndStatic(t *testing.T) {
 	res.Body.Close()
 }
 
+func TestManifest(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	read := func(headers map[string]string) map[string]any {
+		req, _ := http.NewRequest("GET", ts.URL+"/manifest.webmanifest", nil)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("manifest status = %d", res.StatusCode)
+		}
+		if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/manifest+json") {
+			t.Fatalf("manifest content type = %q", ct)
+		}
+		var m map[string]any
+		if err := json.NewDecoder(res.Body).Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	anon := read(nil)
+	if anon["id"] != "./" || anon["display"] != "standalone" || anon["start_url"] != "./" {
+		t.Fatalf("anonymous manifest = %v", anon)
+	}
+	if icons, _ := anon["icons"].([]any); len(icons) != 3 {
+		t.Fatalf("icons = %v", anon["icons"])
+	}
+
+	// Authenticated callers get a start_url carrying the token, so launching the
+	// installed app re-seeds the session cookie.
+	authed := read(map[string]string{"X-Auth-Token": "tok-123"})
+	if authed["start_url"] != "./?token=tok-123" {
+		t.Fatalf("authed start_url = %v", authed["start_url"])
+	}
+
+	res, err := http.Get(ts.URL + "/icon-192.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+		t.Fatalf("icon = %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+}
+
 func TestRequireAuthDocument(t *testing.T) {
 	s, ts, _ := newServer(t)
 	s.cfg.RequireAuth = true

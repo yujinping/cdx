@@ -221,6 +221,8 @@ function applyTheme(theme) {
   const t = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t;
   LS.set(THEME_KEY, t);
+  // 安装成 PWA 后窗口边框/标题栏跟随主题。
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f6f7f8' : '#0b0c0e');
   const btn = $('#btn-theme');
   if (btn) {
     btn.textContent = t === 'light' ? '☀' : '☾';
@@ -958,14 +960,29 @@ function paintStats() {
   }
   if (cacheEl) {
     const h = cacheHitStat();
-    cacheEl.hidden = !h;
+    const totalTokens = Number(state.usage?.total?.totalTokens || 0);
+    const showTokens = totalTokens > 0;
+    const tokensEl = $('#stat-tokens');
+    const sepEl = $('#stat-sep');
+    const hitEl = $('#stat-cache-hit');
+    if (tokensEl) {
+      tokensEl.hidden = !showTokens;
+      tokensEl.textContent = showTokens ? `${fmtNum(totalTokens)} tok` : '';
+    }
+    if (sepEl) sepEl.hidden = !(showTokens && h);
+    if (hitEl) {
+      hitEl.hidden = !h;
+      hitEl.textContent = h ? `缓存命中 ${h.label}` : '';
+    }
+    cacheEl.hidden = !(showTokens || h);
+    const titleBits = [];
+    if (showTokens) titleBits.push(`本次会话累计 ${fmtNum(totalTokens)} tok`);
     if (h) {
-      const text = cacheEl.querySelector('.stat-text');
-      if (text) text.textContent = `缓存命中 ${h.label}`;
       const uncached = Math.max(0, h.input - h.cached);
       const scope = h.active ? '本轮' : h.turn ? '上轮' : '本次请求';
-      cacheEl.title = `${scope}输入 ${fmtNum(h.input)} tokens：缓存 ${fmtNum(h.cached)} / 未缓存 ${fmtNum(uncached)}，命中 ${h.label}；长上下文前缀命中时接近 100% 属正常`;
+      titleBits.push(`${scope}输入 ${fmtNum(h.input)} tokens：缓存 ${fmtNum(h.cached)} / 未缓存 ${fmtNum(uncached)}，命中 ${h.label}；长上下文前缀命中时接近 100% 属正常`);
     }
+    cacheEl.title = titleBits.join('\n');
   }
 }
 
@@ -3416,6 +3433,51 @@ function openSettings(tab = 'general') {
 function closeSettings() {
   const modal = $('#settings');
   if (modal) modal.hidden = true;
+}
+
+/* -------------------------------------------- 安装为桌面应用（PWA） */
+
+// Chrome 在页面满足安装条件（manifest + 192/512 图标）时派发
+// beforeinstallprompt；存下事件后由设置里的按钮显式触发。
+let installPrompt = null;
+
+function standaloneMode() {
+  return matchMedia('(display-mode: standalone)').matches ||
+    matchMedia('(display-mode: minimal-ui)').matches ||
+    matchMedia('(display-mode: window-controls-overlay)').matches;
+}
+
+function syncInstallUi() {
+  const row = $('#settings-install');
+  if (row) row.hidden = !installPrompt || standaloneMode();
+}
+
+function initInstall() {
+  // 安装图标 / beforeinstallprompt 需要带 fetch 处理的 SW；sw.js 只转发不缓存。
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register(withBase('sw.js')).catch(() => { /* 非安全上下文或注册失败时忽略 */ });
+  }
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    syncInstallUi();
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    syncInstallUi();
+    toast('已安装为桌面应用，可从启动台直接打开');
+  });
+  $('#settings-install-btn')?.addEventListener('click', async () => {
+    if (!installPrompt) return;
+    const prompt = installPrompt;
+    installPrompt = null;
+    prompt.prompt();
+    try {
+      await prompt.userChoice;
+    } catch { /* 用户取消 */ }
+    syncInstallUi();
+  });
+  syncInstallUi();
 }
 
 async function applyCostConfig() {
@@ -6063,6 +6125,10 @@ if (new URLSearchParams(location.search).has('debug')) {
 }
 
 restoreUiShell();
+
+// 早于 boot() 注册：Chrome 可能在首屏加载完就派发 beforeinstallprompt，
+// 等 bootstrap 跑完再挂监听就收不到这个一次性事件了。
+initInstall();
 
 boot().then(() => {
   initFileTree();

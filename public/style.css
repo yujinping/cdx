@@ -848,6 +848,7 @@ pre.out {
 }
 .cost-cny { font: 700 12px/1 var(--mono); text-align: center; letter-spacing: -0.04em; }
 .stat-ico { width: 14px; height: 14px; flex: none; opacity: 0.82; }
+.stat-sep { margin: 0 -2px; color: var(--muted-2); opacity: 0.72; }
 .stat-pill.warn .stat-text { color: var(--warn); }
 .stat-pill.bad .stat-text { color: var(--danger); }
 .stat-pill[hidden] { display: none; }
@@ -2545,6 +2546,19 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .settings-row input { grid-row: 1 / span 2; margin: 3px 0 0; accent-color: var(--accent); }
 .settings-label { font-size: 13px; color: var(--text); }
 .settings-desc { grid-column: 2; font-size: 12px; color: var(--muted-2); }
+.settings-row[hidden] { display: none; }
+.settings-row-cta {
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 14px;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+  cursor: default;
+}
+.settings-row-cta .settings-label,
+.settings-row-cta .settings-desc { grid-column: 1; }
+.settings-row-cta .btn { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .cost-body {
   margin-top: 16px;
   overflow: auto;
