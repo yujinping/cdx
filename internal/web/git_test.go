@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
@@ -243,10 +244,88 @@ func TestGitEndpoints(t *testing.T) {
 		t.Fatalf("diff payload = %#v", d)
 	}
 
+	res = request(t, ts, "GET", "/api/git/branches?"+q.Encode(), nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("branches endpoint %d", res.StatusCode)
+	}
+	b = decode(t, res)
+	if b["ok"] != true || b["repo"] != true {
+		t.Fatalf("branches payload = %#v", b)
+	}
+	res = request(t, ts, "POST", "/api/git/checkout?"+q.Encode(), map[string]any{"branch": "--help"}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("invalid checkout status = %d", res.StatusCode)
+	}
+
 	notRepo := t.TempDir()
 	res = request(t, ts, "GET", "/api/git/status?"+url.Values{"cwd": {notRepo}}.Encode(), nil, nil)
 	b = decode(t, res)
 	if b["ok"] != true || b["repo"] != false {
 		t.Fatalf("non-repo payload = %#v", b)
+	}
+}
+
+func TestGitBranchesAndCheckout(t *testing.T) {
+	dir := gitTestRepo(t)
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("branch", "feature")
+
+	res, err := gitBranches(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["repo"] != true {
+		t.Fatalf("repo = %#v", res)
+	}
+	branches, _ := res["branches"].([]gitBranchInfo)
+	var names []string
+	var current string
+	for _, b := range branches {
+		names = append(names, b.Name)
+		if b.Current {
+			current = b.Name
+		}
+	}
+	if current == "" || current != res["branch"] {
+		t.Fatalf("current = %q payload = %#v", current, res)
+	}
+	if !strings.Contains(strings.Join(names, ","), "feature") {
+		t.Fatalf("branches = %v", names)
+	}
+
+	out, err := gitCheckout(context.Background(), dir, "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["branch"] != "feature" {
+		t.Fatalf("checkout = %#v", out)
+	}
+	status, err := gitStatus(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status["branch"] != "feature" {
+		t.Fatalf("status branch = %#v", status["branch"])
+	}
+
+	if _, err := gitCheckout(context.Background(), dir, "--help"); err == nil {
+		t.Fatal("expected invalid branch error")
+	}
+
+	notRepo := t.TempDir()
+	res, err = gitBranches(context.Background(), notRepo)
+	if err != nil || res["repo"] != false {
+		t.Fatalf("non-repo branches = %#v err=%v", res, err)
+	}
+	if _, err := gitCheckout(context.Background(), notRepo, "main"); !errors.Is(err, errNotGitRepo) {
+		t.Fatalf("non-repo checkout err = %v", err)
 	}
 }

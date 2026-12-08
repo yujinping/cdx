@@ -90,9 +90,6 @@
         <div id="thread-title">新对话</div>
         <div id="thread-sub" class="sub"></div>
       </div>
-      <div class="top-actions">
-        <button id="btn-cost" class="btn ghost small cost-open" type="button" title="省钱与缓存">¥ 省钱</button>
-      </div>
     </header>
 
     <div id="banner" class="banner" hidden role="status"></div>
@@ -110,6 +107,13 @@
 
     <div id="composer-wrap">
       <div id="queue" class="queue" hidden></div>
+      <div id="branch-bar" class="branch-bar" hidden>
+        <div class="dd branch-dd" id="dd-branch" data-placeholder="分支"></div>
+        <span id="branch-ro" class="branch-ro" hidden>
+          <svg class="branch-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.2" cy="3.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4.2" cy="12.6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11.8" cy="5.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5v6M11.8 7v.4c0 1.7-1.3 3-3 3H6.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          <span id="branch-ro-name" class="branch-ro-name"></span>
+        </span>
+      </div>
       <div id="composer">
         <div id="file-pop" class="file-pop" hidden role="listbox" aria-label="文件补全"></div>
         <div id="skill-pop" class="file-pop skill-pop" hidden role="listbox" aria-label="技能与命令"></div>
@@ -147,10 +151,14 @@
             <svg class="stat-ico" viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="3.8" rx="5.2" ry="2.1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.8 3.8v8.4c0 1.2 2.3 2.1 5.2 2.1s5.2-.9 5.2-2.1V3.8M2.8 8c0 1.2 2.3 2.1 5.2 2.1s5.2-.9 5.2-2.1" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
             <span class="stat-text"></span>
           </span>
-          <button id="stat-cost" class="stat-pill stat-btn" type="button" hidden title="本轮与本次会话的估算花费">
+          <span id="stat-cost" class="stat-pill" hidden title="本轮与本次会话的估算花费">
             <span class="stat-ico cost-cny" aria-hidden="true">¥</span>
             <span class="stat-text"></span>
-          </button>
+          </span>
+          <span id="stat-total" class="stat-pill" hidden title="本次会话累计估算花费">
+            <span class="stat-ico cost-cny" aria-hidden="true">Σ</span>
+            <span class="stat-text"></span>
+          </span>
           <span id="stat-ctx" class="stat-pill" hidden title="当前上下文占用">
             <svg class="stat-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity=".28"/><circle class="ctx-arc" cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 8 8)"/></svg>
             <span class="stat-text"></span>
@@ -261,27 +269,48 @@
     </div>
   </div>
 </div>
-<div id="cost" class="modal" hidden>
-  <div class="dialog cost-dialog" role="dialog" aria-modal="true" aria-labelledby="cost-title">
+<div id="settings" class="modal" hidden>
+  <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="cost-head">
       <div>
-        <h2 id="cost-title">省钱与缓存</h2>
-        <p id="cost-sub" class="cost-sub"></p>
+        <h2 id="settings-title">设置</h2>
+        <p class="cost-sub">界面偏好保存在本机，同一端口的所有标签页生效</p>
       </div>
-      <button id="cost-close" class="mini" type="button" title="关闭" aria-label="关闭">✕</button>
+      <button id="settings-close" class="mini" type="button" title="关闭" aria-label="关闭">✕</button>
     </div>
-    <div id="cost-body" class="cost-body"></div>
-    <div class="dialog-actions cost-actions">
-      <label class="cost-guard" title="换模型、改推理强度或压缩上下文时提醒缓存会失效">
-        <input id="cost-guard" type="checkbox" /> 缓存破坏提醒
+    <div class="settings-tabs" role="tablist" aria-label="设置分类">
+      <button id="tab-general" class="settings-tab active" type="button" role="tab" aria-selected="true" aria-controls="pane-general">常规</button>
+      <button id="tab-cost" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="pane-cost" tabindex="-1">省钱与缓存</button>
+    </div>
+    <div id="pane-general" class="settings-pane" role="tabpanel" aria-labelledby="tab-general">
+      <label class="settings-row">
+        <input id="settings-money" type="checkbox" />
+        <span class="settings-label">显示花费指标</span>
+        <span class="settings-desc">输入框下方的「本轮 ¥」和「累计 ¥」，关闭后两项都隐藏</span>
       </label>
-      <span class="cost-spacer"></span>
-      <button id="cost-refresh" class="btn ghost" type="button">重新检查</button>
-      <button id="cost-apply" class="btn primary" type="button">应用选中项</button>
+      <div class="dialog-actions">
+        <span class="cost-spacer"></span>
+        <button id="settings-done" class="btn primary" type="button">完成</button>
+      </div>
+    </div>
+    <div id="pane-cost" class="settings-pane settings-pane-cost" role="tabpanel" aria-labelledby="tab-cost" hidden>
+      <p id="cost-sub" class="cost-sub"></p>
+      <div id="cost-body" class="cost-body"></div>
+      <div class="dialog-actions cost-actions">
+        <label class="cost-guard" title="换模型、改推理强度或压缩上下文时提醒缓存会失效">
+          <input id="cost-guard" type="checkbox" /> 缓存破坏提醒
+        </label>
+        <span class="cost-spacer"></span>
+        <button id="cost-refresh" class="btn ghost" type="button">重新检查</button>
+        <button id="cost-apply" class="btn primary" type="button">应用选中项</button>
+      </div>
     </div>
   </div>
 </div>
 
+<button id="btn-settings" class="mini set-btn icon-btn settings-btn" title="设置" aria-label="设置" aria-haspopup="dialog">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1z"></path></svg>
+</button>
 <button id="btn-files" class="mini set-btn icon-btn" title="右侧栏" aria-label="切换右侧栏" aria-pressed="false" aria-controls="filepanel">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><path d="M15.5 4.5v15"></path></svg>
 </button>

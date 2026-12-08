@@ -308,6 +308,11 @@ async function boot() {
     icon: SHIELD_SVG,
     onSelect: (v) => requestPermission(v),
   });
+  state.ddBranch = createDropdown($('#dd-branch'), {
+    title: 'Git 分支（新会话开始前可切换）',
+    icon: BRANCH_SVG,
+    onSelect: (v) => checkoutBranch(v),
+  });
   buildModelSelect(j);
   buildEffortOptions();
 
@@ -331,6 +336,7 @@ async function boot() {
   connectSSE();
   wireUI();
   loadCliVersion();
+  refreshBranch();
   state.booted = true;
   maybeFinishBoot();
   setTimeout(() => maybeFinishBoot(true), 3500);
@@ -347,6 +353,7 @@ async function boot() {
 let ddSeq = 0;
 
 const SHIELD_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.7 13.8 3.9v4c0 3.4-2.4 6-5.8 6.8-3.4-.8-5.8-3.4-5.8-6.8v-4L8 1.7Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="m5.5 8 1.7 1.7 3.3-3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const BRANCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="4.2" cy="3.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4.2" cy="12.6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11.8" cy="5.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5v6M11.8 7v.4c0 1.7-1.3 3-3 3H6.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
 
 /**
  * A DSH-style composer dropdown: a quiet chip trigger plus a floating list of
@@ -790,12 +797,12 @@ function fmtMoney(n) {
   return '¥' + v.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
 }
 
-// 顶栏只显示到分：再细的小数没有决策价值，低于一分显示 <¥0.01。
-function fmtMoney2(n) {
+// 指标行保留 3 位小数：够看清单轮花费，又不至于太长；太小显示 <¥0.001。
+function fmtMoney3(n) {
   const v = Number(n);
   if (!Number.isFinite(v) || v <= 0) return '¥0';
-  if (v < 0.01) return '<¥0.01';
-  return '¥' + v.toFixed(2);
+  if (v < 0.001) return '<¥0.001';
+  return '¥' + v.toFixed(3);
 }
 
 function fmtConfigValue(v, unit) {
@@ -888,15 +895,31 @@ function currentTurnCost(fallback) {
 function paintCost() {
   const el = $('#stat-cost');
   if (!el) return;
+  if (!moneyVisible()) {
+    el.hidden = true;
+    const totalEl = $('#stat-total');
+    if (totalEl) totalEl.hidden = true;
+    return;
+  }
   const u = state.usage;
   const last = u?.last;
   const cur = last ? costOfUsage(last) : null;
   const turn = currentTurnCost(cur);
-  if (!turn && !cur) { el.hidden = true; return; }
   const sess = sessionCost();
+  const totalEl = $('#stat-total');
+  if (totalEl) {
+    const showSess = !!sess && Number(sess.total || 0) > 0;
+    totalEl.hidden = !showSess;
+    if (showSess) {
+      const t = totalEl.querySelector('.stat-text');
+      if (t) t.textContent = `累计 ${fmtMoney3(sess.total)}`;
+      totalEl.title = `本次会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved || 0)}`;
+    }
+  }
+  if (!turn && !cur) { el.hidden = true; return; }
   el.hidden = false;
   const text = el.querySelector('.stat-text');
-  if (text) text.textContent = `本轮 ${fmtMoney2(turn?.total ?? cur.cost)}`;
+  if (text) text.textContent = `本轮 ${fmtMoney3(turn?.total ?? cur.cost)}`;
   const hit = cacheHitStat();
   const lowHit = hit && hit.input >= 20000 && hit.pct < 30;
   el.classList.toggle('warn', !!lowHit);
@@ -906,7 +929,6 @@ function paintCost() {
     sess ? `会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved)}` : '',
     hit ? `${hit.active ? '本轮' : hit.turn ? '上轮' : '本次请求'}输入 ${fmtNum(hit.input)}，缓存命中 ${hit.label}` : '',
     cur ? `模型：${cur.label}` : '',
-    '点击查看配置体检与价格表',
   ].filter(Boolean).join('\n');
 }
 
@@ -1343,6 +1365,7 @@ function onNotification(method, p, tid) {
         paintCost();
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
+        refreshBranch();
         updateStatus();
         maybeSendQueued();
       } else {
@@ -1705,6 +1728,7 @@ function setCwd(p) {
   }
   state.cwd = p;
   LS.set('cwd', p);
+  if (moved) refreshBranch();
   paintHeader();
   if (fp.open) {
     if (!fp.tabs.length) fpSeedTabs();
@@ -1887,6 +1911,7 @@ function newThread(clearStorage = true) {
   updateStatus();
   paintWorkspaces();
   if (clearStorage) LS.set('threadId', '');
+  refreshBranch();
   // A new conversation starts from the saved default mode, not the previous
   // thread's override (a resumed thread may carry full access).
   state.ddPerm?.setValue(LS.get('perm', DEFAULT_PERMISSION));
@@ -2843,6 +2868,81 @@ const scheduleChangesRefresh = debounce(async () => {
   } catch {}
 }, 400);
 
+/* ------------------------------------------------------------- Git 分支 */
+
+// 会话开始前可选分支；开始后只显示当前分支。AI 在回合里自行 checkout 时，
+// 回合结束后刷新这里，保证显示与实际仓库一致。
+const branchState = { repo: false, current: '', detached: false, branches: [], seq: 0 };
+
+async function refreshBranch() {
+  const cwd = state.cwd;
+  if (!cwd) {
+    branchState.repo = false;
+    paintBranch();
+    return;
+  }
+  const seq = ++branchState.seq;
+  const j = await api('/api/git/branches?cwd=' + encodeURIComponent(cwd));
+  if (seq !== branchState.seq || cwd !== state.cwd) return;
+  if (!j || !j.ok) {
+    branchState.repo = false;
+  } else {
+    branchState.repo = j.repo !== false;
+    branchState.current = j.branch || '';
+    branchState.detached = !!j.detached;
+    branchState.branches = Array.isArray(j.branches) ? j.branches : [];
+  }
+  paintBranch();
+}
+
+function paintBranch() {
+  const bar = $('#branch-bar');
+  if (!bar) return;
+  const show = !!state.cwd && branchState.repo;
+  bar.hidden = !show;
+  if (!show) return;
+  const canPick = !state.threadId && branchState.branches.length > 0;
+  const picker = $('#dd-branch');
+  const ro = $('#branch-ro');
+  if (picker) picker.hidden = !canPick;
+  if (ro) ro.hidden = canPick;
+  if (canPick) {
+    const opts = branchState.branches.map((b) => ({
+      value: b.name,
+      label: b.name,
+      desc: b.current ? '当前分支' : (b.upstream ? `跟踪 ${b.upstream}` : ''),
+    }));
+    let preferred = branchState.current;
+    if (branchState.detached) {
+      opts.unshift({ value: '', label: `游离 HEAD · ${branchState.current}`, desc: '当前不在任何分支上，选择后切过去' });
+      preferred = '';
+    }
+    state.ddBranch?.setOptions(opts, preferred);
+    return;
+  }
+  const name = branchState.current || '未提交';
+  const text = $('#branch-ro-name');
+  if (text) text.textContent = branchState.detached ? `游离 HEAD · ${name}` : name;
+  if (ro) ro.title = branchState.detached ? '当前处于游离 HEAD，不指向任何分支' : `当前分支：${name}`;
+}
+
+async function checkoutBranch(name) {
+  if (!name || !state.cwd) return;
+  try {
+    const j = await api('/api/git/checkout', { cwd: state.cwd, branch: name });
+    if (!j.ok) throw new Error(j.error?.message || '切换分支失败');
+    branchState.current = j.branch || name;
+    branchState.detached = !!j.detached;
+    toast(`已切换到分支 ${branchState.current}`, 3200);
+    refreshChanges().catch(() => {});
+    scheduleChangesRefresh();
+    if (fp.open) initFileTree();
+  } catch (err) {
+    toast(err.message || '切换分支失败', 6000);
+  }
+  refreshBranch();
+}
+
 /* ------------------------------------------------------------- 改动查看器 */
 
 const diffView = { tabId: '', file: null, side: 'worktree', seq: 0 };
@@ -3255,23 +3355,66 @@ async function loadCostPanel() {
 }
 
 function openCostPanel() {
-  const modal = $('#cost');
-  if (!modal) return;
-  modal.hidden = false;
+  openSettings('cost');
+}
+
+/* -------------------------------------------- 设置 */
+
+// 花费指标是否显示。localStorage 按源（含端口）隔离，同端口所有标签页共享。
+function moneyVisible() {
+  return LS.get('show-money', false) === true;
+}
+
+function syncSettingsUi() {
+  const box = $('#settings-money');
+  if (box) box.checked = moneyVisible();
+  paintCost();
+}
+
+function switchSettingsTab(tab) {
+  const isCost = tab === 'cost';
+  $('#tab-general')?.classList.toggle('active', !isCost);
+  $('#tab-cost')?.classList.toggle('active', isCost);
+  $('#tab-general')?.setAttribute('aria-selected', String(!isCost));
+  $('#tab-cost')?.setAttribute('aria-selected', String(isCost));
+  const tabG = $('#tab-general');
+  const tabC = $('#tab-cost');
+  if (tabG) tabG.tabIndex = isCost ? -1 : 0;
+  if (tabC) tabC.tabIndex = isCost ? 0 : -1;
+  const paneG = $('#pane-general');
+  const paneC = $('#pane-cost');
+  if (paneG) paneG.hidden = isCost;
+  if (paneC) paneC.hidden = !isCost;
+  if (!isCost) return;
   const guard = $('#cost-guard');
   if (guard) guard.checked = costGuardOn();
-  costPanel.data = null;
+  if (costPanel.data || costPanel.loading) {
+    renderCostPanel();
+    return;
+  }
   costPanel.error = '';
   loadCostPanel().catch((e) => {
     costPanel.loading = false;
     costPanel.error = e.message || String(e);
     renderCostPanel();
   });
-  setTimeout(() => $('#cost-close')?.focus(), 30);
 }
 
-function closeCostPanel() {
-  const modal = $('#cost');
+function openSettings(tab = 'general') {
+  const modal = $('#settings');
+  if (!modal) return;
+  if (tab === 'cost' && !costPanel.loading) {
+    costPanel.data = null;
+    costPanel.error = '';
+  }
+  syncSettingsUi();
+  modal.hidden = false;
+  switchSettingsTab(tab);
+  setTimeout(() => (tab === 'cost' ? $('#settings-close') : $('#settings-done'))?.focus(), 30);
+}
+
+function closeSettings() {
+  const modal = $('#settings');
   if (modal) modal.hidden = true;
 }
 
@@ -4249,6 +4392,7 @@ function paintHeader() {
   if (state.threadId) bits.push(state.threadId.slice(0, 8));
   $('#thread-sub').textContent = bits.filter(Boolean).join(' · ');
   updateTitle();
+  paintBranch();
 }
 
 function updateTitle() {
@@ -5390,10 +5534,23 @@ function wireUI() {
   quotePop.addEventListener('click', applyQuote);
   document.addEventListener('selectionchange', scheduleQuoteCheck);
 
-  $('#btn-cost')?.addEventListener('click', openCostPanel);
-  $('#stat-cost')?.addEventListener('click', openCostPanel);
-  $('#cost-close')?.addEventListener('click', closeCostPanel);
-  $('#cost')?.addEventListener('click', (e) => { if (e.target === $('#cost')) closeCostPanel(); });
+  $('#btn-settings')?.addEventListener('click', () => openSettings('general'));
+  $('#tab-general')?.addEventListener('click', () => switchSettingsTab('general'));
+  $('#tab-cost')?.addEventListener('click', () => switchSettingsTab('cost'));
+  $('#settings-close')?.addEventListener('click', closeSettings);
+  $('#settings-done')?.addEventListener('click', closeSettings);
+  $('#settings')?.addEventListener('click', (e) => { if (e.target === $('#settings')) closeSettings(); });
+  $('#settings')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); closeSettings(); }
+  });
+  $('#settings-money')?.addEventListener('change', (e) => {
+    LS.set('show-money', !!e.target.checked);
+    paintCost();
+  });
+  // 另一个标签页改了设置，这边同步。
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'codex-web:show-money') syncSettingsUi();
+  });
   $('#cost-refresh')?.addEventListener('click', () => {
     loadCostPanel().catch((err) => toast(err.message || '读取失败'));
   });
@@ -5859,7 +6016,7 @@ function wireUI() {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
       if (!$('#attach-modal').hidden) closeAttach();
-      else if (!$('#cost').hidden) closeCostPanel();
+      else if (!$('#settings').hidden) closeSettings();
       else if (!$('#dialog').hidden) closeDialog(null);
       else if (!$('#lightbox').hidden) closeLightbox();
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
@@ -5884,6 +6041,7 @@ function wireUI() {
   });
 
   document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refreshBranch();
     if (!document.hidden && !state.connected) {
       refreshPending().catch(() => {});
       syncActiveThread().catch(() => {});
@@ -5897,6 +6055,7 @@ function wireUI() {
 if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
     state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
+    paintBranch, refreshBranch,
     updateSpeed, recordUsageSpeed, statsActivity,
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,

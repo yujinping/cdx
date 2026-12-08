@@ -251,6 +251,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleGitStatus(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/diff":
 		s.handleGitDiff(w, r)
+	case r.Method == http.MethodGet && p == "/api/git/branches":
+		s.handleGitBranches(w, r)
+	case r.Method == http.MethodPost && p == "/api/git/checkout":
+		s.handleGitCheckout(w, r)
 	case r.Method == http.MethodGet && p == "/api/skills":
 		s.handleSkills(w, r)
 	case r.Method == http.MethodGet && p == "/api/cost":
@@ -616,6 +620,53 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("staged") == "1", r.URL.Query().Get("untracked") == "1")
 	if err != nil {
 		fail(w, 400, err.Error())
+		return
+	}
+	sendJSON(w, 200, res)
+}
+
+func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
+	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	if !ok {
+		fail(w, 400, "目录不存在")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	res, err := gitBranches(ctx, cwd)
+	if err != nil {
+		fail(w, 500, "读取 Git 分支失败："+err.Error())
+		return
+	}
+	sendJSON(w, 200, res)
+}
+
+func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
+	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	if !ok {
+		fail(w, 400, "目录不存在")
+		return
+	}
+	body, err := readJSONBody(r, 64<<10)
+	if err != nil {
+		fail(w, 400, "读取请求失败："+err.Error())
+		return
+	}
+	var p struct {
+		Branch string `json:"branch"`
+	}
+	if raw, ok := body["branch"]; ok {
+		_ = json.Unmarshal(raw, &p.Branch)
+	}
+	if p.Branch == "" {
+		fail(w, 400, "请求格式不正确")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	res, err := gitCheckout(ctx, cwd, p.Branch)
+	if err != nil {
+		fail(w, 400, "切换分支失败："+err.Error())
 		return
 	}
 	sendJSON(w, 200, res)

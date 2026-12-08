@@ -58,6 +58,12 @@ type gitRepoInfo struct {
 	Behind   int
 }
 
+type gitBranchInfo struct {
+	Name     string `json:"name"`
+	Current  bool   `json:"current"`
+	Upstream string `json:"upstream,omitempty"`
+}
+
 // runGit executes git in dir and reports the exit code. A non-zero code is not
 // an error: `git diff` uses 1 for "differences found" and status probes rely on
 // exit codes (e.g. symbolic-ref fails on a detached HEAD).
@@ -431,6 +437,87 @@ func gitStatus(ctx context.Context, root string) (map[string]any, error) {
 		"ahead": info.Ahead, "behind": info.Behind,
 		"files": files, "counts": counts, "truncated": truncated,
 	}, nil
+}
+
+// gitBranches lists local branches for the composer branch picker. A workspace
+// outside a repository returns repo=false instead of an error.
+func gitBranches(ctx context.Context, root string) (map[string]any, error) {
+	info, err := detectGitRepo(ctx, root)
+	if errors.Is(err, errNotGitRepo) {
+		return map[string]any{"ok": true, "repo": false, "cwd": root, "branches": []gitBranchInfo{}}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out, stderr, code, runErr := runGit(ctx, info.Root, "for-each-ref",
+		"--format=%(refname:short)%09%(HEAD)%09%(upstream:short)", "refs/heads")
+	if runErr != nil {
+		return nil, runErr
+	}
+	if code != 0 {
+		return nil, gitError(stderr, nil)
+	}
+	branches := []gitBranchInfo{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		b := gitBranchInfo{Name: fields[0]}
+		if len(fields) > 1 && strings.TrimSpace(fields[1]) == "*" {
+			b.Current = true
+		}
+		if len(fields) > 2 {
+			b.Upstream = fields[2]
+		}
+		branches = append(branches, b)
+	}
+	sort.SliceStable(branches, func(i, j int) bool {
+		if branches[i].Current != branches[j].Current {
+			return branches[i].Current
+		}
+		return branches[i].Name < branches[j].Name
+	})
+	return map[string]any{
+		"ok": true, "repo": true, "cwd": root, "root": info.Root,
+		"branch": info.Branch, "detached": info.Detached, "branches": branches,
+	}, nil
+}
+
+// gitCheckout switches the repository to an existing local branch. The branch
+// name is validated with check-ref-format so it cannot be parsed as a flag.
+func gitCheckout(ctx context.Context, root, branch string) (map[string]any, error) {
+	info, err := detectGitRepo(ctx, root)
+	if errors.Is(err, errNotGitRepo) {
+		return nil, errNotGitRepo
+	}
+	if err != nil {
+		return nil, err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return nil, errors.New("缺少分支名")
+	}
+	if strings.HasPrefix(branch, "-") {
+		return nil, errors.New("分支名不合法")
+	}
+	if _, stderr, code, runErr := runGit(ctx, info.Root, "check-ref-format", "--branch", branch); runErr != nil {
+		return nil, runErr
+	} else if code != 0 {
+		return nil, errors.New("分支名不合法：" + strings.TrimSpace(stderr))
+	}
+	_, stderr, code, runErr := runGit(ctx, info.Root, "checkout", branch)
+	if runErr != nil {
+		return nil, runErr
+	}
+	if code != 0 {
+		return nil, gitError(stderr, nil)
+	}
+	next, err := detectGitRepo(ctx, info.Root)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "branch": next.Branch, "detached": next.Detached}, nil
 }
 
 func safeWorkspaceRel(root, rel string) (string, error) {
