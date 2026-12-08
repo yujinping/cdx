@@ -138,6 +138,7 @@ const state = {
   queue: [],
   images: [],
   usage: null,
+  turnCost: null,
   costPricing: null,
   rateLimits: null,
   threadMeta: {},
@@ -632,30 +633,39 @@ const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall'
 const stats = {
   start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
   tools: [], openTools: new Map(),
-  lastUsageAt: 0, responseStart: 0, actual: false,
+  lastUsageAt: 0,
 };
 
 function contextStat() {
   const u = state.usage;
   if (!u || !u.modelContextWindow) return null;
   const last = u.last || {};
-  const used = Number(last.totalTokens || (Number(last.inputTokens || 0) + Number(last.outputTokens || 0)));
+  // 上下文窗口占用看的是本轮请求的输入；output 是生成结果，下一轮才会进入输入。
+  const used = Number(last.inputTokens || last.totalTokens || 0);
   if (!used) return null;
   const pct = Math.max(0, Math.min(100, (used / u.modelContextWindow) * 100));
   return { used, win: u.modelContextWindow, pct };
 }
 
-function cacheHitStat() {
-  const last = state.usage?.last;
-  if (!last) return null;
-  const input = Number(last.inputTokens || 0);
-  const cached = Number(last.cachedInputTokens || 0);
+function cacheHitOf(inputRaw, cachedRaw, extra = {}) {
+  const input = Math.max(0, Number(inputRaw || 0));
+  const cached = Math.min(input, Math.max(0, Number(cachedRaw || 0)));
   if (!input) return null;
   const pct = Math.max(0, Math.min(100, (cached / input) * 100));
   // 99.x% 不四舍五入成 100%；只有两者相等才显示真正的 100%。
   const shown = cached >= input ? 100 : Math.min(99.9, pct);
   const label = shown >= 99 ? `${shown.toFixed(1)}%` : `${Math.round(shown)}%`;
-  return { pct, label, cached, input };
+  return { pct, label, cached, input, ...extra };
+}
+
+function cacheHitStat() {
+  const turn = currentTurnCost(null);
+  if (turn && Number(turn.input || 0) > 0) {
+    return cacheHitOf(turn.input, turn.cached, { turn: true, active: !!turn.active });
+  }
+  const last = state.usage?.last;
+  if (!last) return null;
+  return cacheHitOf(last.inputTokens, last.cachedInputTokens, { turn: false, active: !!state.running });
 }
 
 /* -------------------------------------------- 成本估算（元 / 百万 tokens） */
@@ -787,25 +797,97 @@ function warnCacheBreak(msg) {
   toast(msg, 5600);
 }
 
+function sessionCost() {
+  return state.usage?.total ? costForThread(state.usage.total) : null;
+}
+
+function beginTurnCost() {
+  if (state.turnCost?.active && state.turnCost.threadId === state.threadId) return;
+  const sess = sessionCost();
+  state.turnCost = {
+    threadId: state.threadId,
+    baseTotal: Number(sess?.total || 0),
+    baseSaved: Number(sess?.saved || 0),
+    baseInput: Number(state.usage?.total?.inputTokens || 0),
+    baseCached: Number(state.usage?.total?.cachedInputTokens || 0),
+    baseOutput: Number(state.usage?.total?.outputTokens || 0),
+    total: 0,
+    saved: 0,
+    input: 0,
+    cached: 0,
+    output: 0,
+    active: true,
+  };
+  paintCost();
+}
+
+function updateTurnCost() {
+  if (!state.turnCost?.active) return;
+  const sess = sessionCost();
+  if (!sess) return;
+  state.turnCost.total = Math.max(0, Number(sess.total || 0) - Number(state.turnCost.baseTotal || 0));
+  state.turnCost.saved = Math.max(0, Number(sess.saved || 0) - Number(state.turnCost.baseSaved || 0));
+  const total = state.usage?.total || {};
+  state.turnCost.input = Math.max(0, Number(total.inputTokens || 0) - Number(state.turnCost.baseInput || 0));
+  state.turnCost.output = Math.max(0, Number(total.outputTokens || 0) - Number(state.turnCost.baseOutput || 0));
+  state.turnCost.cached = Math.min(
+    state.turnCost.input,
+    Math.max(0, Number(total.cachedInputTokens || 0) - Number(state.turnCost.baseCached || 0)),
+  );
+}
+
+function finishTurnCost() {
+  if (!state.turnCost?.active) return;
+  state.turnCost.active = false;
+  // 回合在第一次 usage 前就失败时，不要用 0 覆盖上一轮的真实花费。
+  if (state.threadId && (state.turnCost.total > 0 || state.turnCost.input > 0)) {
+    LS.set('turncost:' + state.threadId, {
+      total: state.turnCost.total,
+      saved: state.turnCost.saved,
+      input: state.turnCost.input,
+      cached: state.turnCost.cached,
+      output: state.turnCost.output,
+      at: Date.now(),
+    });
+  }
+}
+
+function loadTurnCost(id) {
+  const saved = id ? LS.get('turncost:' + id, null) : null;
+  state.turnCost = saved ? { ...saved, threadId: id, active: false } : null;
+}
+
+function currentTurnCost(fallback) {
+  if (state.turnCost?.active && state.turnCost.threadId === state.threadId) return state.turnCost;
+  if (state.threadId) {
+    const saved = LS.get('turncost:' + state.threadId, null);
+    if (saved) return saved;
+  }
+  if (fallback) return { total: fallback.cost, saved: fallback.saved };
+  return null;
+}
+
 function paintCost() {
   const el = $('#stat-cost');
   if (!el) return;
   const u = state.usage;
   const last = u?.last;
   const cur = last ? costOfUsage(last) : null;
-  if (!cur || !Number(last?.totalTokens || 0)) { el.hidden = true; return; }
-  const sess = costForThread(u.total);
+  const turn = currentTurnCost(cur);
+  if (!turn && !cur) { el.hidden = true; return; }
+  const sess = sessionCost();
   el.hidden = false;
   const text = el.querySelector('.stat-text');
-  if (text) text.textContent = `本轮 ${fmtMoney(cur.cost)}`;
+  if (text) text.textContent = `本轮 ${fmtMoney(turn?.total ?? cur.cost)}`;
   const hit = cacheHitStat();
   const lowHit = hit && hit.input >= 20000 && hit.pct < 30;
   el.classList.toggle('warn', !!lowHit);
   el.title = [
-    `本轮约 ${fmtMoney(cur.cost)}（${cur.period === 'peak' ? '忙时' : '闲时'}价）`,
+    `本轮约 ${fmtMoney(turn?.total ?? cur?.cost ?? 0)}${state.turnCost?.active ? '（进行中）' : ''}`,
+    turn ? `本轮缓存已省约 ${fmtMoney(turn.saved || 0)}` : '',
     sess ? `会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved)}` : '',
-    hit ? `本轮输入 ${fmtNum(hit.input)}，缓存命中 ${hit.label}` : '',
-    `模型：${cur.label}`,
+    hit ? `${hit.active ? '本轮' : hit.turn ? '上轮' : '本次请求'}输入 ${fmtNum(hit.input)}，缓存命中 ${hit.label}` : '',
+    cur ? `模型：${cur.label}` : '',
     '点击查看配置体检与价格表',
   ].filter(Boolean).join('\n');
 }
@@ -819,10 +901,10 @@ function paintStats() {
   ctxEl.hidden = !c;
   if (c) {
     const text = ctxEl.querySelector('.stat-text');
-    if (text) text.textContent = `上下文 ${c.pct < 10 ? c.pct.toFixed(1) : Math.round(c.pct)}%`;
+    if (text) text.textContent = `上下文 ${c.pct >= 100 ? '100' : c.pct.toFixed(1)}%`;
     ctxEl.classList.toggle('warn', c.pct >= 75 && c.pct < 92);
     ctxEl.classList.toggle('bad', c.pct >= 92);
-    ctxEl.title = `本轮请求约 ${fmtNum(c.used)} / ${fmtNum(c.win)} tokens`;
+    ctxEl.title = `本轮请求输入 ${fmtNum(c.used)} / ${fmtNum(c.win)} tokens（不含生成输出）`;
     const arc = ctxEl.querySelector('.ctx-arc');
     if (arc) arc.setAttribute('stroke-dasharray', `${c.pct.toFixed(1)} ${(100 - c.pct).toFixed(1)}`);
   }
@@ -831,7 +913,7 @@ function paintStats() {
   if (show) {
     const text = spEl.querySelector('.stat-text');
     if (text) text.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '模型生成速度：流式阶段按字符估算，收到 API usage 后用 output tokens 校正；工具执行时间不计入';
+    spEl.title = '模型生成速度：每次模型调用从上一次 usage 计时，扣掉工具执行时间；流式阶段先按字符估算，收到真实 usage 后平滑校正';
   }
   if (cacheEl) {
     const h = cacheHitStat();
@@ -839,7 +921,9 @@ function paintStats() {
     if (h) {
       const text = cacheEl.querySelector('.stat-text');
       if (text) text.textContent = `缓存命中 ${h.label}`;
-      cacheEl.title = `本轮输入 ${fmtNum(h.input)} tokens，其中 ${fmtNum(h.cached)} 命中缓存；长上下文前缀命中时接近 100% 属正常`;
+      const uncached = Math.max(0, h.input - h.cached);
+      const scope = h.active ? '本轮' : h.turn ? '上轮' : '本次请求';
+      cacheEl.title = `${scope}输入 ${fmtNum(h.input)} tokens：缓存 ${fmtNum(h.cached)} / 未缓存 ${fmtNum(uncached)}，命中 ${h.label}；长上下文前缀命中时接近 100% 属正常`;
     }
   }
 }
@@ -849,7 +933,7 @@ function resetStats(clear = true) {
   stats.chars = 0; stats.est = 0; stats.value = 0;
   stats.lastPaint = 0; stats.keep = false;
   stats.tools = []; stats.openTools.clear();
-  stats.lastUsageAt = 0; stats.responseStart = 0; stats.actual = false;
+  stats.lastUsageAt = 0;
   if (clear) paintStats();
 }
 
@@ -869,26 +953,36 @@ function updateSpeed() {
   // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
   // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
   const sec = Math.max(0.2, (span - toolMsBetween(stats.start, stats.last)) / 1000);
-  stats.value = stats.est / sec;
+  const measured = Math.max(1, Math.min(1000, stats.est / sec));
+  // 新一次模型调用先按字符估算，但不硬切到估算值；平滑过渡，避免每轮开头
+  // 从真实 tok/s 突然掉到很低再弹回来。
+  stats.value = stats.value > 0 ? stats.value * 0.7 + measured * 0.3 : measured;
 }
 
 // thread/tokenUsage.updated 的 last 是最近一次模型调用的真实 usage。
-// 用它除以这次调用的生成耗时，替换流式阶段的字符估算。
+// outputTokens 包含思维链和工具参数，所以计时必须从上一次 usage（或回合开始）
+// 算起；不能用「首个可见字」当起点，否则会把思维链算成极短时间内的输出。
 function recordUsageSpeed(last, now) {
   const output = Number(last?.outputTokens || 0);
   if (!stats.turnStart) { stats.lastUsageAt = now; return; }
-  const from = stats.responseStart || stats.lastUsageAt || stats.turnStart;
+  const from = stats.lastUsageAt || stats.turnStart;
   const sec = (now - from - toolMsBetween(from, now)) / 1000;
-  if (output > 0 && sec >= 0.08) {
-    stats.value = output / sec;
-    stats.actual = true;
+  if (output > 0 && sec >= 0.12) {
+    const measured = Math.max(1, Math.min(1000, output / sec));
+    // 单次调用的 outputTokens 波动很大（工具参数、思维链、短回复都会影响），
+    // 用较慢的平滑，避免显示值在两个模型调用之间来回跳。
+    stats.value = stats.value > 0 ? stats.value * 0.6 + measured * 0.4 : measured;
     stats.lastPaint = now;
     if (!state.running) {
       stats.keep = true;
       if (state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
     }
   }
-  stats.responseStart = 0;
+  // 下一次模型调用重新累计可见文字；否则字符估算会继续拖着整回合的旧数据。
+  stats.start = 0;
+  stats.last = 0;
+  stats.est = 0;
+  stats.chars = 0;
   stats.lastUsageAt = now;
 }
 
@@ -930,8 +1024,6 @@ function bumpStats(text) {
   if (!stats.start) {
     stats.start = now;
   }
-  if (!stats.responseStart) stats.responseStart = now;
-  stats.actual = false;
   // 模型自己的停顿照常计入；只有工具执行的区间会在 updateSpeed 里扣掉。
   stats.last = now;
   stats.chars += (text || '').length;
@@ -944,8 +1036,7 @@ function bumpStats(text) {
 
 function finalizeStats() {
   closeOpenTools(performance.now());
-  // usage 已经把最后一次响应校正成真实 output tokens 时，不要再用字符估算覆盖它。
-  if (stats.start && !stats.actual) updateSpeed();
+  if (stats.start) updateSpeed();
   stats.start = 0;
   stats.keep = stats.value > 0;
   if (stats.keep && state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
@@ -1178,6 +1269,7 @@ function onNotification(method, p, tid) {
         resetStats(false);
         stats.turnStart = performance.now();
         stats.lastUsageAt = stats.turnStart;
+        beginTurnCost();
         paintStats();
         updateStatus();
         paintQueue();
@@ -1195,7 +1287,9 @@ function onNotification(method, p, tid) {
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
+        finishTurnCost();
         finalizeStats();
+        paintCost();
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
         updateStatus();
@@ -1247,6 +1341,7 @@ function onNotification(method, p, tid) {
       if (current) {
         state.usage = p.tokenUsage;
         recordUsageSpeed(p.tokenUsage?.last, performance.now());
+        updateTurnCost();
         paintUsage();
         paintCost();
         if (state.threadId) {
@@ -1649,6 +1744,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   state.turnId = null;
   state.title = threadLabel(thread);
   state.usage = LS.get('usage:' + id, null) || null;
+  loadTurnCost(id);
   paintUsage();
   resetStats(false);
   const savedSpeed = Number(LS.get('speed:' + id, 0)) || 0;
@@ -1690,6 +1786,7 @@ function newThread(clearStorage = true) {
   state.items.clear();
   state.order = [];
   state.usage = null;
+  state.turnCost = null;
   state.images = [];
   paintUsage();
   paintCost();
@@ -2981,12 +3078,13 @@ function renderCostStats() {
   const total = u?.total;
   const hit = cacheHitStat();
   const cur = u?.last ? costOfUsage(u.last) : null;
+  const turn = currentTurnCost(cur);
   const sess = costForThread(total);
   return `<div class="cost-stats">
     <div class="cost-stat"><b>${hit ? esc(hit.label) : '—'}</b><span>缓存命中</span></div>
-    <div class="cost-stat"><b>${cur ? esc(fmtMoney(cur.cost)) : '—'}</b><span>本轮估算</span></div>
+    <div class="cost-stat"><b>${turn ? esc(fmtMoney(turn.total)) : '—'}</b><span>本轮估算</span></div>
     <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.total)) : '—'}</b><span>会话累计</span></div>
-    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.saved)) : '—'}</b><span>缓存已省</span></div>
+    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.saved)) : '—'}</b><span>会话缓存已省</span></div>
   </div>`;
 }
 
@@ -4612,6 +4710,7 @@ async function send() {
 
 async function startTurn(msg) {
   state.running = true;
+  beginTurnCost();
   // 发送即视为“跟随最新”，即使用户之前往上翻过也回到会话底部。
   state.nearBottom = true;
   scrollToBottom(true);
@@ -4692,6 +4791,7 @@ async function startTurn(msg) {
       meta.running = false;
       meta.awaiting = false;
     }
+    if (state.turnCost?.active) finishTurnCost();
     updateStatus();
     toast(err.message || '发送失败');
     addSystemError(err.message || '发送失败');
@@ -5676,7 +5776,8 @@ function wireUI() {
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
-    state, fp, renderChanges, paintItem, openState, paintCost, openCostPanel,
+    state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
+    updateSpeed, recordUsageSpeed,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
   };
 }
