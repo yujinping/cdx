@@ -139,6 +139,7 @@ const state = {
   images: [],
   usage: null,
   turnCost: null,
+  compactFallback: 0,
   costPricing: null,
   rateLimits: null,
   threadMeta: {},
@@ -1359,8 +1360,16 @@ function onNotification(method, p, tid) {
     case 'thread/compacted':
     case 'context/compacted': {
       if (current) {
-        addSystemNote('上下文已压缩');
         syncActiveThread().catch(() => {});
+        // 压缩完成后通常紧跟着一个带耗时的 contextCompaction item，优先用它提示；
+        // 等一会儿没等到 item 再退回纯文字提示，避免两条重复。
+        if (state.compactFallback) clearTimeout(state.compactFallback);
+        const compactTid = tid;
+        state.compactFallback = setTimeout(() => {
+          state.compactFallback = 0;
+          if (state.threadId !== compactTid) return;
+          addSystemNote('上下文已压缩');
+        }, 2500);
       }
       break;
     }
@@ -1562,6 +1571,36 @@ function threadGroups() {
 
 function threadLabel(t) {
   return t.name || (t.preview || '').slice(0, 80) || '未命名会话';
+}
+
+function userTextOf(item) {
+  return (item?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+}
+
+// 标题取最新一轮提问的第一行，纯本地截取，不额外调用模型、不花 token。
+function titleFromQuestion(text) {
+  const line = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split('\n')
+    .map((s) => s.trim())
+    .find(Boolean) || '';
+  return line.replace(/\s+/g, ' ').slice(0, 40);
+}
+
+// 每轮把会话标题更新成这一轮的问题，并持久化到 app-server；
+// 用户手动重命名过的会话保持原名。
+function autoTitleThread(text) {
+  const id = state.threadId;
+  if (!id || rebuilding) return;
+  if (LS.get('renamed:' + id)) return;
+  const title = titleFromQuestion(text);
+  if (!title || title === state.title) return;
+  state.title = title;
+  const t = state.threads.find((x) => x.id === id);
+  if (t) t.name = title;
+  paintHeader();
+  paintWorkspaces();
+  api('/api/threads/rename', { threadId: id, name: title }).catch(() => {});
 }
 
 function paintWorkspaces() {
@@ -3244,6 +3283,8 @@ async function handleThreadMenu(act) {
     if (!trimmed) return;
     const j = await api('/api/threads/rename', { threadId: id, name: trimmed });
     if (!j.ok) return toast(j.error?.message || '重命名失败');
+    // 手动命名的会话不再被每轮提问自动覆盖。
+    LS.set('renamed:' + id, 1);
     if (thread) thread.name = trimmed;
     if (id === state.threadId) { state.title = trimmed; paintHeader(); }
     paintWorkspaces();
@@ -3446,6 +3487,8 @@ async function exportThread(id) {
         if (it.aggregatedOutput) lines.push('```text', it.aggregatedOutput, '```', '');
       } else if (it.type === 'fileChange') {
         for (const c of it.changes || []) lines.push(`### 文件：${c.path || ''}`, '', '```diff', c.diff || '', '```', '');
+      } else if (it.type === 'contextCompaction') {
+        lines.push('> 上下文已压缩', '');
       }
     }
   }
@@ -3484,6 +3527,33 @@ function updateEmpty() {
   if (e) e.hidden = state.order.length > 0;
 }
 
+// 会话末尾的「共 x 轮」提示；节点固定在消息列表最后，新消息插到它前面。
+function turnCountNode() {
+  const box = $('#messages');
+  if (!box) return null;
+  let el = box.querySelector('#turn-count');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'turn-count';
+    el.className = 'turn-count';
+    box.appendChild(el);
+  }
+  return el;
+}
+
+function updateTurnCount() {
+  const el = turnCountNode();
+  if (!el) return;
+  const n = turnGroups().length;
+  el.hidden = n < 2;
+  el.textContent = n >= 2 ? `共 ${n} 轮` : '';
+}
+
+function appendMessageNode(node) {
+  const box = $('#messages');
+  box.insertBefore(node, turnCountNode());
+}
+
 function rebuildFromThread(thread) {
   rebuilding = true;
   state.items.clear();
@@ -3502,6 +3572,7 @@ function rebuildFromThread(thread) {
   }
   rebuilding = false;
   updateEmpty();
+  updateTurnCount();
   // 历史消息重建后直接贴底，避免刷新后停在顶部。
   state.nearBottom = true;
   scrollToBottom(true);
@@ -3551,10 +3622,14 @@ function upsertItem(item, { final = false } = {}) {
     const node = document.createElement('div');
     node.className = 'item';
     node.dataset.id = item.id;
-    $('#messages').appendChild(node);
+    appendMessageNode(node);
     updateEmpty();
     paintItem(merged, true);
-    if (!rebuilding && merged.type === 'userMessage') scheduleRailRender();
+    if (!rebuilding && merged.type === 'userMessage') {
+      scheduleRailRender();
+      updateTurnCount();
+      autoTitleThread(userTextOf(merged));
+    }
   } else {
     schedulePaint(merged);
   }
@@ -3571,7 +3646,7 @@ function applyDelta(itemId, field, delta, type, tail = false) {
     const node = document.createElement('div');
     node.className = 'item';
     node.dataset.id = itemId;
-    $('#messages').appendChild(node);
+    appendMessageNode(node);
     updateEmpty();
   }
   it[field] = (it[field] || '') + (delta || '');
@@ -3750,6 +3825,16 @@ function paintItem(it, force = false) {
     case 'systemNote': {
       node.className = 'item note';
       node.innerHTML = `<div class="note-line">${esc(it.message || '')}</div>`;
+      break;
+    }
+    case 'contextCompaction': {
+      node.className = 'item note';
+      const started = Number(it.startedAtMs || 0);
+      const done = Number(it.completedAtMs || 0);
+      const sec = started && done > started ? ` · ${((done - started) / 1000).toFixed(1)}s` : '';
+      const label = done || !started ? '上下文已压缩' : '正在压缩上下文…';
+      node.innerHTML = `<div class="note-line">${label}${sec}</div>`;
+      if (state.compactFallback) { clearTimeout(state.compactFallback); state.compactFallback = 0; }
       break;
     }
     default: {
@@ -4737,7 +4822,7 @@ async function startTurn(msg) {
       const thread = res.thread || {};
       state.threadId = thread.id || null;
       if (!state.threadId) throw new Error('thread/start 没有返回会话 ID');
-      state.title = thread.name || msg.text.slice(0, 60) || '新对话';
+      state.title = thread.name || titleFromQuestion(msg.text) || '新对话';
       const now = Date.now();
       upsertThread({
         ...thread,
@@ -4760,6 +4845,7 @@ async function startTurn(msg) {
       if (groupPath) LS.set('last:' + groupPath, state.threadId);
       paintHeader();
       paintWorkspaces();
+      api('/api/threads/rename', { threadId: state.threadId, name: state.title }).catch(() => {});
     }
     const turnParams = {
       threadId: state.threadId,
@@ -5778,6 +5864,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
     state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
     updateSpeed, recordUsageSpeed,
+    onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
   };
 }

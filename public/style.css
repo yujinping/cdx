@@ -1551,6 +1551,16 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 }
 .note-line::before, .note-line::after { content: "—"; margin: 0 8px; opacity: 0.5; }
 
+/* 会话末尾的轮次统计 */
+.turn-count {
+  text-align: center;
+  color: var(--muted-2);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding: 10px 0 8px;
+  user-select: none;
+}
+
 /* thread menu */
 .menu-pop {
   position: fixed;
