@@ -635,6 +635,9 @@ const stats = {
   start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
   tools: [], openTools: new Map(),
   lastUsageAt: 0,
+  // 本轮累计：只用“模型真正在吐字的时段”做分母（含思维链解码），
+  // 审批、排队、工具执行、模型卡顿等静默期不计入。
+  turnOut: 0, turnActiveMs: 0, activeMs: 0, lastActivityAt: 0,
 };
 
 function contextStat() {
@@ -781,6 +784,14 @@ function fmtMoney(n) {
   return '¥' + v.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
 }
 
+// 顶栏只显示到分：再细的小数没有决策价值，低于一分显示 <¥0.01。
+function fmtMoney2(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '¥0';
+  if (v < 0.01) return '<¥0.01';
+  return '¥' + v.toFixed(2);
+}
+
 function fmtConfigValue(v, unit) {
   if (v == null || v === '') return '未设置';
   if (typeof v === 'number') return fmtNum(v) + (unit ? ' ' + unit : '');
@@ -879,7 +890,7 @@ function paintCost() {
   const sess = sessionCost();
   el.hidden = false;
   const text = el.querySelector('.stat-text');
-  if (text) text.textContent = `本轮 ${fmtMoney(turn?.total ?? cur.cost)}`;
+  if (text) text.textContent = `本轮 ${fmtMoney2(turn?.total ?? cur.cost)}`;
   const hit = cacheHitStat();
   const lowHit = hit && hit.input >= 20000 && hit.pct < 30;
   el.classList.toggle('warn', !!lowHit);
@@ -935,6 +946,7 @@ function resetStats(clear = true) {
   stats.lastPaint = 0; stats.keep = false;
   stats.tools = []; stats.openTools.clear();
   stats.lastUsageAt = 0;
+  stats.turnOut = 0; stats.turnActiveMs = 0; stats.activeMs = 0; stats.lastActivityAt = 0;
   if (clear) paintStats();
 }
 
@@ -950,6 +962,9 @@ function toolMsBetween(start, end) {
 
 function updateSpeed() {
   if (!stats.est || !stats.start) return;
+  // 一旦本轮有了真实 usage 样本，就锁定本轮聚合速度，流式估算不再覆盖它，
+  // 否则每次模型调用开头都会把显示值拽上一次。
+  if (stats.turnActiveMs > 0) return;
   const span = Math.max(0, stats.last - stats.start);
   // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
   // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
@@ -960,19 +975,34 @@ function updateSpeed() {
   stats.value = stats.value > 0 ? stats.value * 0.7 + measured * 0.3 : measured;
 }
 
+// 模型每吐一段文字（正文、思维链、计划）就记一次活动，相邻两次间隔超过 2s
+// 视为静默（审批、排队、卡顿），不计入生成耗时。
+function statsActivity() {
+  const now = performance.now();
+  if (stats.lastActivityAt) {
+    const gap = now - stats.lastActivityAt;
+    if (gap > 0 && gap <= 2000) stats.activeMs += gap;
+  }
+  stats.lastActivityAt = now;
+}
+
 // thread/tokenUsage.updated 的 last 是最近一次模型调用的真实 usage。
-// outputTokens 包含思维链和工具参数，所以计时必须从上一次 usage（或回合开始）
-// 算起；不能用「首个可见字」当起点，否则会把思维链算成极短时间内的输出。
+// 单次调用的 output 与耗时波动都很大（短回复、思维链、工具参数），所以显示
+// 本轮累计值：累计 outputTokens ÷ 累计“吐字时段”，只会缓慢变化。
 function recordUsageSpeed(last, now) {
   const output = Number(last?.outputTokens || 0);
   if (!stats.turnStart) { stats.lastUsageAt = now; return; }
-  const from = stats.lastUsageAt || stats.turnStart;
-  const sec = (now - from - toolMsBetween(from, now)) / 1000;
-  if (output > 0 && sec >= 0.12) {
-    const measured = Math.max(1, Math.min(1000, output / sec));
-    // 单次调用的 outputTokens 波动很大（工具参数、思维链、短回复都会影响），
-    // 用较慢的平滑，避免显示值在两个模型调用之间来回跳。
-    stats.value = stats.value > 0 ? stats.value * 0.6 + measured * 0.4 : measured;
+  let activeMs = stats.activeMs;
+  if (stats.lastActivityAt) activeMs += Math.min(800, Math.max(0, now - stats.lastActivityAt));
+  if (activeMs < 250) {
+    // 没有流式增量（整段返回）时退回墙钟时间兜底。
+    const from = stats.lastUsageAt || stats.turnStart;
+    activeMs = Math.max(250, now - from - toolMsBetween(from, now));
+  }
+  if (output > 0) {
+    stats.turnOut += output;
+    stats.turnActiveMs += activeMs;
+    stats.value = Math.max(1, Math.min(1000, stats.turnOut / (stats.turnActiveMs / 1000)));
     stats.lastPaint = now;
     if (!state.running) {
       stats.keep = true;
@@ -984,6 +1014,8 @@ function recordUsageSpeed(last, now) {
   stats.last = 0;
   stats.est = 0;
   stats.chars = 0;
+  stats.activeMs = 0;
+  stats.lastActivityAt = 0;
   stats.lastUsageAt = now;
 }
 
@@ -1022,6 +1054,7 @@ function statsCompletedItem(item) {
 
 function bumpStats(text) {
   const now = performance.now();
+  statsActivity();
   if (!stats.start) {
     stats.start = now;
   }
@@ -1316,16 +1349,16 @@ function onNotification(method, p, tid) {
       }
       break;
     case 'item/reasoning/summaryTextDelta':
-      if (current) applyDelta(p.itemId, 'summaryText', p.delta, 'reasoning');
+      if (current) { applyDelta(p.itemId, 'summaryText', p.delta, 'reasoning'); statsActivity(); }
       break;
     case 'item/reasoning/textDelta':
-      if (current) applyDelta(p.itemId, 'contentText', p.delta, 'reasoning');
+      if (current) { applyDelta(p.itemId, 'contentText', p.delta, 'reasoning'); statsActivity(); }
       break;
     case 'item/commandExecution/outputDelta':
       if (current) applyDelta(p.itemId, 'aggregatedOutput', p.delta, 'commandExecution', true);
       break;
     case 'item/plan/delta':
-      if (current) applyDelta(p.itemId, 'text', p.delta, 'plan');
+      if (current) { applyDelta(p.itemId, 'text', p.delta, 'plan'); statsActivity(); }
       break;
     case 'item/fileChange/patchUpdated': {
       if (!current) break;
@@ -3519,6 +3552,7 @@ const EMPTY_HTML = `
 
 function showEmpty() {
   $('#messages').innerHTML = EMPTY_HTML;
+  updateTurnCount();
   scheduleRailRender();
 }
 
@@ -3527,31 +3561,14 @@ function updateEmpty() {
   if (e) e.hidden = state.order.length > 0;
 }
 
-// 会话末尾的「共 x 轮」提示；节点固定在消息列表最后，新消息插到它前面。
-function turnCountNode() {
-  const box = $('#messages');
-  if (!box) return null;
-  let el = box.querySelector('#turn-count');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'turn-count';
-    el.className = 'turn-count';
-    box.appendChild(el);
-  }
-  return el;
-}
-
+// 输入框上方的「x 轮」，排在 tok/s 前面；新会话没有轮次时不显示。
 function updateTurnCount() {
-  const el = turnCountNode();
+  const el = $('#stat-turns');
   if (!el) return;
   const n = turnGroups().length;
-  el.hidden = n < 2;
-  el.textContent = n >= 2 ? `共 ${n} 轮` : '';
-}
-
-function appendMessageNode(node) {
-  const box = $('#messages');
-  box.insertBefore(node, turnCountNode());
+  el.hidden = n < 1;
+  const text = el.querySelector('.stat-text');
+  if (text) text.textContent = n >= 1 ? `${n} 轮` : '';
 }
 
 function rebuildFromThread(thread) {
@@ -3622,7 +3639,7 @@ function upsertItem(item, { final = false } = {}) {
     const node = document.createElement('div');
     node.className = 'item';
     node.dataset.id = item.id;
-    appendMessageNode(node);
+    $('#messages').appendChild(node);
     updateEmpty();
     paintItem(merged, true);
     if (!rebuilding && merged.type === 'userMessage') {
@@ -3646,7 +3663,7 @@ function applyDelta(itemId, field, delta, type, tail = false) {
     const node = document.createElement('div');
     node.className = 'item';
     node.dataset.id = itemId;
-    appendMessageNode(node);
+    $('#messages').appendChild(node);
     updateEmpty();
   }
   it[field] = (it[field] || '') + (delta || '');
@@ -5863,7 +5880,7 @@ function wireUI() {
 if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
     state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
-    updateSpeed, recordUsageSpeed,
+    updateSpeed, recordUsageSpeed, statsActivity,
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
   };
