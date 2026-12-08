@@ -640,6 +640,12 @@ const stats = {
   turnOut: 0, turnActiveMs: 0, activeMs: 0, lastActivityAt: 0,
 };
 
+// 生成速度的显示边界：分母至少 400ms，结果最多 400 tok/s。
+// 正常流式样本远大于 400ms；触到下限说明是整段返回或时序异常，
+// 此时宁可显示保守值，也不要让数字瞬间爆到四位数。
+const MIN_ACTIVE_MS = 400;
+const MAX_TOK_PER_SEC = 400;
+
 function contextStat() {
   const u = state.usage;
   if (!u || !u.modelContextWindow) return null;
@@ -924,8 +930,9 @@ function paintStats() {
   spEl.hidden = !show;
   if (show) {
     const text = spEl.querySelector('.stat-text');
-    if (text) text.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '模型生成速度：每次模型调用从上一次 usage 计时，扣掉工具执行时间；流式阶段先按字符估算，收到真实 usage 后平滑校正';
+    const v = Math.max(1, Math.min(MAX_TOK_PER_SEC, Math.round(Number(stats.value) || 0)));
+    if (text) text.textContent = `${v} tok/s`;
+    spEl.title = '本轮累计生成速度：累计输出 tokens ÷ 模型真正吐字的累计时间；命令/工具执行、审批等待、模型卡顿不计入，首个真实 usage 后锁定为本轮累计值';
   }
   if (cacheEl) {
     const h = cacheHitStat();
@@ -969,19 +976,22 @@ function updateSpeed() {
   // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
   // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
   const sec = Math.max(0.2, (span - toolMsBetween(stats.start, stats.last)) / 1000);
-  const measured = Math.max(1, Math.min(1000, stats.est / sec));
+  const measured = Math.max(1, Math.min(MAX_TOK_PER_SEC, stats.est / sec));
   // 新一次模型调用先按字符估算，但不硬切到估算值；平滑过渡，避免每轮开头
   // 从真实 tok/s 突然掉到很低再弹回来。
   stats.value = stats.value > 0 ? stats.value * 0.7 + measured * 0.3 : measured;
 }
 
 // 模型每吐一段文字（正文、思维链、计划）就记一次活动，相邻两次间隔超过 2s
-// 视为静默（审批、排队、卡顿），不计入生成耗时。
+// 视为静默（审批、排队、卡顿），不计入生成耗时；间隔内的工具执行时间也扣掉，
+// 否则一串几秒钟的短命令会被当成模型吐字时间。
 function statsActivity() {
   const now = performance.now();
   if (stats.lastActivityAt) {
     const gap = now - stats.lastActivityAt;
-    if (gap > 0 && gap <= 2000) stats.activeMs += gap;
+    if (gap > 0 && gap <= 2000) {
+      stats.activeMs += Math.max(0, gap - toolMsBetween(stats.lastActivityAt, now));
+    }
   }
   stats.lastActivityAt = now;
 }
@@ -993,20 +1003,24 @@ function recordUsageSpeed(last, now) {
   const output = Number(last?.outputTokens || 0);
   if (!stats.turnStart) { stats.lastUsageAt = now; return; }
   let activeMs = stats.activeMs;
-  if (stats.lastActivityAt) activeMs += Math.min(800, Math.max(0, now - stats.lastActivityAt));
-  if (activeMs < 250) {
-    // 没有流式增量（整段返回）时退回墙钟时间兜底。
+  if (stats.lastActivityAt) {
+    const tail = Math.min(800, Math.max(0, now - stats.lastActivityAt));
+    activeMs += Math.max(0, tail - toolMsBetween(stats.lastActivityAt, stats.lastActivityAt + tail));
+  }
+  if (activeMs < MIN_ACTIVE_MS) {
+    // 没有流式增量（整段返回）或窗口太短时，退回墙钟时间兜底；
+    // 同时给分母一个下限，避免“耗时为 0”时速度爆到四位数。
     const from = stats.lastUsageAt || stats.turnStart;
-    activeMs = Math.max(250, now - from - toolMsBetween(from, now));
+    activeMs = Math.max(MIN_ACTIVE_MS, now - from - toolMsBetween(from, now));
   }
   if (output > 0) {
     stats.turnOut += output;
     stats.turnActiveMs += activeMs;
-    stats.value = Math.max(1, Math.min(1000, stats.turnOut / (stats.turnActiveMs / 1000)));
+    stats.value = Math.max(1, Math.min(MAX_TOK_PER_SEC, stats.turnOut / (stats.turnActiveMs / 1000)));
     stats.lastPaint = now;
     if (!state.running) {
       stats.keep = true;
-      if (state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
+      if (state.threadId) LS.set('speed2:' + state.threadId, Math.round(stats.value));
     }
   }
   // 下一次模型调用重新累计可见文字；否则字符估算会继续拖着整回合的旧数据。
@@ -1026,10 +1040,13 @@ function statsToolStart(item) {
 
 function statsToolEnd(item) {
   if (!item || !TOOL_ITEM_TYPES.has(item.type)) return;
-  const start = stats.openTools.get(item.id);
+  const end = performance.now();
+  let start = stats.openTools.get(item.id);
+  // 有些工具只发完成事件（没有 item/started），用服务端给的耗时还原区间。
+  if (start == null && Number(item.durationMs) > 0) start = end - Number(item.durationMs);
   if (start == null) return;
   stats.openTools.delete(item.id);
-  stats.tools.push([start, performance.now()]);
+  stats.tools.push([start, end]);
   if (stats.start) { updateSpeed(); paintStats(); }
 }
 
@@ -1073,7 +1090,7 @@ function finalizeStats() {
   if (stats.start) updateSpeed();
   stats.start = 0;
   stats.keep = stats.value > 0;
-  if (stats.keep && state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
+  if (stats.keep && state.threadId) LS.set('speed2:' + state.threadId, Math.round(stats.value));
   paintStats();
 }
 
@@ -1819,7 +1836,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   loadTurnCost(id);
   paintUsage();
   resetStats(false);
-  const savedSpeed = Number(LS.get('speed:' + id, 0)) || 0;
+  const savedSpeed = Number(LS.get('speed2:' + id, 0)) || 0;
   if (savedSpeed > 0) { stats.value = savedSpeed; stats.keep = true; }
   paintStats();
   applyResumeSettings(res, thread);
