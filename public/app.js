@@ -621,6 +621,7 @@ const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall'
 const stats = {
   start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
   tools: [], openTools: new Map(),
+  lastUsageAt: 0, responseStart: 0, actual: false,
 };
 
 function contextStat() {
@@ -639,7 +640,11 @@ function cacheHitStat() {
   const input = Number(last.inputTokens || 0);
   const cached = Number(last.cachedInputTokens || 0);
   if (!input) return null;
-  return { pct: Math.max(0, Math.min(100, Math.round((cached / input) * 100))), cached, input };
+  const pct = Math.max(0, Math.min(100, (cached / input) * 100));
+  // 99.x% 不四舍五入成 100%；只有两者相等才显示真正的 100%。
+  const shown = cached >= input ? 100 : Math.min(99.9, pct);
+  const label = shown >= 99 ? `${shown.toFixed(1)}%` : `${Math.round(shown)}%`;
+  return { pct, label, cached, input };
 }
 
 function paintStats() {
@@ -663,15 +668,15 @@ function paintStats() {
   if (show) {
     const text = spEl.querySelector('.stat-text');
     if (text) text.textContent = `${Math.max(1, Math.round(stats.value))} tok/s`;
-    spEl.title = '可见文字输出速度：只扣掉命令/工具执行的时间，模型自身停顿照常计入；token 数按字符估算';
+    spEl.title = '模型生成速度：流式阶段按字符估算，收到 API usage 后用 output tokens 校正；工具执行时间不计入';
   }
   if (cacheEl) {
     const h = cacheHitStat();
     cacheEl.hidden = !h;
     if (h) {
       const text = cacheEl.querySelector('.stat-text');
-      if (text) text.textContent = `缓存命中 ${h.pct}%`;
-      cacheEl.title = `本轮输入 ${fmtNum(h.input)} tokens，其中 ${fmtNum(h.cached)} 命中缓存`;
+      if (text) text.textContent = `缓存命中 ${h.label}`;
+      cacheEl.title = `本轮输入 ${fmtNum(h.input)} tokens，其中 ${fmtNum(h.cached)} 命中缓存；长上下文前缀命中时接近 100% 属正常`;
     }
   }
 }
@@ -681,22 +686,47 @@ function resetStats(clear = true) {
   stats.chars = 0; stats.est = 0; stats.value = 0;
   stats.lastPaint = 0; stats.keep = false;
   stats.tools = []; stats.openTools.clear();
+  stats.lastUsageAt = 0; stats.responseStart = 0; stats.actual = false;
   if (clear) paintStats();
+}
+
+function toolMsBetween(start, end) {
+  let toolMs = 0;
+  for (const [s, e] of stats.tools) {
+    const a = Math.max(s, start);
+    const b = Math.min(e, end);
+    if (b > a) toolMs += b - a;
+  }
+  return toolMs;
 }
 
 function updateSpeed() {
   if (!stats.est || !stats.start) return;
   const span = Math.max(0, stats.last - stats.start);
-  let toolMs = 0;
-  for (const [s, e] of stats.tools) {
-    const a = Math.max(s, stats.start);
-    const b = Math.min(e, stats.last);
-    if (b > a) toolMs += b - a;
-  }
   // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
   // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
-  const sec = Math.max(0.2, (span - toolMs) / 1000);
+  const sec = Math.max(0.2, (span - toolMsBetween(stats.start, stats.last)) / 1000);
   stats.value = stats.est / sec;
+}
+
+// thread/tokenUsage.updated 的 last 是最近一次模型调用的真实 usage。
+// 用它除以这次调用的生成耗时，替换流式阶段的字符估算。
+function recordUsageSpeed(last, now) {
+  const output = Number(last?.outputTokens || 0);
+  if (!stats.turnStart) { stats.lastUsageAt = now; return; }
+  const from = stats.responseStart || stats.lastUsageAt || stats.turnStart;
+  const sec = (now - from - toolMsBetween(from, now)) / 1000;
+  if (output > 0 && sec >= 0.08) {
+    stats.value = output / sec;
+    stats.actual = true;
+    stats.lastPaint = now;
+    if (!state.running) {
+      stats.keep = true;
+      if (state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
+    }
+  }
+  stats.responseStart = 0;
+  stats.lastUsageAt = now;
 }
 
 function statsToolStart(item) {
@@ -737,6 +767,8 @@ function bumpStats(text) {
   if (!stats.start) {
     stats.start = now;
   }
+  if (!stats.responseStart) stats.responseStart = now;
+  stats.actual = false;
   // 模型自己的停顿照常计入；只有工具执行的区间会在 updateSpeed 里扣掉。
   stats.last = now;
   stats.chars += (text || '').length;
@@ -749,8 +781,8 @@ function bumpStats(text) {
 
 function finalizeStats() {
   closeOpenTools(performance.now());
-  if (!stats.start) return;
-  updateSpeed();
+  // usage 已经把最后一次响应校正成真实 output tokens 时，不要再用字符估算覆盖它。
+  if (stats.start && !stats.actual) updateSpeed();
   stats.start = 0;
   stats.keep = stats.value > 0;
   if (stats.keep && state.threadId) LS.set('speed:' + state.threadId, Math.round(stats.value));
@@ -980,6 +1012,7 @@ function onNotification(method, p, tid) {
         state.running = true;
         resetStats(false);
         stats.turnStart = performance.now();
+        stats.lastUsageAt = stats.turnStart;
         paintStats();
         updateStatus();
         paintQueue();
@@ -1048,6 +1081,7 @@ function onNotification(method, p, tid) {
     case 'thread/tokenUsage/updated': {
       if (current) {
         state.usage = p.tokenUsage;
+        recordUsageSpeed(p.tokenUsage?.last, performance.now());
         paintUsage();
         if (state.threadId) {
           try { LS.set('usage:' + state.threadId, p.tokenUsage); } catch { /* 配额满时忽略 */ }

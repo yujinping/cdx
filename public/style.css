@@ -18,6 +18,18 @@
   --topbar-bg: rgba(11, 12, 14, 0.8);
   --radius: 12px;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "Cascadia Code", monospace;
+  /* dsh-auth 注入的实例徽标读取这些变量；跟随 cdx 的深/浅主题。 */
+  --dsw-alias-label-primary: var(--text);
+  --dsw-alias-label-secondary: var(--muted);
+  --dsw-alias-label-tertiary: var(--muted-2);
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.06);
+  --dsw-alias-state-business-primary: var(--accent);
+  --dsw-alias-state-success-primary: #4ecb71;
+  --dsw-alias-state-warn-primary: var(--warn);
+  --dsw-alias-state-idle-primary: var(--muted-2);
+  --dsw-alias-bg-layer-1: var(--panel);
+  --dsw-alias-border-l1: var(--border-soft);
+  --dsw-alias-border-l2: var(--border);
 }
 
 * { box-sizing: border-box; }
@@ -295,12 +307,20 @@ button { cursor: pointer; }
 
 .foot {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
-  justify-content: space-between;
   padding-top: 10px;
   border-top: 1px solid var(--border-soft);
+}
+.foot-slot:empty { display: none; }
+.foot-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
 }
 .cli-ver {
   color: var(--muted-2);
@@ -1816,6 +1836,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
   --warn: #b7791f;
   --code-bg: #f6f7f9;
   --topbar-bg: rgba(255, 255, 255, 0.82);
+  --dsw-alias-interactive-bg-hover: rgba(0, 0, 0, 0.05);
 }
 :root[data-theme="light"] .btn:hover { background: #eef1f4; border-color: #ccd3db; }
 :root[data-theme="light"] .new { background: #fff; border-color: #dfe4ea; }

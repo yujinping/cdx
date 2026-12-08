@@ -67,12 +67,15 @@
     <button id="btn-more" class="btn ghost small more-btn" hidden>加载更多</button>
 
     <div class="foot">
-      <span id="cli-ver" class="cli-ver" title="本机 Codex CLI 版本">Codex CLI —</span>
-      <span class="foot-badges">
-        <span id="key-status" class="badge" hidden></span>
-        <span id="rate-status" class="badge" hidden></span>
-        <span id="conn-status" class="badge">连接中…</span>
-      </span>
+      <div class="foot-slot" data-slot="sidebar.footer.action"></div>
+      <div class="foot-row">
+        <span id="cli-ver" class="cli-ver" title="本机 Codex CLI 版本">Codex CLI —</span>
+        <span class="foot-badges">
+          <span id="key-status" class="badge" hidden></span>
+          <span id="rate-status" class="badge" hidden></span>
+          <span id="conn-status" class="badge">连接中…</span>
+        </span>
+      </div>
     </div>
   </aside>
   <div id="backdrop" hidden></div>

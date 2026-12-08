@@ -232,6 +232,20 @@ func TestSecurityAndStatic(t *testing.T) {
 	}
 	res.Body.Close()
 
+	// The page CSP must allow dsh-auth's inline page hook, and expose its anchor.
+	res, err = http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || !strings.Contains(string(body), `data-slot="sidebar.footer.action"`) {
+		t.Fatalf("index missing dsh-auth anchor: %d %q", res.StatusCode, string(body[:min(len(body), 80)]))
+	}
+	if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Fatalf("index csp should allow dsh-auth inline hook: %q", csp)
+	}
+
 	// Traversal never serves server.go.
 	res, err = http.Get(ts.URL + "/..%2f..%2fserver.go")
 	if err != nil {
