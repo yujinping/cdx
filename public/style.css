@@ -1795,16 +1795,16 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 /* 分支选择：输入框上方右侧，仅当前工作区是 Git 仓库时显示 */
 .branch-bar {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   align-items: center;
   min-height: 26px;
-  margin: 0 4px 6px;
+  margin: 0 0 6px 2px;
 }
 .branch-bar[hidden] { display: none; }
 .branch-dd[hidden] { display: none; }
 .branch-dd .dd-trigger { height: 26px; padding: 0 6px 0 7px; font-size: 12.5px; }
 .branch-dd .dd-label { max-width: 220px; }
-.branch-dd .dd-menu { left: auto; right: 0; }
+.branch-dd .dd-menu { left: 0; right: auto; }
 .branch-ro {
   display: inline-flex;
   align-items: center;
