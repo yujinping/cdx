@@ -628,3 +628,31 @@ func TestWorkspaceImages(t *testing.T) {
 	}
 	res.Body.Close()
 }
+
+func TestLocalImage(t *testing.T) {
+	_, ts, _ := newServer(t)
+	dir := t.TempDir()
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	img := filepath.Join(dir, "image view.png")
+	if err := os.WriteFile(img, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, raw := range []string{img, "file://" + filepath.ToSlash(img)} {
+		res := request(t, ts, "GET", "/api/image?path="+url.QueryEscape(raw), nil, nil)
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
+			t.Fatalf("local image %q = %d %q", raw, res.StatusCode, res.Header.Get("Content-Type"))
+		}
+		res.Body.Close()
+	}
+
+	txt := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(txt, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := request(t, ts, "GET", "/api/image?path="+url.QueryEscape(txt), nil, nil)
+	if res.StatusCode != 415 {
+		t.Fatalf("non-image = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}

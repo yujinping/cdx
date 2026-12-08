@@ -264,6 +264,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleWorkspaceImages(w, r)
 	case r.Method == http.MethodGet && p == "/api/workspace-image":
 		s.handleWorkspaceImage(w, r)
+	case r.Method == http.MethodGet && p == "/api/image":
+		s.handleLocalImage(w, r)
 	case r.Method == http.MethodPost && p == "/api/upload":
 		s.handleUpload(w, r)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/api/uploads/"):

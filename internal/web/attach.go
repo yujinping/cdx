@@ -129,6 +129,38 @@ func (s *Server) handleWorkspaceImage(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "只能读取当前工作区内的图片")
 		return
 	}
+	serveImageFile(w, r, p)
+}
+
+// handleLocalImage serves imageView paths emitted by app-server. Those paths
+// are absolute file:// URIs and may sit outside the configured workspace.
+func (s *Server) handleLocalImage(w http.ResponseWriter, r *http.Request) {
+	p := imagePath(r.URL.Query().Get("path"))
+	if p == "" {
+		fail(w, 400, "缺少图片路径")
+		return
+	}
+	serveImageFile(w, r, NormalizePath(p, s.store.Home))
+}
+
+func imagePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		if u, err := url.Parse(s); err == nil && u.Scheme == "file" {
+			s = u.Path
+			if u.Host != "" && u.Host != "localhost" {
+				s = "//" + u.Host + s
+			}
+			// Windows file URLs look like file:///C:/... after parsing.
+			if len(s) > 2 && s[0] == '/' && s[2] == ':' {
+				s = s[1:]
+			}
+		}
+	}
+	return s
+}
+
+func serveImageFile(w http.ResponseWriter, r *http.Request, p string) {
 	ct, ok := imageContentType(p)
 	if !ok {
 		fail(w, 415, "只支持图片文件")

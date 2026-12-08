@@ -1199,6 +1199,21 @@ function baseName(p) {
   return parts[parts.length - 1] || p;
 }
 
+function localImageUrl(raw) {
+  let p = String(raw || '').trim();
+  if (/^file:\/\//i.test(p)) {
+    try {
+      const u = new URL(p);
+      p = decodeURIComponent(u.pathname || '');
+      if (u.host && u.host !== 'localhost') p = '//' + u.host + p;
+      if (/^\/[A-Za-z]:\//.test(p)) p = p.slice(1);
+    } catch {
+      p = p.replace(/^file:\/\//i, '');
+    }
+  }
+  return withBase('/api/image?path=' + encodeURIComponent(p));
+}
+
 function workspaceExists(p) {
   const w = state.workspaces.find((x) => x.path === p);
   return w ? w.exists !== false : true;
@@ -3216,6 +3231,19 @@ function paintItem(it, force = false) {
       </div>`;
       break;
     }
+    case 'imageView':
+    case 'ImageView': {
+      node.className = 'item image-view';
+      const rawPath = String(it.path || '');
+      let label = rawPath.replace(/^file:\/\//i, '');
+      try { label = decodeURIComponent(label); } catch { /* keep raw */ }
+      const name = baseName(label) || '图片';
+      const url = rawPath ? localImageUrl(rawPath) : '';
+      node.innerHTML = rawPath
+        ? `<div class="card image-view-card"><div class="card-head"><span class="pill">图片</span><span class="grow image-name" title="${esc(rawPath)}">${esc(name)}</span></div><img class="msg-img" src="${esc(url)}" alt="${esc(name)}" data-full="${esc(url)}" loading="lazy"></div>`
+        : `<div class="card"><div class="card-head"><span class="grow">图片</span></div><div class="tool-body">图片路径缺失</div></div>`;
+      break;
+    }
     case 'systemError': {
       node.className = 'item error';
       node.innerHTML = `<div class="card"><div class="card-head">出错了</div><div class="tool-body">${esc(it.message || '')}</div></div>`;
@@ -4069,9 +4097,12 @@ function sandboxPolicy(value) {
   return sandboxPolicyFor(value || state.ddPerm.value);
 }
 
-function buildInput(text, images) {
+function buildInput(text, images, skills) {
   const input = [];
   if (text) input.push({ type: 'text', text, text_elements: [] });
+  for (const skill of skills || []) {
+    if (skill?.name && skill?.path) input.push({ type: 'skill', name: skill.name, path: skill.path });
+  }
   for (const img of images || []) {
     if (img.path) input.push({ type: 'localImage', path: img.path });
   }
@@ -4119,7 +4150,7 @@ async function handleSlash(text) {
     return true;
   }
   if (cmd === '/help') {
-    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /export 导出 Markdown');
+    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /export 导出 Markdown · / 或 $ 触发技能');
     return true;
   }
   return true;
@@ -4128,7 +4159,7 @@ async function handleSlash(text) {
 async function send() {
   closeFilePop(); closeSkillPop();
   const inputEl = $('#input');
-  const text = inputEl.value.trim();
+  let text = inputEl.value.trim();
   const images = state.images.slice();
   if (!text && !images.length) return;
   if (text.startsWith('/') && await handleSlash(text)) {
@@ -4138,13 +4169,21 @@ async function send() {
     return;
   }
 
+  let skills = [];
+  if (state.cwd && /(^|[\s\p{P}])[$/][A-Za-z0-9_-]+/u.test(text)) {
+    const available = await loadSkills(state.cwd);
+    const resolved = resolveSkillMentions(text, available);
+    text = resolved.text;
+    skills = resolved.skills;
+  }
+
   if (otherTabBusy(state.threadId)) {
     toast('另一个标签页正在这个会话里运行，等它结束后再发。');
     return;
   }
 
   if (state.running) {
-    state.queue.push({ text, images });
+    state.queue.push({ text, images, skills });
     inputEl.value = '';
     state.images = [];
     autosize();
@@ -4162,7 +4201,7 @@ async function send() {
   paintAttachments();
   updateSendEnabled();
   LS.del('draft:' + threadKey());
-  await startTurn({ text, images });
+  await startTurn({ text, images, skills });
 }
 
 async function startTurn(msg) {
@@ -4200,7 +4239,7 @@ async function startTurn(msg) {
     }
     const turnParams = {
       threadId: state.threadId,
-      input: buildInput(msg.text, msg.images),
+      input: buildInput(msg.text, msg.images, msg.skills),
       cwd: settings.cwd,
       model: settings.model,
       approvalPolicy: settings.approvalPolicy,
@@ -4278,7 +4317,7 @@ async function steerQueueItem(i) {
     await rpc('turn/steer', {
       threadId: state.threadId,
       expectedTurnId: state.turnId,
-      input: buildInput(q.text, q.images),
+      input: buildInput(q.text, q.images, q.skills),
     });
     const idx = state.queue.indexOf(q);
     if (idx >= 0) state.queue.splice(idx, 1);
@@ -4392,14 +4431,24 @@ const BUILTIN_COMMANDS = [
 ];
 
 const skillPop = { open: false, items: [], index: 0, query: null, skills: [], cwd: '', loadedAt: 0, loading: '' };
+let skillLoad = null;
 
 function skillToken() {
   const input = $('#input');
   if (!input || document.activeElement !== input) return null;
   const pos = input.selectionStart ?? 0;
-  const m = input.value.slice(0, pos).match(/(^|[\s(])\/([^\s/]*)$/);
+  const m = input.value.slice(0, pos).match(/(^|[\s\p{P}])([\/$])([^\s\/$]*)$/u);
   if (!m) return null;
-  return { start: pos - m[2].length - 1, query: m[2], end: pos };
+  // URL（https:/）和 Windows 路径（C:\）里的斜杠不弹技能提示。
+  if (/[:/\\$]/.test(m[1])) return null;
+  const start = pos - m[3].length - 1;
+  return {
+    start,
+    query: m[3],
+    end: pos,
+    trigger: m[2],
+    atStart: input.value.slice(0, start).trim() === '',
+  };
 }
 
 function closeSkillPop() {
@@ -4408,33 +4457,70 @@ function closeSkillPop() {
   if (box) { box.hidden = true; box.innerHTML = ''; }
 }
 
-async function ensureSkills(cwd) {
-  if (!cwd || skillPop.loading === cwd) return;
+function loadSkills(cwd, force = false) {
+  if (!cwd) return Promise.resolve([]);
+  if (!force && skillPop.cwd === cwd) return Promise.resolve(skillPop.skills);
+  if (skillLoad) return skillLoad;
   skillPop.loading = cwd;
-  try {
-    const r = await fetch(withBase(`/api/skills?cwd=${encodeURIComponent(cwd)}`), { credentials: 'same-origin' });
-    const j = await r.json();
-    if (j.ok) { skillPop.skills = j.skills || []; skillPop.cwd = cwd; skillPop.loadedAt = Date.now(); }
-  } catch { /* 技能加载失败时只显示内置命令 */ }
-  finally {
-    skillPop.loading = '';
-    if (skillPop.open) updateSkillPop();
-  }
+  skillLoad = fetch(withBase(`/api/skills?cwd=${encodeURIComponent(cwd)}`), { credentials: 'same-origin' })
+    .then((r) => r.json())
+    .then((j) => {
+      if (j.ok) {
+        skillPop.skills = j.skills || [];
+        skillPop.cwd = j.cwd || cwd;
+        skillPop.loadedAt = Date.now();
+      }
+      return skillPop.cwd === cwd ? skillPop.skills : [];
+    })
+    .catch(() => (skillPop.cwd === cwd ? skillPop.skills : []))
+    .finally(() => {
+      skillPop.loading = '';
+      skillLoad = null;
+      if (skillPop.open) updateSkillPop();
+    });
+  return skillLoad;
 }
 
-function skillItems(query) {
+function ensureSkills(cwd) {
+  if (!cwd) return Promise.resolve([]);
+  if (skillPop.cwd === cwd && Date.now() - skillPop.loadedAt < 60000) return Promise.resolve(skillPop.skills);
+  return loadSkills(cwd, true);
+}
+
+// 把句中/开头的 /skill 与 $skill 统一成 Codex 的 $skill，并返回需要显式附带的 skill 输入项。
+function resolveSkillMentions(text, skills) {
+  const byName = new Map((skills || []).map((s) => [s.name, s]));
+  const found = [];
+  if (!byName.size) return { text, skills: found };
+  const re = /(^|[\s\p{P}])([$/])([A-Za-z0-9_/-]+)/gu;
+  const normalized = String(text).replace(re, (match, pre, sigil, name) => {
+    if (sigil === '/' && /[:/\\]/.test(pre)) return match;
+    if (name.includes('/')) return match;
+    const skill = byName.get(name);
+    if (!skill) return match;
+    if (!found.includes(skill)) found.push(skill);
+    return sigil === '/' ? pre + '$' + name : match;
+  });
+  return { text: normalized, skills: found };
+}
+
+function skillItems(query, ctx = {}) {
   const q = (query || '').toLowerCase();
-  const cmd = BUILTIN_COMMANDS
+  // 内置斜杠命令只在消息开头有意义；句中只提示技能。
+  const cmd = (ctx.trigger === '/' && ctx.atStart) ? BUILTIN_COMMANDS
     .filter((c) => !q || c.label.slice(1).toLowerCase().includes(q) || c.desc.includes(q))
-    .map((c) => ({ ...c }));
+    .map((c) => ({ ...c })) : [];
+  const sigil = ctx.trigger === '/' ? '/' : '$';
   const skills = skillPop.skills
     .filter((s) => !q || s.name.toLowerCase().includes(q) ||
       (s.shortDescription || s.description || '').toLowerCase().includes(q))
     .map((s) => ({
-      insert: '$' + s.name + ' ',
-      label: '$' + s.name,
+      insert: sigil + s.name + ' ',
+      label: sigil + s.name,
       desc: s.shortDescription || s.description || s.path || '',
       kind: '技能',
+      name: s.name,
+      path: s.path,
     }));
   return cmd.concat(skills);
 }
@@ -4452,10 +4538,13 @@ function renderSkillPop() {
   const ctx = skillToken();
   if (!ctx) return closeSkillPop();
   if (skillPop.query !== ctx.query) { skillPop.query = ctx.query; skillPop.index = 0; }
-  const items = skillItems(ctx.query).slice(0, 18);
+  const items = skillItems(ctx.query, ctx).slice(0, 18);
   skillPop.items = items;
   if (!items.length) {
-    const msg = skillPop.loading ? '正在加载技能…' : '没有匹配的技能或命令';
+    // 句中输入 /usr、$HOME 这类普通路径时不打扰，直接收起。
+    if (!skillPop.loading && !ctx.atStart) return closeSkillPop();
+    const msg = skillPop.loading ? '正在加载技能…'
+      : (ctx.trigger === '/' && ctx.atStart ? '没有匹配的技能或命令' : '没有匹配的技能');
     box.innerHTML = `<div class="skill-pop-empty">${msg}</div>`;
   } else {
     box.innerHTML = items.map((it, i) => `
@@ -4606,6 +4695,42 @@ function applyQuote() {
 }
 
 /* ------------------------------------------------------------------ wiring */
+
+const lightboxView = { scale: 1, x: 0, y: 0, drag: null, draggedAt: 0 };
+
+function paintLightbox() {
+  const box = $('#lightbox');
+  const img = box?.querySelector('img');
+  if (!box || !img) return;
+  img.style.transform = `translate(${lightboxView.x}px, ${lightboxView.y}px) scale(${lightboxView.scale})`;
+  box.classList.toggle('zoomed', lightboxView.scale > 1.001);
+  box.dataset.zoom = `${Math.round(lightboxView.scale * 100)}%`;
+  img.style.cursor = lightboxView.scale <= 1.001 ? 'zoom-out' : (lightboxView.drag ? 'grabbing' : 'grab');
+}
+
+function resetLightbox() {
+  lightboxView.scale = 1;
+  lightboxView.x = 0;
+  lightboxView.y = 0;
+  lightboxView.drag = null;
+  paintLightbox();
+}
+
+function openLightbox(src) {
+  const box = $('#lightbox');
+  const img = box?.querySelector('img');
+  if (!box || !img) return;
+  img.src = src;
+  resetLightbox();
+  box.hidden = false;
+}
+
+function closeLightbox() {
+  const box = $('#lightbox');
+  if (!box) return;
+  box.hidden = true;
+  resetLightbox();
+}
 
 function wireUI() {
   const input = $('#input');
@@ -4916,10 +5041,7 @@ function wireUI() {
     }
     const img = e.target.closest('img.msg-img');
     if (img) {
-      const src = img.dataset.full || img.src;
-      const box = $('#lightbox');
-      box.querySelector('img').src = src;
-      box.hidden = false;
+      openLightbox(img.dataset.full || img.src);
       return;
     }
     const removeImg = e.target.closest('[data-remove-img]');
@@ -4989,7 +5111,71 @@ function wireUI() {
   $('#approvals').addEventListener('click', (e) => handleApprovalClick(e).catch((err) => toast(err.message)));
 
   // lightbox
-  $('#lightbox').addEventListener('click', () => { $('#lightbox').hidden = true; });
+  const lightbox = $('#lightbox');
+  const lightboxImg = lightbox.querySelector('img');
+  lightbox.addEventListener('wheel', (e) => {
+    if (lightbox.hidden) return;
+    e.preventDefault();
+    const rect = lightbox.getBoundingClientRect();
+    const px = e.clientX - (rect.left + rect.width / 2);
+    const py = e.clientY - (rect.top + rect.height / 2);
+    const prev = lightboxView.scale;
+    const next = Math.max(1, Math.min(8, prev * Math.exp(-e.deltaY * 0.0015)));
+    if (Math.abs(next - prev) < 0.001) return;
+    if (next <= 1.001) {
+      lightboxView.scale = 1;
+      lightboxView.x = 0;
+      lightboxView.y = 0;
+    } else {
+      lightboxView.x = px - ((px - lightboxView.x) / prev) * next;
+      lightboxView.y = py - ((py - lightboxView.y) / prev) * next;
+      lightboxView.scale = next;
+    }
+    paintLightbox();
+  }, { passive: false });
+
+  lightbox.addEventListener('pointerdown', (e) => {
+    if (lightbox.hidden || lightboxView.scale <= 1.001 || e.target !== lightboxImg) return;
+    e.preventDefault();
+    lightboxView.drag = {
+      id: e.pointerId, sx: e.clientX, sy: e.clientY,
+      x: lightboxView.x, y: lightboxView.y, moved: false,
+    };
+    lightbox.setPointerCapture?.(e.pointerId);
+    paintLightbox();
+  });
+  lightbox.addEventListener('pointermove', (e) => {
+    const d = lightboxView.drag;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+    lightboxView.x = d.x + dx;
+    lightboxView.y = d.y + dy;
+    paintLightbox();
+  });
+  const endLightboxDrag = (e) => {
+    const d = lightboxView.drag;
+    if (!d || d.id !== e.pointerId) return;
+    if (d.moved) lightboxView.draggedAt = performance.now();
+    lightboxView.drag = null;
+    if (lightbox.hasPointerCapture?.(e.pointerId)) lightbox.releasePointerCapture(e.pointerId);
+    paintLightbox();
+  };
+  lightbox.addEventListener('pointerup', endLightboxDrag);
+  lightbox.addEventListener('pointercancel', endLightboxDrag);
+  lightbox.addEventListener('click', (e) => {
+    if (performance.now() - lightboxView.draggedAt < 250) return;
+    if (lightboxView.scale > 1.001 && e.target === lightboxImg) return;
+    closeLightbox();
+  });
+  lightbox.addEventListener('dblclick', (e) => {
+    if (lightboxView.scale > 1.001) {
+      e.preventDefault();
+      resetLightbox();
+    }
+  });
+  lightboxImg.addEventListener('dragstart', (e) => e.preventDefault());
 
   // mobile
   $('#btn-menu').addEventListener('click', () => showSidebar(!$('#sidebar').classList.contains('open')));
@@ -5002,7 +5188,7 @@ function wireUI() {
     if (e.key === 'Escape') {
       if (!$('#attach-modal').hidden) closeAttach();
       else if (!$('#dialog').hidden) closeDialog(null);
-      else if (!$('#lightbox').hidden) $('#lightbox').hidden = true;
+      else if (!$('#lightbox').hidden) closeLightbox();
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
       else if (fp.full) setFpFull(false);
       else if (!$('#filepanel').hidden) setFilePanel(false);
