@@ -56,6 +56,9 @@ button { cursor: pointer; }
   grid-template-columns: var(--side-w, 288px) minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
+  /* 软键盘弹出时 app.js 写入 --kb-inset，把整个应用抬到键盘上方；
+     键盘收起后回到 100dvh。 */
+  height: calc(100dvh - var(--kb-inset, 0px));
 }
 
 /* ---------------------------------------------------------------- 侧栏 */
@@ -2818,3 +2821,29 @@ body.side-collapsed #topbar { padding-left: 146px; }
 :root[data-theme="light"] .attach-cell .name,
 :root[data-theme="light"] .attach-folder { color: #5b6675; }
 :root[data-theme="light"] .attach-folder { background: #edf1f5; }
+
+/* ------------------------------------------------- 触屏输入框字号 */
+
+/* iOS Safari 聚焦 font-size < 16px 的输入控件时会自动放大页面，而且失焦
+   后也不还原（视觉视口一直停在放大状态）：整页和输入框一起变大，输入框
+   下方那行指标被挤出可视区，只剩最上面的「x 轮」。
+   触屏 / 窄屏把输入控件统一抬到 16px，从根上不触发自动放大；不禁用双指
+   缩放，保留无障碍手势缩放。 */
+@media (max-width: 820px), (pointer: coarse) {
+  #input,
+  #thread-search,
+  .field input,
+  .field select,
+  .picker-path input,
+  .search-box input,
+  .q input[type="text"],
+  .q .other-input,
+  .term-form input,
+  .mcp-form input,
+  .dialog-input {
+    font-size: 16px;
+  }
+}
+
+/* 键盘已经顶到底部时，底部安全区被键盘覆盖，不需要再留 Home Indicator 的空白。 */
+body.kb-open #composer-wrap { padding-bottom: 12px; }

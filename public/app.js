@@ -3480,6 +3480,49 @@ function initInstall() {
   syncInstallUi();
 }
 
+/* ---------------------------------------------------- 软键盘与可视视口 */
+
+// iOS Safari 弹出键盘时不会缩小布局视口：输入框还停在屏幕底部，键盘直接
+// 盖住输入框下方那行指标（只剩最上面的「x 轮」）；Safari 的自动平移又会把
+// 顶栏推出屏幕。跟随 visualViewport 把 #app 收到可视区高度，输入框和整行
+// 指标就都留在键盘上方；键盘收起后自动还原。
+//
+// 双指缩放时 visualViewport.height 也会变小，但那不是键盘；scale 偏离 1
+// 时保持现状。60px 阈值用来滤掉地址栏收起/展开和滚动回弹。
+function initVisualViewport() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const root = document.documentElement;
+  // 用一个 0 宽的探针读出当前 100dvh 的实际像素：dvh 与 #app 用的是同一
+  // 基准，键盘不改 dvh 时它就是布局视口高度，改了也不会重复扣减。
+  const probe = document.createElement('div');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100vh;height:100dvh;visibility:hidden;pointer-events:none';
+  document.body.appendChild(probe);
+  let applied = -1;
+  let raf = 0;
+  const apply = () => {
+    raf = 0;
+    if (Math.abs(vv.scale - 1) > 0.01) return;
+    // innerHeight 在部分 iOS 版本里会被换成可视视口高度，不能当基准。
+    const layoutH = Math.round(probe.getBoundingClientRect().height) ||
+      Math.round(document.documentElement.clientHeight);
+    const inset = Math.max(0, Math.round(layoutH - vv.height - vv.offsetTop));
+    const kb = inset > 60 ? inset : 0;
+    if (kb === applied) return;
+    applied = kb;
+    root.style.setProperty('--kb-inset', `${kb}px`);
+    document.body.classList.toggle('kb-open', kb > 0);
+    // 会话区矮了一截，正在跟底阅读时重新贴底，别把最新一条顶出视野。
+    if (kb > 0 && state.nearBottom) scrollToBottom(true);
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
+  vv.addEventListener('resize', schedule);
+  vv.addEventListener('scroll', schedule);
+  window.addEventListener('orientationchange', schedule);
+  apply();
+}
+
 async function applyCostConfig() {
   const keys = $$('#cost-body input[data-cost-key]:checked').map((el) => el.dataset.costKey);
   if (!keys.length) return;
@@ -6129,6 +6172,9 @@ restoreUiShell();
 // 早于 boot() 注册：Chrome 可能在首屏加载完就派发 beforeinstallprompt，
 // 等 bootstrap 跑完再挂监听就收不到这个一次性事件了。
 initInstall();
+
+// 软键盘会把底部输入区盖住，启动时就接上可视视口监听。
+initVisualViewport();
 
 boot().then(() => {
   initFileTree();
