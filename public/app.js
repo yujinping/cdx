@@ -964,16 +964,17 @@ function handleEvent(ev) {
 }
 
 function onNotification(method, p, tid) {
-  const current = !tid || !state.threadId || tid === state.threadId;
+  // 新对话的 threadId 为空时，绝不能把其它会话的事件当成当前会话。
+  const current = !!tid && tid === state.threadId;
   switch (method) {
     case 'thread/started': {
       const t = p.thread || {};
       if (t.id) {
         upsertThread(t);
-        if (!state.threadId) {
-          state.threadId = t.id;
+        // thread/started 的通知不带 threadId；只更新已经由 thread/start
+        // 响应绑定好的当前会话，不抢占其它标签页/工作区新开的线程。
+        if (t.id === state.threadId) {
           state.title = t.name || state.title;
-          LS.set('threadId', t.id);
           paintHeader();
         }
         paintWorkspaces();
