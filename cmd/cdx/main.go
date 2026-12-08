@@ -61,6 +61,9 @@ func main() {
 		}
 	case "restart":
 		restart()
+		// Restart keeps the existing tab and URL valid; only `start` opens a
+		// browser window.
+		_ = os.Setenv("CDX_NO_OPEN", "1")
 		if err := start(); err != nil {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
@@ -90,9 +93,9 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `cdx — Codex CLI 的本地网页 GUI
 
 用法:
-  cdx start      后台启动（已运行则打印地址）
+  cdx start      后台启动（打开浏览器；已运行则打印地址）
   cdx stop       停止后台服务
-  cdx restart    重启后台服务
+  cdx restart    重启后台服务（不打开浏览器）
   cdx status     查看运行状态
   cdx run        前台运行（调试用，Ctrl+C 退出）
   cdx version    版本号

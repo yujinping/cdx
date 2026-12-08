@@ -367,7 +367,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
     labelEl.classList.toggle('placeholder', !opt);
     trigger.title = title ? `${title}：${opt?.desc || opt?.label || ''}` : (opt?.desc || '');
-    menu.innerHTML = opts.length
+    menu.innerHTML = `<div class="dd-list">${opts.length
       ? opts.map((o, i) => `
           <button type="button" class="dd-item${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}"
                   role="option" aria-selected="${o.value === current}" data-i="${i}">
@@ -377,7 +377,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
             </span>
             <span class="dd-check" aria-hidden="true">✓</span>
           </button>`).join('')
-      : '<div class="dd-empty">没有可选项</div>';
+      : '<div class="dd-empty">没有可选项</div>'}</div>`;
   }
 
   function setOptions(next, preferred) {
@@ -400,6 +400,9 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   function openMenu() {
     if (!opts.length) return;
     open = true;
+    const space = trigger.getBoundingClientRect().top - 16;
+    const list = $('.dd-list', menu);
+    if (list) list.style.maxHeight = `${Math.max(96, Math.min(space - 16, 420))}px`;
     menu.hidden = false;
     host.classList.add('open');
     trigger.setAttribute('aria-expanded', 'true');
@@ -979,6 +982,7 @@ function onNotification(method, p, tid) {
         stats.turnStart = performance.now();
         paintStats();
         updateStatus();
+        paintQueue();
       }
       paintWorkspaces();
       break;
@@ -3125,9 +3129,22 @@ function paintItem(it, force = false) {
       const st = it.status || 'inProgress';
       const cls = st === 'completed' ? 'ok' : st === 'failed' || st === 'declined' ? 'bad' : 'wait';
       const label = { inProgress: '运行中', completed: '完成', failed: '失败', declined: '已拒绝' }[st] || st;
+      const running = st === 'inProgress';
       const dur = it.durationMs != null ? `${(it.durationMs / 1000).toFixed(1)}s` : '';
-      const exit = it.exitCode != null ? ` · exit ${it.exitCode}` : '';
       const out = it.aggregatedOutput || '';
+      const MAX = 150000;
+      const shown = out.length > MAX ? `…（前 ${out.length - MAX} 字符已省略）\n` + out.slice(-MAX) : out;
+      const lines = shown ? shown.split('\n') : [];
+      const cmdOpen = isOpen(`cmd:${it.id}`, running);
+      const cwdKey = (p) => String(p || '').replace(/^file:\/\//, '').replace(/\/+$/, '');
+      const cmdCwd = String(it.cwd || '');
+      const showCwd = cmdCwd && cwdKey(cmdCwd) !== cwdKey(state.cwd);
+
+      const stats = [`输出 ${lines.length} 行`];
+      if (it.exitCode != null) stats.push(`exit ${it.exitCode}`);
+      if (dur) stats.push(dur);
+      const statsText = stats.join(' · ');
+
       const streamingPre = it._streaming ? node.querySelector('.card .out') : null;
       if (streamingPre) {
         // 输出流式增长时只更新 <pre> 的纯文本，避免每秒重排整张卡片
@@ -3136,29 +3153,21 @@ function paintItem(it, force = false) {
           streamingPre.textContent = tail;
           streamingPre.scrollTop = streamingPre.scrollHeight;
         }
+        const statsEl = node.querySelector('.card .cmd-stats');
+        if (statsEl && statsEl.textContent !== statsText) statsEl.textContent = statsText;
         return;
       }
-      const MAX = 150000;
-      const shown = out.length > MAX ? `…（前 ${out.length - MAX} 字符已省略）\n` + out.slice(-MAX) : out;
-      const lines = shown ? shown.split('\n') : [];
-      const TAIL = 300;
-      const running = st === 'inProgress';
-      const unfolded = isOpen(`out:${it.id}`, false);
-      let outHtml = '';
-      if (running) {
-        // 运行中保持展开，方便看进度；结束后默认折叠，避免占满屏幕。
-        outHtml = lines.length
-          ? `<div class="out-live"><pre class="out ansi">${ansiToHtml(lines.slice(-TAIL).join('\n'))}</pre><div class="out-live-note">输出中 · ${lines.length} 行</div></div>`
-          : '<pre class="out" style="color:var(--muted-2)">运行中…</pre>';
-      } else if (lines.length) {
-        const head = `输出 ${lines.length} 行${it.exitCode != null ? ` · exit ${it.exitCode}` : ''}`;
-        outHtml = `<details class="out-fold" data-out-id="${esc(it.id)}"${unfolded ? ' open' : ''}><summary>${esc(head)}</summary><pre class="out ansi">${ansiToHtml(lines.slice(-TAIL).join('\n'))}</pre></details>`;
-      }
-      node.innerHTML = `<div class="card" data-for="${esc(it.id)}">
-        <div class="card-head"><span class="pill ${cls}">${esc(label)}</span><span class="grow">命令</span><span class="meta">${esc(dur)}${esc(exit)}</span><button type="button" class="mini copy-card" data-copy-card title="复制命令和输出">复制</button></div>
-        <pre class="cmd-line">${esc(commandText(it))}</pre>
-        ${it.cwd ? `<div class="cmd-meta">${esc(it.cwd)}</div>` : ''}
-        ${outHtml}
+
+      const visualLines = running ? lines.slice(-300) : lines;
+      const outHtml = visualLines.length
+        ? `<pre class="out ansi">${ansiToHtml(visualLines.join('\n'))}</pre>`
+        : `<div class="cmd-empty">${running ? '运行中…' : '没有输出'}</div>`;
+      const detailHtml = cmdOpen
+        ? `<div class="cmd-detail">${showCwd ? `<div class="cmd-meta">${esc(cmdCwd)}</div>` : ''}<div class="cmd-full">${esc(commandText(it))}</div>${outHtml}</div>`
+        : '';
+      node.innerHTML = `<div class="card cmd-card" data-for="${esc(it.id)}">
+        <div class="card-head cmd-head"><span class="pill ${cls}">${esc(label)}</span><span class="cmd-title" title="${esc(commandIntent(it))}">${esc(commandIntent(it))}</span><span class="cmd-inline" title="${esc(commandText(it))}">${esc(commandText(it))}</span><span class="meta cmd-stats">${esc(statsText)}</span><button type="button" class="mini copy-card" data-copy-card title="复制命令和输出">复制</button><button type="button" class="cmd-toggle" data-act="cmd-toggle" data-id="cmd:${esc(it.id)}" data-item-id="${esc(it.id)}" aria-expanded="${cmdOpen}" title="${cmdOpen ? '收起' : '展开完整命令和输出'}"><span class="cmd-caret" aria-hidden="true">›</span></button></div>
+        ${detailHtml}
       </div>`;
       break;
     }
@@ -3228,6 +3237,47 @@ function paintItem(it, force = false) {
 function commandText(it) {
   if (Array.isArray(it.command)) return it.command.join(' ');
   return String(it.command || '');
+}
+
+function shortenLabel(text, max = 28) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+function commandIntent(it) {
+  const action = Array.isArray(it.commandActions) ? it.commandActions[0] : null;
+  if (action?.type === 'search') {
+    const query = shortenLabel(action.query, 26);
+    return query ? `搜索「${query}」` : '搜索文件';
+  }
+  if (action?.type === 'read') {
+    const name = action.name || baseName(action.path || '');
+    return name ? `读取 ${shortenLabel(name, 30)}` : '读取文件';
+  }
+  if (action?.type === 'listFiles') {
+    const name = action.path ? baseName(action.path) : '';
+    return name ? `查看目录 ${shortenLabel(name, 24)}` : '查看目录';
+  }
+
+  const cmd = commandText(it);
+  if (/\bgit\s+status\b/.test(cmd)) return '查看 Git 状态';
+  if (/\bgit\s+diff\b/.test(cmd)) return '查看 Git 改动';
+  if (/\bgit\s+log\b/.test(cmd)) return '查看 Git 历史';
+  if (/\bgit\s+add\b/.test(cmd)) return '暂存 Git 改动';
+  if (/\bgit\s+commit\b/.test(cmd)) return '提交 Git 改动';
+  if (/\b(?:go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|pytest|jest|vitest)\b/.test(cmd)) return '运行测试';
+  if (/\b(?:go\s+build|npm\s+run\s+build|pnpm\s+build|yarn\s+build|make)\b/.test(cmd)) return '构建项目';
+  if (/\b(?:npm|pnpm|yarn)\s+(?:install|add)\b|\bgo\s+mod\s+(?:download|tidy)\b/.test(cmd)) return '安装依赖';
+  if (/\b(?:ls|find|tree)\b/.test(cmd)) return '查看目录';
+  if (/\b(?:cat|head|tail|less|sed)\b/.test(cmd)) return '查看文件';
+  if (/\b(?:rg|grep|ag|ack)\b/.test(cmd)) return '搜索代码';
+  if (/\b(?:curl|wget)\b/.test(cmd)) return '网络请求';
+  if (/\bmkdir\b/.test(cmd)) return '创建目录';
+  if (/\bmv\b/.test(cmd)) return '移动文件';
+  if (/\bcp\b/.test(cmd)) return '复制文件';
+  if (/\brm\b/.test(cmd)) return '删除文件';
+  if (/\bchmod\b/.test(cmd)) return '修改权限';
+  return '执行命令';
 }
 
 function userMediaHtml(c) {
@@ -3564,22 +3614,36 @@ function updateTitle() {
 
 const SEND_ICON = '<svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor"></path></svg>';
 const STOP_ICON = '<svg class="stop-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2" fill="currentColor"></rect></svg>';
+// 插队图标：与命令折叠/工作区树同款的 chevron 造型，用 SVG 而非字符。
+const STEER_ICON = '<svg class="steer-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 4.1 13.2 9.3 11.8 10.7 8 6.9 4.2 10.7 2.8 9.3Z" fill="currentColor"></path></svg>';
 
-function updateSendEnabled() {
-  const send = $('#btn-send');
-  if (!send) return;
-  send.disabled = !state.running && !$('#input').value.trim() && !state.images.length;
+function composerHasInput() {
+  const el = $('#input');
+  return !!((el && el.value.trim()) || state.images.length);
 }
 
-function updateStatus() {
+let sendBtnIcon = '';
+function refreshSendButton() {
   const send = $('#btn-send');
-  updateSendEnabled();
-  if (send) {
-    send.innerHTML = state.running ? STOP_ICON : SEND_ICON;
-    send.classList.toggle('is-stop', state.running);
-    send.title = state.running ? '停止本轮（Enter 仍可排队）' : '发送（Enter）';
-    send.setAttribute('aria-label', state.running ? '停止' : '发送');
+  if (!send) return;
+  const hasInput = composerHasInput();
+  const stopping = state.running && !hasInput;
+  send.disabled = !state.running && !hasInput;
+  const icon = stopping ? 'stop' : 'send';
+  if (icon !== sendBtnIcon) {
+    sendBtnIcon = icon;
+    send.innerHTML = stopping ? STOP_ICON : SEND_ICON;
+    send.classList.toggle('is-stop', stopping);
   }
+  // 运行中但已输入 → 发送/排队；运行中且为空 → 停止；空闲 → 发送。
+  send.title = stopping ? '停止本轮' : (state.running ? '发送并排队（Enter）' : '发送（Enter）');
+  send.setAttribute('aria-label', stopping ? '停止' : '发送');
+}
+
+function updateSendEnabled() { refreshSendButton(); }
+
+function updateStatus() {
+  refreshSendButton();
   updateTitle();
 }
 
@@ -3851,10 +3915,13 @@ function paintQueue() {
     return;
   }
   box.hidden = false;
+  // 只有当前确实有运行中的回合时才允许插队（turn/steer 需要 expectedTurnId）。
+  const canSteer = !!(state.running && state.turnId);
   box.innerHTML = state.queue.map((q, i) => `<div class="queue-item">
     <span class="pill">排队 ${i + 1}</span>
     <span class="q-text">${esc(q.text || `[${q.images.length} 张图片]`)}</span>
     <button type="button" class="mini" data-remove-queue="${i}" aria-label="移除排队消息">✕</button>
+    ${canSteer ? `<button type="button" class="mini steer-btn" data-steer-queue="${i}" title="插队到当前回合" aria-label="插队到当前回合">${STEER_ICON}</button>` : ''}
   </div>`).join('');
 }
 
@@ -4193,6 +4260,33 @@ async function stop() {
     setTimeout(() => syncActiveThread().catch(() => {}), 1200);
   } catch (err) {
     toast(err.message);
+  }
+}
+
+// 把某条排队消息插队到当前回合：直接 turn/steer 给正在运行的回合，
+// 让它在本轮内立刻看到这条追加输入，成功后从队列移除。
+async function steerQueueItem(i) {
+  const q = state.queue[i];
+  if (!q) return;
+  if (!state.threadId || !state.turnId) {
+    toast('当前没有运行中的回合，无法插队');
+    return;
+  }
+  const btn = document.querySelector(`[data-steer-queue="${i}"]`);
+  if (btn) btn.disabled = true;
+  try {
+    await rpc('turn/steer', {
+      threadId: state.threadId,
+      expectedTurnId: state.turnId,
+      input: buildInput(q.text, q.images),
+    });
+    const idx = state.queue.indexOf(q);
+    if (idx >= 0) state.queue.splice(idx, 1);
+    paintQueue();
+    toast('已插队到当前回合');
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    toast(err.message || '插队失败');
   }
 }
 
@@ -4566,7 +4660,11 @@ function wireUI() {
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
-  $('#btn-send').addEventListener('click', () => { if (state.running) stop(); else send(); });
+  $('#btn-send').addEventListener('click', () => {
+    // 运行中且输入为空时按钮是“停止”；一旦有输入就改为“发送/排队”。
+    if (state.running && !composerHasInput()) stop();
+    else send();
+  });
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
   $('#btn-refresh').addEventListener('click', () => loadThreads({ reset: true }));
@@ -4773,6 +4871,14 @@ function wireUI() {
       if (it) paintItem(it, true);
       return;
     }
+    const cmdToggle = e.target.closest('[data-act="cmd-toggle"]');
+    if (cmdToggle) {
+      const id = cmdToggle.dataset.id;
+      openState.set(id, !isOpen(id, false));
+      const it = state.items.get(cmdToggle.dataset.itemId);
+      if (it) paintItem(it, true);
+      return;
+    }
     const copyBtn = e.target.closest('[data-copy]');
     if (copyBtn) {
       const code = copyBtn.closest('.code-block-inner')?.querySelector('code');
@@ -4803,7 +4909,7 @@ function wireUI() {
       const id = card?.dataset.for;
       const it = id ? state.items.get(id) : null;
       // 输出可能被折叠/截断，优先从状态里拿完整文本
-      const cmd = it ? commandText(it) : (card?.querySelector('.cmd-line')?.textContent || '');
+      const cmd = it ? commandText(it) : (card?.querySelector('.cmd-inline')?.textContent || '');
       const out = it ? (it.aggregatedOutput || '') : (card?.querySelector('.out')?.textContent || '');
       copyText([cmd, out].filter(Boolean).join('\n')).then(() => toast('已复制'));
       return;
@@ -4848,6 +4954,11 @@ function wireUI() {
     if (removeImg) {
       state.images.splice(Number(removeImg.dataset.removeImg), 1);
       paintAttachments();
+      return;
+    }
+    const steerQueue = e.target.closest('[data-steer-queue]');
+    if (steerQueue) {
+      steerQueueItem(Number(steerQueue.dataset.steerQueue));
       return;
     }
     const removeQueue = e.target.closest('[data-remove-queue]');

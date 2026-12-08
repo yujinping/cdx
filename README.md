@@ -65,7 +65,7 @@ cdx status
 ```bash
 ./cdx start     # 后台启动，就绪后自动打开浏览器
 ./cdx status    # 查看是否在运行、当前端口和地址
-./cdx restart   # 重启（令牌和会话 Cookie 不变）
+./cdx restart   # 重启（令牌和会话 Cookie 不变，不打开浏览器）
 ./cdx stop      # 停止
 ./cdx run       # 前台运行，调试用，Ctrl+C 退出
 ```

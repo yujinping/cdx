@@ -465,7 +465,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		requires = v
 	}
 
-	keyPresent := os.Getenv("CODEX_API_KEY") != "" || appserver.ReadZshrcKey() != ""
+	provider := str(cfg["model_provider"])
+	providerKeyPresent := false
+	if providers, ok := cfg["model_providers"].(map[string]any); ok {
+		if pc, ok := providers[provider].(map[string]any); ok {
+			if envKey := str(pc["env_key"]); envKey != "" && os.Getenv(envKey) != "" {
+				providerKeyPresent = true
+			}
+		}
+	}
+
+	keyPresent := providerKeyPresent || os.Getenv("CODEX_API_KEY") != "" || appserver.ReadZshrcKey() != ""
 	codexHome := str(info["codexHome"])
 	if codexHome == "" {
 		codexHome = os.Getenv("CODEX_HOME")
@@ -498,7 +508,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"requiresOpenaiAuth": requires,
 		"models":             models,
 		"defaultModel":       str(cfg["model"]),
-		"provider":           str(cfg["model_provider"]),
+		"provider":           provider,
 		"rateLimits":         rate,
 		"workspaces":         map[string]any{"workspaces": views, "hidden": hidden},
 		"pending":            pending,

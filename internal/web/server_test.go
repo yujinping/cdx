@@ -44,7 +44,7 @@ for line in sys.stdin:
             {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True}
         ]}})
     elif method == "config/read":
-        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider"}}})
+        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider", "model_providers": {"fake-provider": {"env_key": "FAKE_PROVIDER_KEY"}}}}})
     elif method == "account/read":
         send({"id": rid, "result": {"account": None, "requiresOpenaiAuth": False}})
     elif method == "account/rateLimits/read":
@@ -311,6 +311,7 @@ func TestSkillsList(t *testing.T) {
 
 func TestBootstrapAndThreads(t *testing.T) {
 	_, ts, _ := newServer(t)
+	t.Setenv("FAKE_PROVIDER_KEY", "test-key")
 
 	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
 	if res.StatusCode != 200 {
@@ -319,6 +320,9 @@ func TestBootstrapAndThreads(t *testing.T) {
 	b := decode(t, res)
 	if b["version"] != "0.6.0" || b["provider"] != "fake-provider" || b["defaultModel"] != "m1" {
 		t.Fatalf("bootstrap = %#v", b)
+	}
+	if b["keyPresent"] != true {
+		t.Fatalf("provider env key should count as present: %#v", b["keyPresent"])
 	}
 	models, _ := b["models"].([]any)
 	if len(models) != 1 {
