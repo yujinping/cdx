@@ -2227,6 +2227,9 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
     scroll-behavior: auto !important;
   }
   #messages { scroll-behavior: auto; }
+  /* 进度指示不算装饰性动效：全局 animation:none 会让「运行中」的 9px
+     转圈变成一个静止的坏点。这里放行，并放慢到 1.2s 以降低视觉刺激。 */
+  .spin { animation: spin 1.2s linear infinite !important; }
 }
 
 @media (max-width: 820px) {
