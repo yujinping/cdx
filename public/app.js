@@ -296,6 +296,9 @@ async function boot() {
   const storedCwd = LS.get('cwd', '');
   state.cwd = cwdAllowed(storedCwd) ? storedCwd : (state.workspaces[0]?.path || j.cwd);
   state.rateLimits = j.rateLimits || null;
+  // 右栏有哪些标签由服务端设置决定，启动时先读一次再补齐标签栏。
+  await loadSettings();
+  applyChangesTabSetting({ restore: true });
   $('#ver').textContent = j.version ? `v${j.version}` : 'local';
 
   state.ddModel = createDropdown($('#dd-model'), {
@@ -2694,9 +2697,53 @@ function fpTabById(id) {
 
 function fpSeedTabs() {
   if (fp.tabs.length) return;
-  fp.tabs = FP_BASE_TABS.map((t) => ({ ...t }));
+  fp.tabs = FP_BASE_TABS
+    .filter((t) => t.kind !== 'changes' || changesTabEnabled())
+    .map((t) => ({ ...t }));
   const want = LS.get('fp-tab', 'files');
   fp.active = fp.tabs.some((t) => t.id === want) ? want : 'files';
+}
+
+/*
+ * 服务端开关切换后让标签栏与之一致：开启时补回「变更」，关闭时连同改动页
+ * 一起收起，避免留下一个没有入口的 diff 标签。
+ */
+function applyChangesTabSetting({ restore = false } = {}) {
+  const on = changesTabEnabled();
+  const hasChanges = !!fpTabById('changes');
+  if (on) {
+    if (hasChanges) return;
+    const at = fp.tabs.findIndex((t) => t.kind === 'files');
+    fp.tabs.splice(at < 0 ? fp.tabs.length : at + 1, 0, { id: 'changes', kind: 'changes', title: '变更' });
+    if (restore && LS.get('fp-tab') === 'changes') {
+      fp.active = 'changes';
+      showFpPane('changes');
+      if (fp.open) activateFpTab('changes', { persist: false });
+    }
+    fpRenderTabs();
+    return;
+  }
+  const hadDiff = fp.tabs.some((t) => t.kind === 'diff');
+  if (!hasChanges && !hadDiff) return;
+  gitChanges.data = null;
+  gitChanges.seq++;
+  if (hadDiff) diffView.seq++;
+  const active = fpActiveTab();
+  fp.tabs = fp.tabs.filter((t) => t.kind !== 'changes' && t.kind !== 'diff');
+  if (active && (active.kind === 'changes' || active.kind === 'diff')) {
+    fp.active = fpTabById('files') ? 'files' : (fp.tabs[0]?.id || '');
+  }
+  if (LS.get('fp-tab') === 'changes') LS.set('fp-tab', 'files');
+  if (!fp.tabs.length) {
+    fpRenderTabs();
+    if (fp.open) setFilePanel(false);
+    return;
+  }
+  fpRenderTabs();
+  if (fp.open) {
+    const tab = fpActiveTab();
+    if (tab) activateFpTab(tab.id, { persist: false });
+  }
 }
 
 function fpRefreshTitle() {
@@ -3117,8 +3164,10 @@ async function checkoutBranch(name) {
     branchState.current = j.branch || name;
     branchState.detached = !!j.detached;
     toast(`已切换到分支 ${branchState.current}`, 3200);
-    refreshChanges().catch(() => {});
-    scheduleChangesRefresh();
+    if (changesTabEnabled()) {
+      refreshChanges().catch(() => {});
+      scheduleChangesRefresh();
+    }
     if (fp.open) initFileTree();
   } catch (err) {
     toast(err.message || '切换分支失败', 6000);
@@ -3675,6 +3724,11 @@ function gitIgnoreFilterOn() {
   return state.settings?.gitIgnoreFilter !== false;
 }
 
+// 「变更」标签是实例级开关：默认关闭，所有标签页/浏览器共用一个值。
+function changesTabEnabled() {
+  return state.settings?.changesTab === true;
+}
+
 async function loadSettings() {
   try {
     const j = await api('/api/settings');
@@ -3685,13 +3739,24 @@ async function loadSettings() {
   return state.settings;
 }
 
-async function saveGitIgnoreFilter(on) {
-  const j = await api('/api/settings', { gitIgnoreFilter: !!on });
+async function saveSetting(patch) {
+  const j = await api('/api/settings', patch);
   if (!j.ok) throw new Error(j.error?.message || '保存设置失败');
-  state.settings = j.settings || { ...(state.settings || {}), gitIgnoreFilter: !!on };
+  state.settings = j.settings || { ...(state.settings || {}), ...patch };
+  return state.settings;
+}
+
+async function saveGitIgnoreFilter(on) {
+  const st = await saveSetting({ gitIgnoreFilter: !!on });
   // 过滤在服务端做，缓存里还是旧列表，必须丢掉重拉。
   await refreshFileTree(state.cwd, { force: true });
-  return state.settings;
+  return st;
+}
+
+async function saveChangesTab(on) {
+  const st = await saveSetting({ changesTab: !!on });
+  applyChangesTabSetting();
+  return st;
 }
 
 function syncSettingsUi() {
@@ -3699,6 +3764,8 @@ function syncSettingsUi() {
   if (box) box.checked = moneyVisible();
   const gi = $('#settings-gitignore');
   if (gi) gi.checked = gitIgnoreFilterOn();
+  const ct = $('#settings-changes');
+  if (ct) ct.checked = changesTabEnabled();
   paintCost();
 }
 
@@ -3740,7 +3807,12 @@ function openSettings(tab = 'general') {
   }
   syncSettingsUi();
   // 服务端开关以服务端为准，打开面板时拉一次，避免多标签页显示过期状态。
-  loadSettings().then(syncSettingsUi).catch(() => {});
+  const changesBefore = changesTabEnabled();
+  loadSettings().then(() => {
+    syncSettingsUi();
+    // 另一个标签页改过开关时才动标签栏，避免把用户手动关掉的「变更」重新塞回来。
+    if (changesTabEnabled() !== changesBefore) applyChangesTabSetting();
+  }).catch(() => {});
   modal.hidden = false;
   switchSettingsTab(tab);
   // Focus the container, not a button: Safari treats script focus as
@@ -6193,6 +6265,13 @@ function wireUI() {
     const box = e.target;
     saveGitIgnoreFilter(box.checked).catch((err) => {
       box.checked = gitIgnoreFilterOn();
+      toast(err.message || '保存设置失败');
+    });
+  });
+  $('#settings-changes')?.addEventListener('change', (e) => {
+    const box = e.target;
+    saveChangesTab(box.checked).catch((err) => {
+      box.checked = changesTabEnabled();
       toast(err.message || '保存设置失败');
     });
   });

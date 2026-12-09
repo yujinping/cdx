@@ -898,6 +898,49 @@ func hasName(names []string, want string) bool {
 	return false
 }
 
+func TestChangesTabSetting(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	j := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ := j["settings"].(map[string]any)
+	if settings["changesTab"] != false {
+		t.Fatalf("默认 changesTab = %v", settings["changesTab"])
+	}
+	if settings["gitIgnoreFilter"] != true {
+		t.Fatalf("默认 gitIgnoreFilter = %v", settings["gitIgnoreFilter"])
+	}
+
+	// 只提交 changesTab 时不能把另一个开关顺手改掉。
+	saved := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"changesTab": true}, nil))
+	if saved["ok"] != true {
+		t.Fatalf("保存失败：%v", saved)
+	}
+	st, _ := saved["settings"].(map[string]any)
+	if st["changesTab"] != true || st["gitIgnoreFilter"] != true {
+		t.Fatalf("保存后 settings = %v", st)
+	}
+
+	// 再改 gitIgnoreFilter，changesTab 仍保持开启并一起落盘。
+	decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"gitIgnoreFilter": false}, nil))
+	j = decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ = j["settings"].(map[string]any)
+	if settings["changesTab"] != true || settings["gitIgnoreFilter"] != false {
+		t.Fatalf("持久化后 settings = %v", settings)
+	}
+
+	res := request(t, ts, "POST", "/api/settings", map[string]any{"changesTab": "yes"}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("非法 changesTab = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	res = request(t, ts, "POST", "/api/settings", map[string]any{}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("空设置 = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
 func TestGitIgnoreFilter(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

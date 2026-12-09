@@ -208,12 +208,13 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 // helpers agree on one value for the whole workspace.
 type AppSettings struct {
 	GitIgnoreFilter bool `json:"gitIgnoreFilter"`
+	ChangesTab      bool `json:"changesTab"`
 }
 
 func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settings.json") }
 
 // LoadSettings reads settings.json. A missing file, an unparsable one or a
-// missing key all mean "defaults", and the default is gitignore filtering on.
+// missing key all mean "defaults": gitignore filtering on, changes tab off.
 func (s *Store) LoadSettings() AppSettings {
 	st := AppSettings{GitIgnoreFilter: true}
 	raw, err := os.ReadFile(s.settingsFile())
@@ -222,12 +223,16 @@ func (s *Store) LoadSettings() AppSettings {
 	}
 	var parsed struct {
 		GitIgnoreFilter *bool `json:"gitIgnoreFilter"`
+		ChangesTab      *bool `json:"changesTab"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		return st
 	}
 	if parsed.GitIgnoreFilter != nil {
 		st.GitIgnoreFilter = *parsed.GitIgnoreFilter
+	}
+	if parsed.ChangesTab != nil {
+		st.ChangesTab = *parsed.ChangesTab
 	}
 	return st
 }
@@ -239,6 +244,7 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	payload, err := json.MarshalIndent(map[string]any{
 		"version":         1,
 		"gitIgnoreFilter": st.GitIgnoreFilter,
+		"changesTab":      st.ChangesTab,
 	}, "", "  ")
 	if err != nil {
 		return err

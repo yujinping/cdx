@@ -661,23 +661,38 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, statusOf(err), err.Error())
 		return
 	}
-	raw, ok := body["gitIgnoreFilter"]
-	if !ok {
-		fail(w, 400, "缺少 gitIgnoreFilter")
-		return
-	}
-	var on bool
-	if err := json.Unmarshal(raw, &on); err != nil {
-		fail(w, 400, "gitIgnoreFilter 必须是布尔值")
-		return
-	}
 	st := s.store.LoadSettings()
-	st.GitIgnoreFilter = on
+	changed := false
+	if raw, ok := body["gitIgnoreFilter"]; ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil {
+			fail(w, 400, "gitIgnoreFilter 必须是布尔值")
+			return
+		}
+		st.GitIgnoreFilter = on
+		changed = true
+	}
+	if raw, ok := body["changesTab"]; ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil {
+			fail(w, 400, "changesTab 必须是布尔值")
+			return
+		}
+		st.ChangesTab = on
+		changed = true
+	}
+	if !changed {
+		fail(w, 400, "缺少设置项")
+		return
+	}
 	if err := s.store.SaveSettings(st); err != nil {
 		fail(w, 500, "保存设置失败："+err.Error())
 		return
 	}
-	s.store.Audit("settings.update", map[string]any{"gitIgnoreFilter": on})
+	s.store.Audit("settings.update", map[string]any{
+		"gitIgnoreFilter": st.GitIgnoreFilter,
+		"changesTab":      st.ChangesTab,
+	})
 	sendJSON(w, 200, map[string]any{"ok": true, "settings": st})
 }
 
