@@ -25,6 +25,9 @@
   --radius: 10px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.45);
   --hover: rgba(255, 255, 255, 0.055);
+  /* 「当前项」高亮：侧栏当前会话与切换菜单的选中项共用，改一处两边一起变 */
+  --row-active: rgba(255, 255, 255, 0.045);
+  --row-active-border: transparent;
   --press: rgba(255, 255, 255, 0.1);
   --select: rgba(164, 139, 255, 0.28);
   --scroll-thumb: rgba(255, 255, 255, 0.16);
@@ -351,9 +354,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 .thread-item:hover { background: var(--panel-2); color: var(--text); }
 .thread-item.active {
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--row-active);
   color: var(--text);
-  border-color: transparent;
+  border-color: var(--row-active-border);
 }
 .thread-item .when { flex: none; color: var(--muted-2); font-size: 11px; font-variant-numeric: tabular-nums; }
 
@@ -889,10 +892,15 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   text-align: left;
   cursor: pointer;
 }
-.task-item:hover { background: var(--hover); border-left-color: var(--accent); }
-.task-item:focus-visible { outline: none; background: var(--hover); border-left-color: var(--accent); box-shadow: var(--ring); }
+.task-item:hover { background: var(--panel-2); }
+.task-item:focus-visible { outline: none; background: var(--panel-2); box-shadow: var(--ring); }
+/* 与左栏「当前会话」同款：中性底色、无左侧强调线 */
 .task-item.is-current,
-.task-item[aria-current="true"] { border-left-color: var(--accent); background: var(--accent-dim); }
+.task-item[aria-current="true"] {
+  background: var(--row-active);
+  border-color: var(--row-active-border);
+  color: var(--text);
+}
 .task-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .task-item-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-item-meta { font: 11px var(--mono); color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2608,7 +2616,10 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
 :root[data-theme="light"] .add-btn { background: #f0f3f6; color: #5f6873; }
 :root[data-theme="light"] .add-btn:hover { background: #e6eaef; color: #1b2027; }
 :root[data-theme="light"] .sopt select { color: #3b444f; }
-:root[data-theme="light"] .thread-item.active { background: #eceff3; border-color: #d5dbe2; }
+:root[data-theme="light"] {
+  --row-active: #eceff3;
+  --row-active-border: #d5dbe2;
+}
 :root[data-theme="light"] .badge { background: #fff; }
 :root[data-theme="light"] .modal,
 :root[data-theme="light"] .risk { background: #fff; }

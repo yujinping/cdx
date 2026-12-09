@@ -7618,7 +7618,9 @@ function bindAgentTabs() {
     e.stopPropagation();
     // 没有子智能体时菜单里只有「会话」一项，弹出来没有意义
     if (!taskMembers().length) return;
-    if (menuOpen()) closeTaskMenu(); else openTaskMenu();
+    // 鼠标点开不抢焦点（否则第一项会带焦点框，和侧栏高亮观感不一致）；
+    // 键盘触发（Enter / Space）的 click 事件 detail 为 0，就把焦点放进菜单
+    if (menuOpen()) closeTaskMenu(); else openTaskMenu({ focus: e.detail === 0 });
   });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown') return;
