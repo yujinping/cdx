@@ -5277,7 +5277,7 @@ function paintAgentTabs() {
   // 文字恒为「会话」：选中子智能体时不改文案，切换信息交给菜单与回放面包屑
   box.innerHTML = `<button type="button" class="agent-tab is-active" role="tab" data-act="tab-main"
       aria-selected="true" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
-      title="${has ? '切换主会话 / 子智能体' : '主智能体'}">
+      title="${has ? '切换会话 / 子智能体' : '会话'}">
       <span class="agent-tab-text">会话</span>${dot}<span class="agent-tab-caret" aria-hidden="true">›</span>
     </button>`;
   syncTopbarHeight();
@@ -5347,7 +5347,6 @@ function paintTaskMenu() {
       <span class="agent-dot" data-state="done" aria-hidden="true"></span>
       <span class="task-item-main">
         <span class="task-item-title">会话</span>
-        <span class="task-item-meta">主智能体</span>
       </span>
       <span class="task-item-state" data-state="done">${viewed ? '返回' : '当前'}</span>
     </button>`;
@@ -5485,14 +5484,14 @@ function paintAgentView() {
   }
   view.innerHTML = `<div class="av-bar">
       <nav class="av-crumb" aria-label="当前位置">
-        <button type="button" class="av-link" data-act="agent-back">主智能体</button>
+        <span class="av-crumb-root">会话</span>
         <span class="av-sep" aria-hidden="true">›</span>
         <span class="av-current" title="${esc(agentViewer.threadId)}">${esc(agentViewer.name || '子智能体')}</span>
       </nav>
       <span class="av-meta">${esc(agentViewStatusText(member))}</span>
       <span class="spacer"></span>
       <button type="button" class="mini" data-act="agent-refresh" title="重新读取本地会话">刷新</button>
-      <button type="button" class="mini" data-act="agent-back" title="返回主智能体（Esc）">返回</button>
+      <button type="button" class="mini" data-act="agent-back" title="返回会话（Esc）">返回</button>
     </div>
     <div class="av-body">${task}${answer}${body}</div>`;
 }
