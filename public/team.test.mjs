@@ -6,6 +6,7 @@ import {
   agentDisplayName, agentDepth, toolMeta, statusClass, statusLabel,
   reduceActivity, reduceCollab, teamSummary, sortMembers, durationText,
   reasoningView, isCommentary,
+  humanizeAgentPath, taskTitleOf, taskStatusOf, switchSummary, taskStateLabel,
 } from './team.js';
 
 test('camel 统一 snake / Pascal / camel', () => {
@@ -208,4 +209,81 @@ test('isCommentary 识别过程性回答', () => {
   assert.equal(isCommentary('partial_answer'), true);
   assert.equal(isCommentary('final_answer'), false);
   assert.equal(isCommentary(null), false);
+});
+
+
+/* ------------------------------------------------- 任务切换器（规格 §3/§4） */
+
+test('humanizeAgentPath：末段下划线转空格，去掉路径根', () => {
+  assert.equal(humanizeAgentPath('/root/count_files'), 'count files');
+  assert.equal(humanizeAgentPath('count_files'), 'count files');
+  assert.equal(humanizeAgentPath('/root/smoke_a/child'), 'child');
+  assert.equal(humanizeAgentPath(''), '');
+  assert.equal(humanizeAgentPath(null), '');
+});
+
+test('taskTitleOf：prompt 首行 → 昵称 → humanize 路径 → 短 id', () => {
+  const base = { name: 'Raman', agentPath: '/root/count_files', threadId: 'abcdef1234' };
+  assert.equal(taskTitleOf({ ...base, prompt: '## 统计当前目录的文件数量\n细节' }), '统计当前目录的文件数量');
+  assert.equal(taskTitleOf({ ...base, prompt: '- 读取 multi_agent_v2 并发上限' }), '读取 multi_agent_v2 并发上限');
+  assert.equal(taskTitleOf({ ...base, prompt: '1. 先跑测试' }), '先跑测试');
+  assert.equal(taskTitleOf({ ...base, prompt: '**加粗**开头' }), '加粗开头');
+  assert.equal(taskTitleOf({ ...base, prompt: '   ' }), 'Raman');
+  assert.equal(taskTitleOf(base), 'Raman');
+  assert.equal(taskTitleOf({ agentPath: '/root/count_files', threadId: 'abcdef1234' }), 'count files');
+  assert.equal(taskTitleOf({ threadId: 'abcdef1234' }), 'abcdef12');
+  assert.equal(taskTitleOf({}), '子智能体');
+  assert.equal(taskTitleOf({ prompt: 'x'.repeat(40) }), 'x'.repeat(28) + '…');
+});
+
+test('taskStatusOf：五态归并，等待中来自 activeFlags', () => {
+  assert.equal(taskStatusOf({ status: 'pendingInit' }), 'pending');
+  assert.equal(taskStatusOf({ status: 'running' }), 'running');
+  assert.equal(taskStatusOf({ status: 'inProgress' }), 'running');
+  assert.equal(taskStatusOf({ status: 'running' }, ['waitingOnApproval']), 'waiting');
+  assert.equal(taskStatusOf({ status: 'running' }, ['waitingOnUserInput']), 'waiting');
+  assert.equal(taskStatusOf({ status: 'running' }, ['other']), 'running');
+  assert.equal(taskStatusOf({ status: 'completed' }, ['waitingOnApproval']), 'done');
+  assert.equal(taskStatusOf({ status: 'failed' }), 'failed');
+  assert.equal(taskStatusOf({ status: 'errored' }), 'failed');
+  assert.equal(taskStatusOf({ status: 'interrupted' }), 'interrupted');
+  assert.equal(taskStatusOf({ status: 'shutdown' }), 'interrupted');
+  assert.equal(taskStatusOf(null), 'pending');
+  assert.equal(taskStatusOf({}), 'running');
+});
+
+test('switchSummary：进行中计数与整体语气', () => {
+  const m = (status) => ({ status });
+  const s1 = switchSummary([m('running'), m('completed')]);
+  assert.deepEqual(s1, { total: 2, active: 1, failed: 0, allDone: false, tone: 'live' });
+  const s2 = switchSummary([m('completed'), m('failed')]);
+  assert.deepEqual(s2, { total: 2, active: 0, failed: 1, allDone: true, tone: 'failed' });
+  const s3 = switchSummary([m('completed'), m('interrupted')]);
+  assert.deepEqual(s3, { total: 2, active: 0, failed: 0, allDone: true, tone: 'done' });
+  assert.deepEqual(switchSummary([]), { total: 0, active: 0, failed: 0, allDone: true, tone: 'done' });
+  assert.deepEqual(switchSummary(null), { total: 0, active: 0, failed: 0, allDone: true, tone: 'done' });
+});
+
+
+test('taskStateLabel：五态文案', () => {
+  assert.equal(taskStateLabel('pending'), '未开始');
+  assert.equal(taskStateLabel('running'), '进行中');
+  assert.equal(taskStateLabel('waiting'), '等待中');
+  assert.equal(taskStateLabel('done'), '已结束');
+  assert.equal(taskStateLabel('failed'), '已结束 · 失败');
+  assert.equal(taskStateLabel('interrupted'), '已结束 · 中断');
+});
+
+test('reduceCollab：协作卡片的 prompt 落到每个接收者，后续无 prompt 不清空', () => {
+  const members = new Map();
+  reduceCollab(members, {
+    receiverThreadIds: ['a', 'b'],
+    prompt: '统计当前目录的文件数量',
+    agentsStates: { a: 'pending_init', b: 'pending_init' },
+  }, 1);
+  assert.equal(members.get('a').prompt, '统计当前目录的文件数量');
+  assert.equal(members.get('b').prompt, '统计当前目录的文件数量');
+  reduceCollab(members, { receiverThreadIds: ['a'], status: 'inProgress', agentsStates: { a: { status: 'running' } } }, 2);
+  assert.equal(members.get('a').prompt, '统计当前目录的文件数量');
+  assert.equal(members.get('a').status, 'running');
 });

@@ -229,6 +229,14 @@ export function reduceCollab(members, item, now = 0) {
     if (!member.startedAt && (item.startedAtMs || now)) member.startedAt = item.startedAtMs || now;
     members.set(threadId, member);
   }
+  // 协作卡片上的任务描述落到每个接收者：子线程记录里没有 spawn prompt，
+  // 任务切换器的标题只能从这里取（规格 task-switcher §4）。
+  if (item.prompt) {
+    for (const threadId of ids) {
+      const m = members.get(threadId);
+      if (m) m.prompt = String(item.prompt);
+    }
+  }
   return members;
 }
 
@@ -281,4 +289,83 @@ export function isCommentary(phase) {
 /** 从 agentsStates 里取某个成员的最终回报文本。 */
 export function memberMessage(members, threadId) {
   return members.get(threadId)?.message || '';
+}
+
+
+/* ------------------------------------------------- 任务切换器（规格 §3/§4） */
+
+/** 任务标题长度上限（含省略号前的内容）。 */
+export const TASK_TITLE_MAX = 28;
+
+/** `/root/count_files` → `count files`。 */
+export function humanizeAgentPath(agentPath) {
+  const segs = String(agentPath || '').split('/').filter(Boolean);
+  const last = segs.length ? segs[segs.length - 1] : '';
+  return last.replace(/_/g, ' ').trim();
+}
+
+function stripTitleMarks(line) {
+  return String(line || '')
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^[>\-*+]\s+/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .replace(/\*\*|__|`/g, '')
+    .trim();
+}
+
+/** 任务标题：prompt 首行 → 昵称 → agentPath 末段 humanize → 线程短 id。 */
+export function taskTitleOf(member, fallback = '') {
+  const m = member || {};
+  const first = String(m.prompt || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  let title = first ? stripTitleMarks(first) : '';
+  if (!title && m.name) title = String(m.name).trim();
+  if (!title) title = humanizeAgentPath(m.agentPath);
+  if (!title && m.threadId) title = String(m.threadId).slice(0, 8);
+  if (!title) title = fallback || '子智能体';
+  return title.length > TASK_TITLE_MAX ? title.slice(0, TASK_TITLE_MAX) + '…' : title;
+}
+
+/** 五态归并：pending / running / waiting / done / failed / interrupted。
+ *  waiting 只在子线程真的在等审批或输入时出现（来自 thread.status.activeFlags）。 */
+export function taskStatusOf(member, flags) {
+  if (!member) return 'pending';
+  const s = camel(String(member.status || ''));
+  if (s === 'pendingInit' || s === 'pending') return 'pending';
+  if (s === 'completed') return 'done';
+  if (s === 'failed' || s === 'errored' || s === 'notFound') return 'failed';
+  if (s === 'interrupted' || s === 'shutdown') return 'interrupted';
+  const list = Array.isArray(flags) ? flags : [];
+  if (list.includes('waitingOnApproval') || list.includes('waitingOnUserInput')) return 'waiting';
+  return 'running';
+}
+
+/** 状态展示词（文字 + 颜色双编码，颜色在 CSS 里按 data-state 给）。 */
+export function taskStateLabel(state) {
+  return ({
+    pending: '未开始',
+    running: '进行中',
+    waiting: '等待中',
+    done: '已结束',
+    failed: '已结束 · 失败',
+    interrupted: '已结束 · 中断',
+  })[state] || '进行中';
+}
+
+/** 触发器汇总：进行中数量、失败数量与整体语气（live / failed / done）。 */
+export function switchSummary(members) {
+  const list = Array.isArray(members) ? members : [];
+  let active = 0;
+  let failed = 0;
+  for (const m of list) {
+    const st = taskStatusOf(m, m && m.activeFlags);
+    if (st === 'running' || st === 'waiting' || st === 'pending') active++;
+    else if (st === 'failed') failed++;
+  }
+  return {
+    total: list.length,
+    active,
+    failed,
+    allDone: active === 0,
+    tone: active > 0 ? 'live' : (failed > 0 ? 'failed' : 'done'),
+  };
 }

@@ -10,6 +10,7 @@ import {
   normalizeThreadItem, isTeamItem, agentDisplayName, agentDepth, toolMeta,
   statusClass, statusLabel, memberStatusLabel, reduceActivity, reduceCollab,
   teamSummary, sortMembers, durationText, reasoningView, isCommentary,
+  taskTitleOf, taskStatusOf, taskStateLabel, switchSummary,
 } from './team.js';
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
 import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
@@ -2017,7 +2018,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
 
   state.threadId = id;
   state.turnId = null;
-  loadArtifactTurns(id);
+  loadArtifactTurns(id, { paint: false });
   state.title = threadLabel(thread);
   state.usage = LS.get('usage:' + id, null) || null;
   loadTurnCost(id);
@@ -2052,13 +2053,14 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
 }
 
 function newThread(clearStorage = true) {
+  clearTaskFlags();
   if (state.queue.length) {
     state.queue = [];
     paintQueue();
   }
   state.threadId = null;
   state.turnId = null;
-  loadArtifactTurns('');
+  loadArtifactTurns('', { paint: false });
   state.mergeSig = '';
   state.running = false;
   state.awaiting = false;
@@ -2067,6 +2069,7 @@ function newThread(clearStorage = true) {
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
+  paintArtifactDock();
   state.historyTurns = [];
   state.historyLimit = HISTORY_PAGE_TURNS;
   state.historyStart = 0;
@@ -4203,6 +4206,7 @@ function relinkTurnArtifacts(turnId) {
 const ARTIFACT_CHIP_MAX = 5;
 
 const artDock = {
+  threadId: '',        // 当前装载的会话，异步收尾时据此判断是否已被切走
   turns: [],           // 持久化回合 { turnId, at, paths }，新在前
   byTurn: new Map(),   // turnId -> Set(abs)
   job: null,           // { turnId, cwd, p }：回合开始时拍的 git 快照
@@ -4217,14 +4221,14 @@ function rebuildArtifactIndex() {
 }
 
 /** 切会话时装载该会话的产物回合；新会话传空串即清空。 */
-function loadArtifactTurns(id) {
+function loadArtifactTurns(id, { paint = true } = {}) {
+  artDock.threadId = id || '';
   artDock.turns = parseArtifactTurns(id ? LS.get(artStorageKey(id), []) : []);
   artDock.job = null;
   artDock.expand = false;
   rebuildArtifactIndex();
   artifactVersion++;
-  paintArtifactDock();
-  paintArtifactDialog();
+  if (paint) { paintArtifactDock(); paintArtifactDialog(); }
 }
 
 /** 回合开始：拍 S0。失败（非 git 仓库 / 未装 git）就整轮退回 fileChange。 */
@@ -4240,6 +4244,7 @@ function startArtifactTurn(turnId) {
 /** 回合结束：用 S1 差分出产物，写坞 + 持久化。没有本回合的 S0 就跳过 git 来源。 */
 async function finishArtifactTurn(turnId) {
   const job = artDock.job;
+  const owner = artDock.threadId;
   if (!turnId || !job || job.turnId !== turnId || job.cwd !== state.cwd) return;
   artDock.job = null;
   const before = await job.p;
@@ -4249,6 +4254,7 @@ async function finishArtifactTurn(turnId) {
     after = snapshotGitFiles(await api('/api/git/status?cwd=' + encodeURIComponent(state.cwd)));
   } catch { after = null; }
   if (!after) return;
+  if (artDock.threadId !== owner) return; // 期间切换了会话，丢弃这次结果
   const produced = diffGitArtifacts(before, after, state.cwd);
   if (!produced.length) return; // 本轮没有新产物：坞保持上一轮内容（规格 §3.1）
   artDock.turns = pushArtifactTurn(artDock.turns, {
@@ -4836,7 +4842,7 @@ function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false
   }
   invalidateRailPositions();
   scheduleRailRender();
-  paintTeamBar();
+  paintTeamSwitch();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -4927,7 +4933,7 @@ function mergeFromThread(thread) {
   updateTurnCount();
   invalidateRailPositions();
   scheduleRailRender();
-  paintTeamBar();
+  paintTeamSwitch();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -5139,7 +5145,7 @@ function paintTeam(block, force = false) {
     ${open ? `<div class="team-body">${rows ? `<div class="agent-rows">${rows}</div>` : ''}${cards ? `<div class="team-cards">${cards}</div>` : ''}</div>` : ''}
   </div>`;
   paintTeamStat();
-  paintTeamBar();
+  paintTeamSwitch();
 }
 
 function activeTeamCount() {
@@ -5204,41 +5210,136 @@ function taskPromptFor(threadId) {
   return '';
 }
 
-function paintTeamBar() {
-  const bar = $('#team-bar');
-  if (!bar) return;
-  const members = allTeamMembers();
+/** 子智能体任务切换器（规格 subagent-task-switcher §3/§4/§5）。
+ *  触发器常驻 topbar；菜单里每个任务一行：状态点 + 标题 + 进度。 */
+
+const taskFlags = new Map();   // threadId -> thread.status.activeFlags
+let taskPollTimer = 0;
+
+function switchOpen() { return isOpen('teamswitch', false); }
+
+function setSwitchOpen(v) {
+  openState.set('teamswitch', v);
+  paintTeamSwitch();
+  if (v) {
+    const first = $('#team-switch .task-item');
+    if (first) first.focus();
+  }
+}
+
+/** 带任务标题与实时标志的成员列表。 */
+function taskMembers() {
+  return allTeamMembers().map((m) => ({
+    ...m,
+    activeFlags: taskFlags.get(m.threadId) || [],
+    taskTitle: taskTitleOf({ ...m, prompt: m.prompt || taskPromptFor(m.threadId) }),
+  }));
+}
+
+function taskStateOf(member) {
+  return taskStatusOf(member, taskFlags.get(member.threadId));
+}
+
+function taskProgressText(member, state) {
+  const start = Number(member.startedAt) || 0;
+  const end = Number(member.endedAt) || 0;
+  if (state === 'pending') return '等待启动';
+  if (state === 'waiting') return '等待确认';
+  if (state === 'running') {
+    const dur = start ? durationText(Date.now() - start) : '';
+    return dur ? `进行中 · ${dur}` : '进行中';
+  }
+  const dur = start && end > start ? durationText(end - start) : '';
+  return dur ? `用时 ${dur}` : '';
+}
+
+function paintTeamSwitch() {
+  const box = $('#team-switch');
+  if (!box) return;
+  const members = taskMembers();
   if (!members.length) {
-    bar.hidden = true;
-    bar.innerHTML = '';
+    box.hidden = true;
+    box.innerHTML = '';
     return;
   }
-  const collapsed = isOpen('teambar', false);
-  const running = members.filter((m) => m.status === 'running' || m.status === 'pendingInit').length;
-  bar.hidden = false;
-  bar.dataset.collapsed = collapsed ? '1' : '0';
-  bar.classList.toggle('live', running > 0);
+  const states = members.map((m) => taskStateOf(m));
+  const summary = switchSummary(members.map((m) => ({ ...m, _state: taskStateOf(m) })));
+  const open = switchOpen();
+  const viewed = agentViewer.open ? members.find((m) => m.threadId === agentViewer.threadId) : null;
 
-  const items = members.map((m) => {
-    const st = m.status || 'running';
-    const name = agentDisplayName({ nickname: m.name, agentPath: m.agentPath, threadId: m.threadId });
+  let text = `${summary.total} 个任务`;
+  if (viewed) {
+    const st = taskStateOf(viewed);
+    text = `${viewed.taskTitle} · ${taskStateLabel(st)}`;
+  } else if (summary.active > 0) {
+    text = `${summary.total} 个任务 · ${summary.active} 进行中`;
+  } else {
+    text = `${summary.total} 个任务 · ${summary.failed > 0 ? '有失败' : '已结束'}`;
+  }
+  const tone = viewed ? (['running', 'waiting', 'pending'].includes(taskStateOf(viewed)) ? 'live' : (taskStateOf(viewed) === 'failed' ? 'failed' : 'done')) : summary.tone;
+  const doneCount = states.filter((s) => s === 'done' || s === 'failed' || s === 'interrupted').length;
+
+  const items = members.map((m, i) => {
+    const st = states[i];
     const active = agentViewer.open && agentViewer.threadId === m.threadId;
-    const dur = Number(m.endedAt) > Number(m.startedAt) ? durationText(Number(m.endedAt) - Number(m.startedAt)) : '';
-    const state = `${memberStatusLabel(st)}${dur ? ` · ${dur}` : ''}`;
-    return `<button type="button" class="tb-item${active ? ' active' : ''}" data-act="agent-open"
-      data-thread="${esc(m.threadId || '')}" data-name="${esc(name)}"
-      data-status="${esc(st)}" aria-current="${active ? 'true' : 'false'}"
-      title="${esc(name)} · ${esc(state)}">
-      <span class="agent-dot" data-status="${esc(st)}" aria-hidden="true"></span>
-      <span class="tb-name">${esc(name)}</span>
-      <span class="tb-state">${esc(state)}</span>
+    const progress = taskProgressText(m, st);
+    return `<button type="button" role="menuitem" class="task-item" data-act="agent-open"
+      data-thread="${esc(m.threadId || '')}" data-name="${esc(m.taskTitle)}"
+      data-state="${esc(st)}" aria-current="${active ? 'true' : 'false'}"
+      title="${esc(m.taskTitle)}">
+      <span class="agent-dot" data-status="${esc(m.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
+      <span class="task-item-main">
+        <span class="task-item-title">${esc(m.taskTitle)}</span>
+        <span class="task-item-meta">${esc(progress)}</span>
+      </span>
+      <span class="task-item-state" data-state="${esc(st)}">${esc(taskStateLabel(st))}</span>
     </button>`;
   }).join('');
 
-  bar.innerHTML = `<span class="tb-label"><span class="tb-label-dot" aria-hidden="true"></span>团队 ${members.length}</span>
-    <div class="tb-items" role="list">${items}</div>
-    <button type="button" class="tb-collapse" data-act="teambar-toggle" aria-expanded="${!collapsed}"
-      title="${collapsed ? '展开团队栏' : '收起团队栏'}">${collapsed ? '展开' : '收起'}</button>`;
+  box.hidden = false;
+  box.dataset.tone = tone;
+  box.innerHTML = `<button type="button" class="task-trigger" data-act="task-toggle"
+      aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}"
+      title="子智能体任务（Alt+T）">
+      <span class="task-dot" aria-hidden="true"></span>
+      <span class="task-trigger-text">${esc(text)}</span>
+      <span class="task-caret" aria-hidden="true">⌄</span>
+    </button>
+    <div class="task-menu" role="menu" aria-label="子智能体任务" ${open ? '' : 'hidden'}>
+      <div class="task-menu-head">
+        <span>子智能体任务</span>
+        <span class="task-menu-count">${doneCount} / ${summary.total}</span>
+      </div>
+      ${items}
+    </div>`;
+  scheduleTaskPoll();
+}
+
+/** 菜单打开且还有在跑的任务时，每 5s 读一次 activeFlags（不拉 turns）。 */
+function scheduleTaskPoll() {
+  if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
+  if (!switchOpen()) return;
+  const live = taskMembers().filter((m) => ['running', 'waiting'].includes(taskStateOf(m)));
+  if (!live.length) return;
+  taskPollTimer = setTimeout(async () => {
+    taskPollTimer = 0;
+    if (!switchOpen()) return;
+    const ids = taskMembers().filter((m) => ['running', 'waiting'].includes(taskStateOf(m))).map((m) => m.threadId);
+    await Promise.all(ids.map(async (threadId) => {
+      try {
+        const res = await rpc('thread/read', { threadId });
+        const flags = res?.thread?.status?.activeFlags || [];
+        taskFlags.set(threadId, flags);
+      } catch { /* 读不到就保持原状 */ }
+    }));
+    paintTeamSwitch();
+  }, 5000);
+}
+
+/** 回到主智能体或切换会话时清掉等待标志，避免状态粘住。 */
+function clearTaskFlags() {
+  taskFlags.clear();
+  if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
 }
 
 function agentViewStatusText(member) {
@@ -5333,7 +5434,7 @@ async function refreshAgentView() {
   }
   agentViewer.loading = false;
   paintAgentView();
-  paintTeamBar();
+  paintTeamSwitch();
   scheduleAgentPoll();
 }
 
@@ -5354,7 +5455,7 @@ function openAgentView(threadId, name) {
   const messages = $('#messages');
   if (messages) messages.hidden = true;
   paintAgentView();
-  paintTeamBar();
+  paintTeamSwitch();
   refreshAgentView();
 }
 
@@ -5367,7 +5468,7 @@ function closeAgentView() {
   if (view) { view.hidden = true; view.innerHTML = ''; }
   const messages = $('#messages');
   if (messages) messages.hidden = false;
-  paintTeamBar();
+  paintTeamSwitch();
   if (state.nearBottom) scrollToBottom();
 }
 
@@ -7349,6 +7450,52 @@ function closeLightbox() {
   resetLightbox();
 }
 
+/** 任务切换器的事件绑定：触发器、菜单、键盘、外点关闭、Alt+T。 */
+function bindTeamSwitch() {
+  const box = $('#team-switch');
+  if (!box) return;
+  box.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'task-toggle') { setSwitchOpen(!switchOpen()); return; }
+    const item = e.target.closest('[data-act="agent-open"]');
+    if (item) {
+      openState.set('teamswitch', false);
+      paintTeamSwitch();
+      openAgentView(item.dataset.thread, item.dataset.name);
+    }
+  });
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (!switchOpen()) return;
+      e.preventDefault();
+      setSwitchOpen(false);
+      box.querySelector('.task-trigger')?.focus();
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const items = [...box.querySelectorAll('.task-item')];
+    if (!items.length) return;
+    e.preventDefault();
+    const i = items.indexOf(document.activeElement);
+    const next = i < 0 ? items[0]
+      : items[Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+    next.focus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!e.altKey || (e.key !== 't' && e.key !== 'T')) return;
+    if (e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
+    const boxEl = $('#team-switch');
+    if (!boxEl || boxEl.hidden) return;
+    e.preventDefault();
+    setSwitchOpen(!switchOpen());
+  });
+  document.addEventListener('click', (e) => {
+    if (!switchOpen()) return;
+    if (e.target.closest('#team-switch')) return;
+    setSwitchOpen(false);
+  });
+}
+
 function wireUI() {
   const input = $('#input');
   const quotePop = $('#quote-pop');
@@ -7466,16 +7613,7 @@ function wireUI() {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
   bindArtifactDock();
-  $('#team-bar').addEventListener('click', (e) => {
-    const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'teambar-toggle') {
-      openState.set('teambar', !isOpen('teambar', false));
-      paintTeamBar();
-      return;
-    }
-    const open = e.target.closest('[data-act="agent-open"]');
-    if (open) openAgentView(open.dataset.thread, open.dataset.name);
-  });
+  bindTeamSwitch();
   $('#agent-view').addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'agent-back') { closeAgentView(); return; }
