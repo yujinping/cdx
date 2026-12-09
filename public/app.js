@@ -16,6 +16,9 @@ import {
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
 import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
 import {
+  clampPan, zoomAt, panBounds, pinchScale, distance, midpoint,
+} from './zoom.js';
+import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
   sortArtifactsForDock, artifactKindRank, pushArtifactTurn, parseArtifactTurns,
@@ -3354,7 +3357,10 @@ function renderFileViewBody(tab, text) {
     const img = document.createElement('img');
     img.className = 'fp-file-img';
     img.alt = '';
+    img.title = '点击全屏预览（可双指缩放）';
     img.src = withBase('/api/image?path=' + encodeURIComponent(tab.path));
+    // 右栏太窄，点击直接进全屏预览，复用 lightbox 的缩放手势
+    img.addEventListener('click', () => openLightbox(img.src));
     img.addEventListener('error', () => {
       // 图片被删除 / 工作区外 / 超限时右栏只会静默破图，这里补错误页与「打开方式」。
       if (seq !== viewRenderSeq) return;
@@ -7510,7 +7516,18 @@ function applyQuote() {
 
 /* ------------------------------------------------------------------ wiring */
 
-const lightboxView = { scale: 1, x: 0, y: 0, drag: null, draggedAt: 0 };
+const lightboxView = {
+  scale: 1,
+  x: 0,
+  y: 0,
+  pointers: new Map(),   // pointerId -> { x, y }（client 坐标）
+  pinch: null,           // 双指手势起点：{ scale, dist }
+  lastMid: null,         // 上一帧两指中点
+  lastClient: null,      // 单指平移的上一个点
+  downAt: null,          // 手指落点，用于判定「轻点」
+  moved: 0,              // 本次手势最大位移，>6px 不算轻点
+  draggedAt: 0,          // 最近一次手势结束时间
+};
 
 function paintLightbox() {
   const box = $('#lightbox');
@@ -7519,14 +7536,50 @@ function paintLightbox() {
   img.style.transform = `translate(${lightboxView.x}px, ${lightboxView.y}px) scale(${lightboxView.scale})`;
   box.classList.toggle('zoomed', lightboxView.scale > 1.001);
   box.dataset.zoom = `${Math.round(lightboxView.scale * 100)}%`;
-  img.style.cursor = lightboxView.scale <= 1.001 ? 'zoom-out' : (lightboxView.drag ? 'grabbing' : 'grab');
+  img.style.cursor = lightboxView.scale <= 1.001
+    ? 'zoom-out'
+    : (lightboxView.pointers.size ? 'grabbing' : 'grab');
+}
+
+/** client 坐标 → 相对预览区中心的坐标（与 zoom.js 的 anchor 约定一致）。 */
+function lightboxAnchor(clientX, clientY) {
+  const r = $('#lightbox')?.getBoundingClientRect();
+  if (!r) return { x: 0, y: 0 };
+  return { x: clientX - (r.left + r.width / 2), y: clientY - (r.top + r.height / 2) };
+}
+
+function lightboxBounds(view = lightboxView) {
+  const box = $('#lightbox');
+  const img = box?.querySelector('img');
+  if (!box || !img) return { maxX: 0, maxY: 0 };
+  return panBounds({
+    width: img.offsetWidth,
+    height: img.offsetHeight,
+    scale: view.scale,
+    viewW: box.clientWidth,
+    viewH: box.clientHeight,
+  });
+}
+
+/** 写入视图并夹住平移；所有缩放/拖动都走这里。 */
+function applyLightboxView(next) {
+  const v = clampPan(next, lightboxBounds(next));
+  lightboxView.scale = v.scale;
+  lightboxView.x = v.x;
+  lightboxView.y = v.y;
+  paintLightbox();
 }
 
 function resetLightbox() {
   lightboxView.scale = 1;
   lightboxView.x = 0;
   lightboxView.y = 0;
-  lightboxView.drag = null;
+  lightboxView.pointers.clear();
+  lightboxView.pinch = null;
+  lightboxView.lastMid = null;
+  lightboxView.lastClient = null;
+  lightboxView.downAt = null;
+  lightboxView.moved = 0;
   paintLightbox();
 }
 
@@ -7535,6 +7588,7 @@ function openLightbox(src) {
   const img = box?.querySelector('img');
   if (!box || !img) return;
   img.src = src;
+  img.addEventListener('load', () => { if (!box.hidden) paintLightbox(); }, { once: true });
   resetLightbox();
   box.hidden = false;
 }
@@ -8124,61 +8178,105 @@ function wireUI() {
 
   $('#approvals').addEventListener('click', (e) => handleApprovalClick(e).catch((err) => toast(err.message)));
 
-  // lightbox
+  // lightbox：滚轮（桌面）+ 双指捏合/单指平移（移动）
   const lightbox = $('#lightbox');
   const lightboxImg = lightbox.querySelector('img');
+
   lightbox.addEventListener('wheel', (e) => {
     if (lightbox.hidden) return;
     e.preventDefault();
-    const rect = lightbox.getBoundingClientRect();
-    const px = e.clientX - (rect.left + rect.width / 2);
-    const py = e.clientY - (rect.top + rect.height / 2);
-    const prev = lightboxView.scale;
-    const next = Math.max(1, Math.min(8, prev * Math.exp(-e.deltaY * 0.0015)));
-    if (Math.abs(next - prev) < 0.001) return;
-    if (next <= 1.001) {
-      lightboxView.scale = 1;
-      lightboxView.x = 0;
-      lightboxView.y = 0;
-    } else {
-      lightboxView.x = px - ((px - lightboxView.x) / prev) * next;
-      lightboxView.y = py - ((py - lightboxView.y) / prev) * next;
-      lightboxView.scale = next;
-    }
-    paintLightbox();
+    const anchor = lightboxAnchor(e.clientX, e.clientY);
+    const next = lightboxView.scale * Math.exp(-e.deltaY * 0.0015);
+    applyLightboxView(zoomAt(lightboxView, anchor, next));
   }, { passive: false });
 
   lightbox.addEventListener('pointerdown', (e) => {
-    if (lightbox.hidden || lightboxView.scale <= 1.001 || e.target !== lightboxImg) return;
-    e.preventDefault();
-    lightboxView.drag = {
-      id: e.pointerId, sx: e.clientX, sy: e.clientY,
-      x: lightboxView.x, y: lightboxView.y, moved: false,
-    };
-    lightbox.setPointerCapture?.(e.pointerId);
+    if (lightbox.hidden) return;
+    lightboxView.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { lightbox.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+    if (lightboxView.pointers.size === 1) {
+      lightboxView.downAt = { x: e.clientX, y: e.clientY };
+      lightboxView.moved = 0;
+      lightboxView.lastClient = { x: e.clientX, y: e.clientY };
+      lightboxView.pinch = null;
+      lightboxView.lastMid = null;
+    } else if (lightboxView.pointers.size === 2) {
+      const [a, b] = [...lightboxView.pointers.values()];
+      lightboxView.pinch = { scale: lightboxView.scale, dist: distance(a, b) };
+      lightboxView.lastMid = midpoint(a, b);
+      lightboxView.lastClient = null;
+      lightboxView.moved = Math.max(lightboxView.moved, 10); // 双指一律算手势
+    }
     paintLightbox();
   });
+
   lightbox.addEventListener('pointermove', (e) => {
-    const d = lightboxView.drag;
-    if (!d || d.id !== e.pointerId) return;
-    const dx = e.clientX - d.sx;
-    const dy = e.clientY - d.sy;
-    if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-    lightboxView.x = d.x + dx;
-    lightboxView.y = d.y + dy;
-    paintLightbox();
+    if (lightbox.hidden) return;
+    if (!lightboxView.pointers.has(e.pointerId)) return;
+    lightboxView.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (lightboxView.downAt) {
+      const d = Math.hypot(e.clientX - lightboxView.downAt.x, e.clientY - lightboxView.downAt.y);
+      if (d > lightboxView.moved) lightboxView.moved = d;
+    }
+    if (lightboxView.pointers.size >= 2 && lightboxView.pinch && lightboxView.lastMid) {
+      const [a, b] = [...lightboxView.pointers.values()];
+      const dist = distance(a, b);
+      const mid = midpoint(a, b);
+      const nextScale = pinchScale(lightboxView.pinch.scale, lightboxView.pinch.dist, dist);
+      let view = zoomAt(lightboxView, lightboxAnchor(mid.x, mid.y), nextScale);
+      // 中点移动 = 平移：手指整体挪动时图片跟着走
+      view = {
+        ...view,
+        x: view.x + (mid.x - lightboxView.lastMid.x),
+        y: view.y + (mid.y - lightboxView.lastMid.y),
+      };
+      lightboxView.lastMid = mid;
+      applyLightboxView(view);
+      return;
+    }
+    if (lightboxView.pointers.size === 1 && lightboxView.scale > 1.001 && lightboxView.lastClient) {
+      const dx = e.clientX - lightboxView.lastClient.x;
+      const dy = e.clientY - lightboxView.lastClient.y;
+      lightboxView.lastClient = { x: e.clientX, y: e.clientY };
+      applyLightboxView({ scale: lightboxView.scale, x: lightboxView.x + dx, y: lightboxView.y + dy });
+    } else {
+      lightboxView.lastClient = { x: e.clientX, y: e.clientY };
+    }
   });
-  const endLightboxDrag = (e) => {
-    const d = lightboxView.drag;
-    if (!d || d.id !== e.pointerId) return;
-    if (d.moved) lightboxView.draggedAt = performance.now();
-    lightboxView.drag = null;
-    if (lightbox.hasPointerCapture?.(e.pointerId)) lightbox.releasePointerCapture(e.pointerId);
-    paintLightbox();
+
+  const endLightboxPointer = (e) => {
+    if (!lightboxView.pointers.has(e.pointerId)) return;
+    lightboxView.pointers.delete(e.pointerId);
+    try {
+      if (lightbox.hasPointerCapture?.(e.pointerId)) lightbox.releasePointerCapture(e.pointerId);
+    } catch { /* 忽略 */ }
+    if (lightboxView.pointers.size === 1) {
+      // 双指变单指：以剩下那根手指为新锚点继续平移，避免跳变
+      const [p] = [...lightboxView.pointers.values()];
+      lightboxView.pinch = { scale: lightboxView.scale, dist: 0 };
+      lightboxView.lastMid = null;
+      lightboxView.lastClient = { x: p.x, y: p.y };
+      return;
+    }
+    if (lightboxView.pointers.size === 0) {
+      lightboxView.pinch = null;
+      lightboxView.lastMid = null;
+      lightboxView.lastClient = null;
+      lightboxView.downAt = null;
+      if (lightboxView.moved > 6) lightboxView.draggedAt = performance.now();
+      if (lightboxView.scale <= 1.001) {
+        lightboxView.scale = 1;
+        lightboxView.x = 0;
+        lightboxView.y = 0;
+      }
+      paintLightbox();
+    }
   };
-  lightbox.addEventListener('pointerup', endLightboxDrag);
-  lightbox.addEventListener('pointercancel', endLightboxDrag);
+  lightbox.addEventListener('pointerup', endLightboxPointer);
+  lightbox.addEventListener('pointercancel', endLightboxPointer);
+
   lightbox.addEventListener('click', (e) => {
+    if (lightboxView.moved > 6) return;                              // 手势后不关闭
     if (performance.now() - lightboxView.draggedAt < 250) return;
     if (lightboxView.scale > 1.001 && e.target === lightboxImg) return;
     closeLightbox();
@@ -8189,6 +8287,12 @@ function wireUI() {
       resetLightbox();
     }
   });
+  // 双指手势默认会被浏览器拿去缩放页面；遮罩层用 CSS touch-action: none 拦掉，
+  // 这里再兜一层，避免手势过程中的滚动/回弹干扰。
+  lightbox.addEventListener('touchmove', (e) => {
+    if (lightbox.hidden) return;
+    e.preventDefault();
+  }, { passive: false });
   lightboxImg.addEventListener('dragstart', (e) => e.preventDefault());
 
   // mobile

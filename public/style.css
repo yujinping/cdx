@@ -2150,6 +2150,9 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   background: rgba(0, 0, 0, 0.82);
   padding: 24px;
   cursor: zoom-out;
+  /* 整层不参与页面滚动/缩放：双指手势交给 Pointer Events 处理 */
+  touch-action: none;
+  overscroll-behavior: none;
 }
 .lightbox[hidden] { display: none; }
 .lightbox img {
@@ -2910,7 +2913,7 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 .fp-view-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 28px; }
 .fp-file-md { font-size: 13px; line-height: 1.65; color: var(--text-dim); }
 .fp-file-md p { margin: 0 0 10px; }
-.fp-file-img { display: block; max-width: 100%; border-radius: 8px; }
+.fp-file-img { display: block; max-width: 100%; border-radius: 8px; cursor: zoom-in; }
 .fp-file-src {
   margin: 0; font: 12.5px/1.65 var(--mono); color: var(--text-dim);
   white-space: pre-wrap; word-break: break-word; tab-size: 2;
