@@ -2561,7 +2561,8 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .settings-btn:hover { border-color: transparent; background: transparent; color: var(--text); }
 .settings-dialog {
   width: min(700px, calc(100vw - 32px));
-  height: min(560px, calc(100dvh - 48px));
+  /* 高度跟着内容走：常规页内容少时不留大片空白，省钱页内容多时受 max-height 约束内部滚动 */
+  height: auto;
   max-height: min(560px, calc(100dvh - 48px));
   display: flex;
   flex-direction: column;
@@ -2587,7 +2588,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .settings-tab.active { color: var(--text); border-bottom-color: var(--accent); }
 .settings-pane { display: flex; flex-direction: column; flex: 1; padding-top: 16px; min-height: 0; }
 .settings-pane[hidden] { display: none; }
-.settings-pane .dialog-actions { margin-top: auto; }
+.settings-pane .dialog-actions { margin-top: auto; padding-top: 20px; }
 .settings-pane-cost { flex: 1; }
 .settings-pane-cost .cost-body { flex: 1; margin-top: 10px; }
 .settings-row {
