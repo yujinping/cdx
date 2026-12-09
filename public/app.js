@@ -470,6 +470,15 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     const list = $('.dd-list', menu);
     if (list) list.style.maxHeight = `${Math.max(96, Math.min(space - 16, 420))}px`;
     menu.hidden = false;
+    menu.style.transform = '';
+    // 右对齐的下拉在窄屏会顶出左边（模型菜单 330 宽，触发器靠右）；
+    // 打开后量一次，越界就整体平移回来。
+    const mr = menu.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    let shift = 0;
+    if (mr.left < 8) shift = 8 - mr.left;
+    else if (mr.right > vw - 8) shift = (vw - 8) - mr.right;
+    if (shift) menu.style.transform = `translateX(${Math.round(shift)}px)`;
     host.classList.add('open');
     trigger.setAttribute('aria-expanded', 'true');
     const at = opts.findIndex((o) => o.value === current);
@@ -482,6 +491,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     if (!open) return;
     open = false;
     menu.hidden = true;
+    menu.style.transform = '';
     host.classList.remove('open');
     trigger.setAttribute('aria-expanded', 'false');
     markActive(-1);
