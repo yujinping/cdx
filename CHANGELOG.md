@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.7 — 2026-12-09
+
+### 功能
+
+- 支持 Codex `multi_agent_v2` 子智能体：一个回合里的派生、等待、中断、结束等协作调用收进一个可折叠的「团队」块，成员按 `agentPath` 排序、子级缩进，显示模型、推理强度、耗时与状态
+- `collabAgentToolCall` 9 种工具全部语义化：派生活动显示 prompt 摘要与目标成员，`wait` 显示等待的成员及各自状态 / 回报，`listAgents` 压成一行
+- `subAgentActivity` 不再刷屏：同名成员按 `agentThreadId` 归并为一行状态，`interacted` 只更新「最近活动」，不新增条目
+- 底栏新增「团队 ×n」，显示本轮运行中的子智能体数量；`wait` 期间不计入生成速度
+- 思考块升级：`思考中… / 思考完成 · 耗时 · 字数`，摘要与原始思维链分段，折叠时显示末行预览，空内容不再留占位
+- 解析正文里泄漏的 ` 片段（deepseek 会把思维链写进 `agentMessage.text`，还可能带残缺的 `</thin>`）：思考折叠在上、回答在下，界面不再出现裸标签
+- `agentMessage.phase` 为 `commentary` / `partial_answer` 时视觉降级，不与最终答案抢层级
+
+### 修复
+
+- 子智能体成员耗时恒为 0：`completed` 事件自带的时间戳不再覆盖 `started` 的起始时间
+- `wait` 卡片标题缺数量（显示成「等待 个子智能体」）；0.175 的 wait 不带 `receiverThreadIds` 时退回当前团队成员
+
+### 实现
+
+- 新增 `public/team.js`（协议归一化、状态归并、工具语义）与 `public/think.js`（think 片段解析），都是纯函数，不碰 DOM
+- 新增 26 个 `node --test` 前端单测，CI 增加 web 任务（单测 + `node --check`）
+- `app.js` 统一在 `upsertItem` 入口归一化：核心记录（PascalCase + snake_case）与 app-server v2（camelCase）都兼容；`agentsStates` 三种历史序列化都能读
+- 被团队块吸收的 item 不再占独立 DOM 节点，`thread/read` 历史回放时按首次出现位置还原团队块
+
 ## 0.9.6 — 2026-12-09
 
 ### 修复

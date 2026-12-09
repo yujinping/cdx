@@ -6,6 +6,12 @@ import {
 } from './permissions.js';
 import { changeKind, collectChanges } from './changes.js';
 import { showCodeView, highlightRenderedCode } from './filecm.js';
+import {
+  normalizeThreadItem, isTeamItem, agentDisplayName, agentDepth, toolMeta,
+  statusClass, statusLabel, memberStatusLabel, reduceActivity, reduceCollab,
+  teamSummary, sortMembers, durationText, reasoningView, isCommentary,
+} from './team.js';
+import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -126,6 +132,8 @@ const state = {
   awaiting: false,
   items: new Map(),
   order: [],
+  // 被团队块吸收的 item.id → 团队块 id，重建顺序时用来替换。
+  absorbed: new Map(),
   historyTurns: [],
   historyLimit: HISTORY_PAGE_TURNS,
   historyStart: 0,
@@ -661,7 +669,7 @@ function paintUsage() {
 
 /* -------------------------------------------- 上下文占比与生成速度 */
 
-const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageGeneration']);
+const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageGeneration', 'collabAgentToolCall']);
 const stats = {
   start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
   tools: [], openTools: new Map(),
@@ -960,6 +968,7 @@ function paintStats() {
   const ctxEl = $('#stat-ctx');
   const spEl = $('#stat-speed');
   const cacheEl = $('#stat-cache');
+  paintTeamStat();
   if (!ctxEl || !spEl) return;
   const c = contextStat();
   ctxEl.hidden = !c;
@@ -1451,7 +1460,7 @@ function onNotification(method, p, tid) {
       meta.running = false;
       meta.awaiting = false;
       if (current) {
-        for (const item of t.items || []) { upsertItem(item, { final: true }); statsCompletedItem(item); }
+        for (const item of t.items || []) { upsertItem(item, { final: true, turnId: t.id }); statsCompletedItem(item); }
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
@@ -1473,10 +1482,17 @@ function onNotification(method, p, tid) {
       break;
     }
     case 'item/started':
-      if (current) { statsToolStart(p.item); upsertItem(p.item, { final: false }); }
+      if (current) {
+        statsToolStart(p.item);
+        upsertItem({ ...p.item, startedAtMs: p.item?.startedAtMs ?? p.startedAtMs }, { final: false, turnId: p.turnId });
+      }
       break;
     case 'item/completed':
-      if (current) { upsertItem(p.item, { final: true }); statsToolEnd(p.item); statsCompletedItem(p.item); }
+      if (current) {
+        upsertItem(p.item, { final: true, turnId: p.turnId });
+        statsToolEnd(p.item);
+        statsCompletedItem(p.item);
+      }
       break;
     case 'item/agentMessage/delta':
       if (current) {
@@ -1489,6 +1505,10 @@ function onNotification(method, p, tid) {
       break;
     case 'item/reasoning/textDelta':
       if (current) { applyDelta(p.itemId, 'contentText', p.delta, 'reasoning'); statsActivity(); }
+      break;
+    case 'item/reasoning/summaryPartAdded':
+      // 摘要分段：补一个分隔，避免多段标题被无间隔拼接。
+      if (current) applyDelta(p.itemId, 'summaryText', '\n\n', 'reasoning');
       break;
     case 'item/commandExecution/outputDelta':
       if (current) applyDelta(p.itemId, 'aggregatedOutput', p.delta, 'commandExecution', true);
@@ -2026,6 +2046,7 @@ function newThread(clearStorage = true) {
   state.awaiting = false;
   state.title = '新对话';
   state.items.clear();
+  state.absorbed.clear();
   state.order = [];
   state.historyTurns = [];
   state.historyLimit = HISTORY_PAGE_TURNS;
@@ -4277,12 +4298,13 @@ function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false
   syncHistoryTurns(thread.turns || [], { reset: resetWindow });
   rebuilding = true;
   state.items.clear();
+  state.absorbed.clear();
   state.order = [];
   if (box) box.innerHTML = '';
   if (state.historyStart > 0 && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
   for (const { turn, prevTurnId } of windowedTurns()) {
     for (const item of turn.items || []) {
-      upsertItem(item, { final: item.status !== 'inProgress' });
+      upsertItem(item, { final: item.status !== 'inProgress', turnId: turn.id });
       // Remember where this item sits so "编辑并重发" can fork just before it.
       const stored = state.items.get(item.id);
       if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
@@ -4352,11 +4374,12 @@ function mergeFromThread(thread) {
 
   rebuilding = true;
   state.items.clear();
+  state.absorbed.clear();
   state.order = [];
   $('#messages').innerHTML = '';
   if (state.historyStart > 0) $('#messages').insertAdjacentHTML('beforeend', loadEarlierHtml());
   for (const { item, turn, prevTurnId } of history) {
-    upsertItem(item, { final: item.status !== 'inProgress' });
+    upsertItem(item, { final: item.status !== 'inProgress', turnId: turn.id });
     const stored = state.items.get(item.id);
     if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
   }
@@ -4369,9 +4392,17 @@ function mergeFromThread(thread) {
     $('#messages').appendChild(node);
     paintItem(it, true);
   }
-  // Reorder DOM nodes to the merged sequence.
-  state.order = finalOrder;
+  // 被团队块吸收的 item 没有自己的节点，重排时把位置让给对应的团队块。
+  // 必须在 upsert 循环之后做：absorbed 映射是那一刻才建立的。
+  const displayOrder = [];
   for (const id of finalOrder) {
+    const target = state.absorbed.get(id) || id;
+    if (!state.items.has(target)) continue;
+    if (!displayOrder.includes(target)) displayOrder.push(target);
+  }
+  // Reorder DOM nodes to the merged sequence.
+  state.order = displayOrder;
+  for (const id of displayOrder) {
     const node = $(`#messages .item[data-id="${cssEsc(id)}"]`);
     if (node) $('#messages').appendChild(node);
   }
@@ -4418,8 +4449,215 @@ function mergeItem(prev, item, final) {
   return next;
 }
 
-function upsertItem(item, { final = false } = {}) {
-  if (!item || !item.id) return;
+
+/* --------------------------------------------------------------- 团队（子智能体） */
+
+const teamPaintTimers = new Map();
+
+function teamBlockFor(turnId, create) {
+  const scope = turnId || state.turnId || 'current';
+  const id = 'team:' + scope;
+  let block = state.items.get(id);
+  if (!block && create) {
+    block = { id, type: 'team', turnId: turnId || state.turnId || '', members: new Map(), cards: [] };
+    state.items.set(id, block);
+    state.order.push(id);
+    const node = document.createElement('div');
+    node.className = 'item team';
+    node.dataset.id = id;
+    $('#messages').appendChild(node);
+    updateEmpty();
+    paintTeam(block, true);
+  }
+  return block;
+}
+
+function absorbTeamItem(item, { final = false, turnId = null } = {}) {
+  const block = teamBlockFor(turnId, true);
+  if (!block) return;
+  const now = Date.now();
+  if (item.type === 'subAgentActivity') {
+    if (!item.agentThreadId) return;
+    const member = reduceActivity(block.members.get(item.agentThreadId), item, now);
+    if (member) {
+      block.members.set(member.threadId, member);
+      state.absorbed.set(item.id, block.id);
+    }
+  } else {
+    reduceCollab(block.members, item, now);
+    state.absorbed.set(item.id, block.id);
+    const idx = block.cards.findIndex((c) => c.id === item.id);
+    if (idx >= 0) block.cards[idx] = { ...block.cards[idx], ...item, _final: final };
+    else block.cards.push({ ...item, _final: final });
+  }
+  scheduleTeamPaint(block);
+  if (!rebuilding) scheduleScroll();
+}
+
+function scheduleTeamPaint(block) {
+  if (teamPaintTimers.has(block.id)) return;
+  const t = setTimeout(() => {
+    teamPaintTimers.delete(block.id);
+    const cur = state.items.get(block.id);
+    if (cur) paintTeam(cur);
+  }, 60);
+  teamPaintTimers.set(block.id, t);
+}
+
+function teamCardName(block, card, threadId) {
+  const ref = (card.receiverAgents || []).find((r) => (r.threadId || r.thread_id) === threadId);
+  const nick = ref ? (ref.agentNickname || ref.agent_nickname) : '';
+  const member = block.members.get(threadId);
+  return agentDisplayName({ nickname: nick || member?.name, agentPath: member?.agentPath, threadId });
+}
+
+function collabTargetsHtml(block, card) {
+  // 0.175 的 wait 卡片经常不给 receiverThreadIds / agentsStates，
+  // 这时退回当前团队块里的成员，至少能看到「等的是谁、现在什么状态」。
+  const explicit = card.receiverThreadIds || [];
+  const ids = explicit.length
+    ? explicit
+    : (toolMeta(card.tool).kind === 'wait' ? [...block.members.keys()] : []);
+  if (!ids.length) return '';
+  const rows = ids.map((tid) => {
+    const member = block.members.get(tid);
+    const st = member?.status || card.agentsStates?.[tid]?.status || '';
+    const msg = member?.message || card.agentsStates?.[tid]?.message || '';
+    const name = teamCardName(block, card, tid);
+    if (!msg) return `<div class="collab-target"><span class="agent-dot" data-status="${esc(st)}"></span><span class="collab-target-name">${esc(name)}</span><span class="spacer"></span><span class="collab-target-state">${esc(memberStatusLabel(st || 'running'))}</span></div>`;
+    return `<div class="collab-target"><span class="agent-dot" data-status="${esc(st)}"></span><span class="collab-target-name">${esc(name)}</span><span class="spacer"></span><span class="collab-target-state">${esc(memberStatusLabel(st || 'completed'))}</span></div>
+      <div class="collab-report md">${renderMarkdown(msg)}</div>`;
+  });
+  return `<div class="collab-targets">${rows.join('')}</div>`;
+}
+
+function collabCardHtml(block, card) {
+  const meta = toolMeta(card.tool);
+  const status = card.status || 'inProgress';
+  const cls = statusClass(status);
+  const open = isOpen('collab:' + card.id, false);
+  const dur = durationText(Number(card.completedAtMs) - Number(card.startedAtMs));
+  const targets = (card.receiverThreadIds?.length ? card.receiverThreadIds : [...block.members.keys()]);
+  const names = targets.map((tid) => teamCardName(block, card, tid));
+  let title = meta.label;
+  if (meta.kind === 'wait') {
+    title = names.length ? `等待 ${names.length} 个子智能体` : '等待子智能体';
+  } else if (names.length) {
+    title = `${meta.label} · ${names.join('、')}`;
+  }
+
+  const promptFirst = String(card.prompt || '').split('\n').find((l) => l.trim()) || '';
+  const metaBits = [];
+  if (card.model) metaBits.push(card.model);
+  if (card.reasoningEffort) metaBits.push(card.reasoningEffort);
+  if (dur) metaBits.push(dur);
+
+  let body = '';
+  if (open) {
+    const parts = [];
+    if (card.prompt) parts.push(`<div class="collab-prompt">${esc(card.prompt)}</div>`);
+    if (card.tool === 'listAgents') parts.push(`<div class="collab-note">当前成员 ${block.members.size} 个</div>`);
+    parts.push(collabTargetsHtml(block, card));
+    body = parts.filter(Boolean).join('');
+  }
+
+  return `<div class="collab-card" data-id="${esc(card.id)}" data-kind="${esc(meta.kind)}">
+    <button type="button" class="collab-head" data-act="collab-toggle" data-id="${esc(card.id)}" aria-expanded="${open}">
+      <span class="collab-ico" aria-hidden="true">${esc(meta.icon)}</span>
+      <span class="pill ${cls}">${esc(statusLabel(status))}</span>
+      <span class="collab-title" title="${esc(card.prompt || '')}">${esc(title)}</span>
+      <span class="collab-meta">${esc(metaBits.join(' · '))}</span>
+      <span class="spacer"></span>
+      <span class="cmd-caret" aria-hidden="true">›</span>
+    </button>
+    ${body ? `<div class="collab-body">${body}</div>` : ''}
+  </div>`;
+}
+
+function teamSig(block, open) {
+  const members = sortMembers(block.members).map((m) => `${m.threadId}:${m.status}:${m.endedAt}:${m.message ? m.message.length : 0}`).join(',');
+  const cards = block.cards.map((c) => `${c.id}:${c.status}:${c._final ? 1 : 0}:${c.agentsStates ? JSON.stringify(c.agentsStates).length : 0}`).join(',');
+  return `${open ? 1 : 0}|${members}|${cards}`;
+}
+
+function paintTeam(block, force = false) {
+  const node = $(`#messages .item[data-id="${cssEsc(block.id)}"]`);
+  if (!node) return;
+  const open = isOpen(block.id, true);
+  const sig = teamSig(block, open);
+  if (!force && node.dataset.sig === sig) return;
+  node.dataset.sig = sig;
+
+  const sum = teamSummary(block.members);
+  const bits = [];
+  if (sum.running) bits.push(`运行中 ${sum.running}`);
+  if (sum.completed) bits.push(`完成 ${sum.completed}`);
+  if (sum.failed) bits.push(`失败 ${sum.failed}`);
+  if (sum.interrupted) bits.push(`已中断 ${sum.interrupted}`);
+
+  const rows = sortMembers(block.members).map((m) => {
+    const st = m.status || 'running';
+    const name = agentDisplayName({ nickname: m.name, agentPath: m.agentPath, threadId: m.threadId });
+    const model = [m.model, m.reasoningEffort].filter(Boolean).join(' · ');
+    const dur = Number(m.endedAt) > Number(m.startedAt) ? durationText(Number(m.endedAt) - Number(m.startedAt)) : '';
+    return `<div class="agent-row" data-status="${esc(st)}" style="--depth:${agentDepth(m.agentPath)}">
+      <span class="agent-dot" aria-hidden="true"></span>
+      <span class="agent-name" title="${esc(m.agentPath || m.threadId || '')}">${esc(name)}</span>
+      ${model ? `<span class="agent-model" title="${esc(model)}">${esc(model)}</span>` : ''}
+      <span class="spacer"></span>
+      <span class="agent-state">${esc(memberStatusLabel(st))}${dur ? ` · ${esc(dur)}` : ''}</span>
+    </div>`;
+  }).join('');
+
+  const cards = block.cards.map((c) => collabCardHtml(block, c)).join('');
+  const running = sum.running > 0;
+
+  node.className = 'item team';
+  node.innerHTML = `<div class="team-block${running ? ' live' : ''}">
+    <button type="button" class="team-head" data-act="team-toggle" data-id="${esc(block.id)}" aria-expanded="${open}">
+      <span class="team-badge" aria-hidden="true"></span>
+      <span class="team-title">团队 · ${sum.total} 个成员</span>
+      <span class="team-meta" role="status" aria-live="polite">${esc(bits.join(' · ') || '暂无活动')}</span>
+      <span class="spacer"></span>
+      <span class="team-caret" aria-hidden="true">›</span>
+    </button>
+    ${open ? `<div class="team-body">${rows ? `<div class="agent-rows">${rows}</div>` : ''}${cards ? `<div class="team-cards">${cards}</div>` : ''}</div>` : ''}
+  </div>`;
+  paintTeamStat();
+}
+
+function activeTeamCount() {
+  if (!state.turnId) return 0;
+  let n = 0;
+  for (const it of state.items.values()) {
+    if (it.type !== 'team') continue;
+    if (it.turnId && it.turnId !== state.turnId) continue;
+    if (!it.members) continue;
+    for (const m of it.members.values()) {
+      if (m.status === 'running' || m.status === 'pendingInit') n++;
+    }
+  }
+  return n;
+}
+
+function paintTeamStat() {
+  const el = $('#stat-team');
+  if (!el) return;
+  const n = activeTeamCount();
+  el.hidden = n <= 0;
+  if (n > 0) {
+    const t = el.querySelector('.stat-text');
+    if (t) t.textContent = `团队 ×${n}`;
+    el.title = `本轮 ${n} 个子智能体正在运行`;
+  }
+}
+
+function upsertItem(rawItem, { final = false, turnId = null } = {}) {
+  if (!rawItem || !rawItem.id) return;
+  // 历史记录与 app-server 的字段风格不同（PascalCase/snake_case vs camelCase），
+  // 统一在入口归一化一次，后面只处理一种形状。
+  const item = normalizeThreadItem(rawItem);
+  if (isTeamItem(item)) { absorbTeamItem(item, { final, turnId }); return; }
   const prev = state.items.get(item.id);
   const merged = mergeItem(prev, item, final);
   state.items.set(item.id, merged);
@@ -4504,6 +4742,10 @@ function paintItem(it, force = false) {
   const node = $(`#messages .item[data-id="${cssEsc(it.id)}"]`);
   if (!node) return;
   switch (it.type) {
+    case 'team': {
+      paintTeam(it, force);
+      break;
+    }
     case 'userMessage': {
       node.className = 'item user';
       const content = it.content || [];
@@ -4513,8 +4755,10 @@ function paintItem(it, force = false) {
       break;
     }
     case 'agentMessage': {
-      node.className = 'item agent';
+      node.className = 'item agent' + (isCommentary(it.phase) ? ' commentary' : '');
       const text = it.text || '';
+      if (hasThinkMarkup(text)) { paintAgentThink(it, node, text); break; }
+      if (node.dataset.thinkShape) { delete node.dataset.thinkShape; node.innerHTML = ''; }
       let body = node.querySelector('.msg-body');
       if (!body) {
         node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div><div class="msg-body md"></div>`;
@@ -4538,14 +4782,7 @@ function paintItem(it, force = false) {
       break;
     }
     case 'reasoning': {
-      node.className = 'item reason';
-      const text = [it.summaryText, it.contentText].filter(Boolean).join('\n');
-      if (!text) { node.innerHTML = ''; break; }
-      const open = isOpen(it.id, false);
-      node.innerHTML = `<div class="reason-box">
-        <button type="button" class="reason-head" data-act="toggle" data-id="${esc(it.id)}" aria-expanded="${open}">✦ 思考过程 <span class="pill">${text.length} 字</span> <span class="spacer"></span>${open ? '收起' : '展开'}</button>
-        ${open ? `<div class="reason-body">${esc(text)}</div>` : ''}
-      </div>`;
+      paintReasoning(it, node);
       break;
     }
     case 'commandExecution': {
@@ -4680,6 +4917,141 @@ function paintItem(it, force = false) {
         <div class="tool-body">${esc(JSON.stringify(it).slice(0, 1500))}</div></div>`;
     }
   }
+}
+
+// 正文里夹带 ` thinking…` 时：思考折叠在上、回答在下，避免把思维链当最终回答。
+function paintAgentThink(it, node, text) {
+  const t = splitThink(text);
+  const showThink = isOpen('think:' + it.id, false);
+  const streaming = !!it._streaming;
+  const chars = thinkChars(t.thinking);
+  const shape = `${showThink ? 1 : 0}${streaming ? 1 : 0}${t.hasThink ? 1 : 0}${t.answer ? 1 : 0}`;
+  const preview = streaming && !showThink ? thinkPreview(t.thinking) : '';
+
+  // 结构不变时只改文本，避免流式阶段每秒几十次重排整段 markdown。
+  if (node.dataset.thinkShape === shape && node.querySelector('.msg-body')) {
+    const live = node.querySelector('.think-live');
+    if (live && live.textContent !== t.thinking) live.textContent = t.thinking;
+    const ans = node.querySelector('.answer-live');
+    if (ans && ans.textContent !== t.answer) ans.textContent = t.answer;
+    const pl = node.querySelector('.think-preview');
+    if (pl && pl.textContent !== preview) pl.textContent = preview;
+    const cn = node.querySelector('.think-chars');
+    if (cn) cn.textContent = `${chars} 字`;
+    return;
+  }
+  node.dataset.thinkShape = shape;
+
+  const thinkBody = showThink
+    ? `<div class="think-body">${streaming
+        ? `<div class="reason-text think-live">${esc(t.thinking)}</div>`
+        : `<div class="md">${renderMarkdown(t.thinking)}</div>`}</div>`
+    : (preview ? `<div class="think-preview">${esc(preview)}</div>` : '');
+  const answer = t.answer
+    ? (streaming
+      ? `<div class="answer-text answer-live">${esc(t.answer)}</div>`
+      : `<div class="md answer-md">${renderMarkdown(t.answer)}</div>`)
+    : '';
+
+  node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div>
+    <div class="msg-body">
+      ${t.hasThink ? `<div class="think-block">
+        <button type="button" class="think-head" data-act="think-toggle" data-id="${esc(it.id)}" aria-expanded="${showThink}">
+          <span class="think-label">✦ ${streaming ? '思考中…' : '思考过程'}</span>
+          <span class="pill think-chars">${chars} 字</span>
+          <span class="spacer"></span>
+          <span class="reason-act">${showThink ? '收起' : '展开'}</span>
+        </button>
+        ${thinkBody}
+      </div>` : ''}
+      ${answer}
+    </div>`;
+  if (!streaming) {
+    const body = node.querySelector('.msg-body');
+    linkifyFileRefs(body);
+    highlightRenderedCode(body);
+  }
+}
+
+function lastLine(text, max = 120) {
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const tail = lines.length ? lines[lines.length - 1] : '';
+  return tail.length > max ? tail.slice(0, max) + '…' : tail;
+}
+
+function reasoningDuration(it) {
+  const start = Number(it.startedAtMs || 0);
+  const end = Number(it.completedAtMs || 0);
+  if (start && end > start) return durationText(end - start);
+  return '';
+}
+
+// 思考块：摘要 / 原始思维链分段；流式时不整段重排。
+function paintReasoning(it, node) {
+  const view = reasoningView(it);
+  if (view.empty) {
+    node.hidden = true;
+    node.className = 'item reason';
+    node.innerHTML = '';
+    delete node.dataset.shape;
+    delete node.dataset.sig;
+    return;
+  }
+  node.hidden = false;
+  node.className = 'item reason';
+  const open = isOpen(it.id, false);
+  const live = !!it._streaming;
+  const chars = view.summary.length + view.content.length;
+  const dur = reasoningDuration(it);
+  const meta = [dur, `${fmtNum(chars)} 字`].filter(Boolean).join(' · ');
+  const label = `${live ? '思考中…' : '思考完成'}${meta ? ` · ${meta}` : ''}`;
+  const shape = `${open ? 1 : 0}${live ? 1 : 0}`;
+  const sig = `${view.hasSummary ? 1 : 0}${view.hasContent ? 1 : 0}`;
+
+  if (node.querySelector('.reason-box') && node.dataset.shape === shape && node.dataset.sig === sig) {
+    const labelEl = node.querySelector('.reason-head .reason-label');
+    if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
+    if (open) {
+      const t = view.content || view.summary;
+      const el = node.querySelector('.reason-live');
+      if (el && el.textContent !== t) {
+        el.textContent = t;
+        const box = el.closest('.reason-body');
+        if (box && state.nearBottom) box.scrollTop = box.scrollHeight;
+      }
+    } else if (live) {
+      const p = node.querySelector('.reason-preview');
+      const preview = lastLine(view.content || view.summary);
+      if (p && p.textContent !== preview) p.textContent = preview;
+    }
+    return;
+  }
+
+  const section = (title, text, streaming) => `<div class="reason-sec">
+      <div class="reason-sec-title">${esc(title)}</div>
+      ${streaming ? `<div class="reason-text reason-live">${esc(text)}</div>` : `<div class="md">${renderMarkdown(text)}</div>`}
+    </div>`;
+  let body = '';
+  if (open) {
+    const parts = [];
+    if (view.hasSummary) parts.push(section('摘要', view.summary, live && !view.hasContent));
+    if (view.hasSummary && view.hasContent) parts.push('<hr class="reason-hr">');
+    if (view.hasContent) parts.push(section('原始思维链', view.content, live));
+    body = `<div class="reason-body">${parts.join('')}</div>`;
+  }
+  const preview = live && !open ? lastLine(view.content || view.summary) : '';
+
+  node.innerHTML = `<div class="reason-box">
+    <button type="button" class="reason-head" data-act="toggle" data-id="${esc(it.id)}" aria-expanded="${open}">
+      <span class="reason-label">✦ ${esc(label)}</span>
+      <span class="spacer"></span>
+      <span class="reason-act">${open ? '收起' : '展开'}</span>
+    </button>
+    ${preview ? `<div class="reason-preview">${esc(preview)}</div>` : ''}
+    ${body}
+  </div>`;
+  node.dataset.shape = shape;
+  node.dataset.sig = sig;
 }
 
 function commandText(it) {
@@ -6574,6 +6946,34 @@ function wireUI() {
       $('#input').value = chip.dataset.prompt;
       autosize();
       $('#input').focus();
+      return;
+    }
+    const teamToggle = e.target.closest('[data-act="team-toggle"]');
+    if (teamToggle) {
+      const id = teamToggle.dataset.id;
+      openState.set(id, !isOpen(id, true));
+      invalidateRailPositions();
+      const it = state.items.get(id);
+      if (it) paintTeam(it, true);
+      return;
+    }
+    const collabToggle = e.target.closest('[data-act="collab-toggle"]');
+    if (collabToggle) {
+      const id = 'collab:' + collabToggle.dataset.id;
+      openState.set(id, !isOpen(id, false));
+      invalidateRailPositions();
+      const teamNode = collabToggle.closest('.item.team');
+      const it = teamNode && state.items.get(teamNode.dataset.id);
+      if (it) paintTeam(it, true);
+      return;
+    }
+    const thinkToggle = e.target.closest('[data-act="think-toggle"]');
+    if (thinkToggle) {
+      const id = thinkToggle.dataset.id;
+      openState.set('think:' + id, !isOpen('think:' + id, false));
+      invalidateRailPositions();
+      const it = state.items.get(id);
+      if (it) paintItem(it, true);
       return;
     }
     const toggle = e.target.closest('[data-act="toggle"]');
