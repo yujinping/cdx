@@ -404,3 +404,20 @@ export function restCount(members, shownThreadId) {
   if (!list.length) return 0;
   return Math.max(0, list.length - (shownThreadId ? 1 : 0));
 }
+
+
+/** 单 tab 的聚合状态：任一在跑显示 running，否则有等待显示 waiting。 */
+export function aggregateState(members) {
+  const list = Array.isArray(members) ? members : [];
+  let running = 0;
+  let waiting = 0;
+  for (const m of list) {
+    const st = taskStatusOf(m, m && m.activeFlags);
+    if (st === 'running') running++;
+    // 还没启动的（pending）也算「有待处理任务」，否则 tab 上完全没有提示
+    else if (st === 'waiting' || st === 'pending') waiting++;
+  }
+  if (running) return { tone: 'running', running, waiting };
+  if (waiting) return { tone: 'waiting', running: 0, waiting };
+  return { tone: '', running: 0, waiting: 0 };
+}

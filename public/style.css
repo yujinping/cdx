@@ -822,10 +822,17 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   transition: opacity 0.14s ease;
 }
 .agent-tab.is-active::after { opacity: 1; }
-.agent-tab-sub { max-width: min(26vw, 320px); }
 .agent-tab-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-tab-count { font: 10.5px var(--mono); color: var(--muted-2); flex: none; }
-.agent-tab-caret { font-size: 10px; color: var(--muted-2); flex: none; }
+/* 与左栏工作区展开图标同款：› 旋转 90° */
+.agent-tab-caret {
+  flex: none;
+  width: 12px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--muted-2);
+  transform: rotate(90deg);
+  transition: transform 0.12s;
+}
 
 /* tab 上的状态点：六态，文字与颜色双编码 */
 .agent-dot[data-state="pending"],
@@ -867,6 +874,7 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   border-bottom: 1px solid var(--border-soft);
 }
 .task-menu-count { margin-left: auto; }
+.task-menu-sep { height: 1px; margin: 4px 8px; background: var(--border-soft); }
 .task-item {
   display: flex;
   align-items: center;
@@ -897,7 +905,6 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 .task-item-state[data-state="failed"] { color: var(--danger); }
 
 @media (max-width: 820px) {
-  .agent-tab-sub { max-width: 46vw; }
   .task-menu { width: auto; max-width: none; }
   .task-item { min-height: 44px; }
 }

@@ -7,7 +7,7 @@ import {
   reduceActivity, reduceCollab, teamSummary, sortMembers, durationText,
   reasoningView, isCommentary,
   humanizeAgentPath, taskTitleOf, taskStatusOf, switchSummary, taskStateLabel,
-  activeTabOf, tabMemberOf, restCount,
+  activeTabOf, tabMemberOf, restCount, aggregateState,
 } from './team.js';
 
 test('camel 统一 snake / Pascal / camel', () => {
@@ -319,4 +319,21 @@ test('restCount：已展示一个时减一，空列表为 0', () => {
   assert.equal(restCount([{ threadId: 'a' }], 'a'), 0);
   assert.equal(restCount([], 'a'), 0);
   assert.equal(restCount(null, ''), 0);
+});
+
+
+/* ------------------------------------------------- 单 tab 的聚合状态（规格 §3） */
+
+test('aggregateState：running 优先，其次 waiting，都没有为空', () => {
+  const m = (status) => ({ status });
+  assert.deepEqual(aggregateState([m('running'), m('completed')]), { tone: 'running', running: 1, waiting: 0 });
+  assert.deepEqual(aggregateState([m('completed'), m('running'), m('running')]), { tone: 'running', running: 2, waiting: 0 });
+  assert.deepEqual(aggregateState([m('completed'), m('pendingInit')]), { tone: 'waiting', running: 0, waiting: 1 });
+  assert.deepEqual(aggregateState([]), { tone: '', running: 0, waiting: 0 });
+  assert.deepEqual(aggregateState(null), { tone: '', running: 0, waiting: 0 });
+});
+
+test('aggregateState：activeFlags 命中等待态时算 waiting', () => {
+  const members = [{ status: 'running', activeFlags: ['waitingOnApproval'] }, { status: 'completed' }];
+  assert.deepEqual(aggregateState(members), { tone: 'waiting', running: 0, waiting: 1 });
 });

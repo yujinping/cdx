@@ -10,8 +10,7 @@ import {
   normalizeThreadItem, isTeamItem, agentDisplayName, agentDepth, toolMeta,
   statusClass, statusLabel, memberStatusLabel, reduceActivity, reduceCollab,
   teamSummary, sortMembers, durationText, reasoningView, isCommentary,
-  taskTitleOf, taskStatusOf, taskStateLabel,
-  activeTabOf, tabMemberOf, restCount,
+  taskTitleOf, taskStatusOf, taskStateLabel, aggregateState,
 } from './team.js';
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
 import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
@@ -5266,33 +5265,23 @@ function paintAgentTabs() {
   const box = $('#agent-tabs');
   if (!box) return;
   const members = taskMembers();
-  const viewed = agentViewer.open ? agentViewer.threadId : '';
-  const active = activeTabOf(members, viewed);
-  const shown = tabMemberOf(members, viewed);
-  const rest = restCount(members, shown ? shown.threadId : '');
-  const mainOn = active.kind === 'main';
-
-  let html = `<button type="button" class="agent-tab${mainOn ? ' is-active' : ''}" role="tab"
-      data-act="tab-main" aria-selected="${mainOn}" title="主智能体">会话</button>
-    <span class="agent-tabs-spacer"></span>`;
-
-  if (shown) {
-    const st = taskStateOf(shown);
-    const on = !mainOn;
-    const prog = taskProgressText(shown, st);
-    const tip = [shown.taskTitle, taskStateLabel(st), prog].filter(Boolean).join(' · ');
-    html += `<button type="button" class="agent-tab agent-tab-sub${on ? ' is-active' : ''}" role="tab"
-      data-act="tab-sub" aria-selected="${on}" aria-haspopup="menu" aria-expanded="${menuOpen()}"
-      title="${esc(tip)}">
-      <span class="agent-dot" data-status="${esc(shown.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
-      <span class="agent-tab-text">${esc(shown.taskTitle)}</span>
-      ${rest > 0 ? `<span class="agent-tab-count">+${rest}</span>` : ''}
-      <span class="agent-tab-caret" aria-hidden="true">⌄</span>
-    </button>`;
+  const agg = aggregateState(members);
+  const has = members.length > 0;
+  const open = menuOpen();
+  let dot = '';
+  if (agg.tone === 'running') {
+    dot = `<span class="agent-dot" data-state="running" title="${agg.running} 个任务运行中" aria-hidden="true"></span>`;
+  } else if (agg.tone === 'waiting') {
+    dot = `<span class="agent-dot" data-state="waiting" title="${agg.waiting} 个任务等待中" aria-hidden="true"></span>`;
   }
-  box.innerHTML = html;
+  // 文字恒为「会话」：选中子智能体时不改文案，切换信息交给菜单与回放面包屑
+  box.innerHTML = `<button type="button" class="agent-tab is-active" role="tab" data-act="tab-main"
+      aria-selected="true" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
+      title="${has ? '切换主会话 / 子智能体' : '主智能体'}">
+      <span class="agent-tab-text">会话</span>${dot}<span class="agent-tab-caret" aria-hidden="true">›</span>
+    </button>`;
   syncTopbarHeight();
-  if (menuOpen()) paintTaskMenu();
+  if (open) paintTaskMenu();
   scheduleTaskPoll();
 }
 
@@ -5316,7 +5305,7 @@ function ensureTaskMenu() {
 /** 按 tab 的位置摆菜单：默认右对齐、下方 6px；越界收边或翻到上方。 */
 function positionTaskMenu() {
   const el = taskMenuEl;
-  const anchor = $('#agent-tabs .agent-tab-sub');
+  const anchor = $('#agent-tabs .agent-tab');
   if (!el) return;
   if (!anchor) { el.hidden = true; return; }
   const r = anchor.getBoundingClientRect();
@@ -5335,7 +5324,10 @@ function positionTaskMenu() {
   }
   const w = Math.min(340, vw - 16);
   el.style.width = `${w}px`;
-  const left = Math.round(Math.max(8, Math.min(r.right - w, vw - w - 8)));
+  // 默认右对齐到 tab；右对齐会把菜单推到 tab 左边时，改成左对齐，
+  // 避免菜单横跨到侧栏上去。
+  const rightAligned = r.right - w;
+  const left = Math.round(Math.max(8, Math.min(rightAligned >= r.left ? rightAligned : r.left, vw - w - 8)));
   let top = Math.round(r.bottom + 6);
   const h = el.offsetHeight;
   if (h && top + h > vh - 8) top = Math.round(Math.max(8, r.top - h - 6));
@@ -5348,33 +5340,44 @@ function paintTaskMenu() {
   const members = taskMembers();
   if (!members.length) { closeTaskMenu({ focus: false }); return; }
   const focused = document.activeElement?.closest?.('.task-item');
-  const keep = focused && el.contains(focused) ? focused.dataset.thread : '';
+  const keep = focused && el.contains(focused) ? focused.dataset.key : '';
   const viewed = agentViewer.open ? agentViewer.threadId : '';
-  const settled = members.filter((m) => ['done', 'failed', 'interrupted'].includes(taskStateOf(m))).length;
+  const mainItem = `<button type="button" role="menuitem" class="task-item${viewed ? '' : ' is-current'}"
+      data-act="agent-main" data-key="main" aria-current="${viewed ? 'false' : 'true'}">
+      <span class="agent-dot" data-state="done" aria-hidden="true"></span>
+      <span class="task-item-main">
+        <span class="task-item-title">会话</span>
+        <span class="task-item-meta">主智能体</span>
+      </span>
+      <span class="task-item-state" data-state="done">${viewed ? '返回' : '当前'}</span>
+    </button>`;
+  const subItems = members.map((m) => {
+    const st = taskStateOf(m);
+    const current = !!viewed && m.threadId === viewed;
+    return `<button type="button" role="menuitem" class="task-item${current ? ' is-current' : ''}"
+      data-act="agent-open" data-key="${esc(m.threadId)}" data-thread="${esc(m.threadId)}" data-name="${esc(m.taskTitle)}"
+      data-state="${esc(st)}" aria-current="${current ? 'true' : 'false'}" title="${esc(m.taskTitle)}">
+      <span class="agent-dot" data-status="${esc(m.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
+      <span class="task-item-main">
+        <span class="task-item-title">${esc(m.taskTitle)}</span>
+        <span class="task-item-meta">${esc(taskProgressText(m, st))}</span>
+      </span>
+      <span class="task-item-state" data-state="${esc(st)}">${esc(taskStateLabel(st))}</span>
+    </button>`;
+  }).join('');
   el.innerHTML = `<div class="task-menu-head">
-      <span>子智能体任务</span><span class="task-menu-count">${settled} / ${members.length}</span>
+      <span>会话与子智能体</span><span class="task-menu-count">${members.length} 个子智能体</span>
     </div>
-    ${members.map((m) => {
-      const st = taskStateOf(m);
-      const current = !!viewed && m.threadId === viewed;
-      return `<button type="button" role="menuitem" class="task-item${current ? ' is-current' : ''}"
-        data-act="agent-open" data-thread="${esc(m.threadId)}" data-name="${esc(m.taskTitle)}"
-        data-state="${esc(st)}" aria-current="${current ? 'true' : 'false'}" title="${esc(m.taskTitle)}">
-        <span class="agent-dot" data-status="${esc(m.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
-        <span class="task-item-main">
-          <span class="task-item-title">${esc(m.taskTitle)}</span>
-          <span class="task-item-meta">${esc(taskProgressText(m, st))}</span>
-        </span>
-        <span class="task-item-state" data-state="${esc(st)}">${esc(taskStateLabel(st))}</span>
-      </button>`;
-    }).join('')}`;
+    ${mainItem}
+    <div class="task-menu-sep" aria-hidden="true"></div>
+    ${subItems}`;
   positionTaskMenu();
-  if (keep) el.querySelector(`.task-item[data-thread="${cssEsc(keep)}"]`)?.focus();
+  if (keep) el.querySelector(`.task-item[data-key="${cssEsc(keep)}"]`)?.focus();
 }
 
 function openTaskMenu({ focus = true } = {}) {
-  const anchor = $('#agent-tabs .agent-tab-sub');
-  if (!anchor) return;
+  const anchor = $('#agent-tabs .agent-tab');
+  if (!anchor || !taskMembers().length) return;
   openState.set('taskmenu', true);
   anchor.setAttribute('aria-expanded', 'true');
   const el = ensureTaskMenu();
@@ -5386,13 +5389,18 @@ function openTaskMenu({ focus = true } = {}) {
 function closeTaskMenu({ focus = true } = {}) {
   openState.set('taskmenu', false);
   if (taskMenuEl) taskMenuEl.hidden = true;
-  const anchor = $('#agent-tabs .agent-tab-sub');
+  const anchor = $('#agent-tabs .agent-tab');
   anchor?.setAttribute('aria-expanded', 'false');
   if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
   if (focus && anchor) anchor.focus();
 }
 
 function onTaskMenuClick(e) {
+  if (e.target.closest('[data-act="agent-main"]')) {
+    closeTaskMenu({ focus: false });
+    if (agentViewer.open) closeAgentView();
+    return;
+  }
   const item = e.target.closest('[data-act="agent-open"]');
   if (!item || !item.dataset.thread) return;
   const { thread, name } = item.dataset;
@@ -7606,19 +7614,15 @@ function bindAgentTabs() {
   if (!box) return;
   box.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'tab-main') {
-      if (menuOpen()) closeTaskMenu({ focus: false });
-      if (agentViewer.open) closeAgentView();
-      return;
-    }
-    if (act === 'tab-sub') {
-      e.stopPropagation();
-      if (menuOpen()) closeTaskMenu(); else openTaskMenu();
-    }
+    if (act !== 'tab-main') return;
+    e.stopPropagation();
+    // 没有子智能体时菜单里只有「会话」一项，弹出来没有意义
+    if (!taskMembers().length) return;
+    if (menuOpen()) closeTaskMenu(); else openTaskMenu();
   });
   box.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown') return;
-    if (!e.target.closest('[data-act="tab-sub"]')) return;
+    if (!e.target.closest('[data-act="tab-main"]')) return;
     e.preventDefault();
     openTaskMenu();
   });
@@ -7645,7 +7649,7 @@ function bindAgentTabs() {
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || (e.key !== 't' && e.key !== 'T')) return;
     if (e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
-    if (!$('#agent-tabs .agent-tab-sub')) return;
+    if (!$('#agent-tabs .agent-tab') || !taskMembers().length) return;
     e.preventDefault();
     if (menuOpen()) closeTaskMenu(); else openTaskMenu();
   });
