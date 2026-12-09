@@ -2033,7 +2033,9 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   applyResumeSettings(res, thread);
   paintCost();
   rebuildFromThread(thread, { resetWindow: true });
-  paintArtifactDock();
+  convoView.mode = 'chat';
+  applyConvoView();
+  refreshArtifacts();
   restoreUsageFromServer(id);
 
   const turns = thread.turns || res.turns || [];
@@ -2072,8 +2074,9 @@ function newThread(clearStorage = true) {
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
-  paintArtifactDock();
-  paintAgentTabs();
+  convoView.mode = 'chat';
+  applyConvoView();
+  refreshArtifacts();
   state.historyTurns = [];
   state.historyLimit = HISTORY_PAGE_TURNS;
   state.historyStart = 0;
@@ -4210,17 +4213,34 @@ function relinkTurnArtifacts(turnId) {
  * 候选来源 = fileChange ∪ git 差分 ∪ imageGeneration；git 差分在回合前后各取一次
  * 工作区状态快照，结果按会话持久化，刷新后仍能看到。 */
 
-const ARTIFACT_CHIP_MAX = 5;
-
 const artDock = {
   threadId: '',        // 当前装载的会话，异步收尾时据此判断是否已被切走
   turns: [],           // 持久化回合 { turnId, at, paths }，新在前
   byTurn: new Map(),   // turnId -> Set(abs)
   job: null,           // { turnId, cwd, p }：回合开始时拍的 git 快照
-  expand: false,
 };
 
 function artStorageKey(id) { return 'art:' + id; }
+
+/* 内容区视图：'chat' | 'artifacts'；子智能体回放用 agentViewer.open 表示，与两者互斥。 */
+const convoView = { mode: 'chat' };
+
+function applyConvoView() {
+  const art = convoView.mode === 'artifacts';
+  const view = $('#artifact-view');
+  if (view) view.hidden = !art;
+  const messages = $('#messages');
+  if (messages) messages.hidden = art || agentViewer.open;
+  if (art) paintArtifactView();
+}
+
+function setConvoView(mode) {
+  if (mode === 'artifacts' && !artifactTotal()) mode = 'chat';
+  if (mode === 'artifacts' && agentViewer.open) closeAgentView();
+  convoView.mode = mode;
+  applyConvoView();
+  paintAgentTabs();
+}
 
 function rebuildArtifactIndex() {
   artDock.byTurn = new Map();
@@ -4235,7 +4255,7 @@ function loadArtifactTurns(id, { paint = true } = {}) {
   artDock.expand = false;
   rebuildArtifactIndex();
   artifactVersion++;
-  if (paint) { paintArtifactDock(); paintArtifactDialog(); }
+  if (paint) refreshArtifacts();
 }
 
 /** 回合开始：拍 S0。失败（非 git 仓库 / 未装 git）就整轮退回 fileChange。 */
@@ -4271,8 +4291,7 @@ async function finishArtifactTurn(turnId) {
   if (state.threadId) LS.set(artStorageKey(state.threadId), artDock.turns);
   artifactVersion++; // 该回合的候选集变了，缓存失效并按需重挂正文链接
   scheduleRelinkTurnArtifacts(turnId);
-  paintArtifactDock();
-  paintArtifactDialog();
+  refreshArtifacts();
 }
 
 /** 会话内的回合顺序（1-based 轮次只在能对上时显示）。 */
@@ -4324,68 +4343,30 @@ function artifactGlyph(kind) {
   return '⌘';
 }
 
-function artifactChipHtml(a) {
-  const kind = previewKindOf(a.abs);
-  const name = a.base || a.rel || a.abs;
-  return `<button type="button" class="artifact-chip" data-path="${esc(a.abs)}" data-kind="${esc(kind)}"
-    title="${esc(a.rel || a.abs)}"><span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span><span class="artifact-name">${esc(name)}</span></button>`;
-}
-
 function artifactRowHtml(a) {
   const kind = previewKindOf(a.abs);
   const name = a.base || a.rel || a.abs;
-  return `<button type="button" class="ad-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}" title="${esc(a.abs)}">
+  return `<button type="button" class="ap-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}" title="${esc(a.abs)}">
     <span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span>
-    <span class="ad-row-name">${esc(name)}</span>
-    <span class="ad-row-rel">${esc(a.rel || '')}</span></button>`;
+    <span class="ap-row-name">${esc(name)}</span>
+    <span class="ap-row-rel">${esc(a.rel || '')}</span></button>`;
 }
 
-function dockTotal(turns) {
+/** 会话内去重后的产物总数：tab 上的数字与是否出现 tab 都用它。 */
+function artifactTotal() {
   const seen = new Set();
-  for (const t of turns) for (const a of t.list) seen.add(a.abs);
+  for (const t of artifactTurnsView()) for (const a of t.list) seen.add(a.abs);
   return seen.size;
 }
 
-function paintArtifactDock() {
-  const dock = $('#artifact-dock');
-  if (!dock) return;
-  if (!state.cwd) { dock.hidden = true; dock.innerHTML = ''; return; }
-  const turns = artifactTurnsView();
-  const cur = turns[0];
-  if (!cur) { dock.hidden = true; dock.innerHTML = ''; return; }
-  const list = sortArtifactsForDock(cur.list);
-  const total = dockTotal(turns);
-  const over = list.length > ARTIFACT_CHIP_MAX;
-  const show = artDock.expand || !over ? list : list.slice(0, ARTIFACT_CHIP_MAX);
-  const rest = list.length - show.length;
-  let more = '';
-  if (rest > 0) {
-    more = `<button type="button" class="artifact-more" data-act="art-more" aria-expanded="false" title="展开全部 ${list.length} 个">+${rest}</button>`;
-  } else if (over && artDock.expand) {
-    more = '<button type="button" class="artifact-more" data-act="art-more" aria-expanded="true" title="收起">收起</button>';
-  }
-  const all = total > list.length
-    ? `<button type="button" class="artifact-all" data-act="art-all">全部 ${total}</button>`
-    : '';
-  dock.hidden = false;
-  dock.dataset.expanded = artDock.expand ? '1' : '0';
-  dock.innerHTML = `<div class="ad-head">
-      <span class="ad-label">产物 ${list.length}</span>
-      <span class="ad-turn">${esc(cur.label)}</span>
-      <span class="spacer"></span>${all}
-    </div>
-    <div class="ad-chips">${show.map(artifactChipHtml).join('')}${more}</div>`;
-}
-
-function paintArtifactDialog() {
-  const modal = $('#artifact-dialog');
-  if (!modal || modal.hidden) return;
-  const body = $('#artifact-dialog-body');
-  if (!body) return;
+/** 产物页：按回合倒序分组，组内 文档 → 图片 → 其它，同一路径只出现一次。 */
+function paintArtifactView() {
+  const box = $('#artifact-view');
+  if (!box) return;
+  if (convoView.mode !== 'artifacts') { box.hidden = true; return; }
   const turns = artifactTurnsView();
   const seen = new Set();
   const groups = [];
-  // 同一路径只出现在最近一次产出它的回合里（规格 §3.3）。
   for (const t of turns) {
     const buckets = [[], [], []];
     for (const a of sortArtifactsForDock(t.list)) {
@@ -4397,72 +4378,37 @@ function paintArtifactDialog() {
     groups.push({ label: t.label, buckets });
   }
   const subs = ['文档', '图片', '其它'];
-  body.innerHTML = groups.length
-    ? groups.map((g) => `<div class="ad-group"><div class="ad-group-head">${esc(g.label)}</div>${
-      g.buckets.map((b, i) => (b.length
-        ? `<div class="ad-sub">${subs[i]}</div>${b.map(artifactRowHtml).join('')}`
-        : '')).join('')
-    }</div>`).join('')
-    : '<div class="ad-empty">还没有产物</div>';
+  box.innerHTML = groups.length
+    ? `${groups.map((g) => `<section class="ap-group">
+        <h3 class="ap-group-head">${esc(g.label)}</h3>${
+          g.buckets.map((b, i) => (b.length
+            ? `<div class="ap-sub">${subs[i]}</div>${b.map(artifactRowHtml).join('')}`
+            : '')).join('')
+        }</section>`).join('')}
+        <p class="ap-hint">产物来自本机工作区，不调用模型</p>`
+    : '<div class="ap-empty">还没有产物</div>';
 }
 
-let artifactDialogPrevFocus = null;
+const scheduleArtifactRefresh = debounce(() => refreshArtifacts(), 120);
 
-function openArtifactDialog() {
-  const modal = $('#artifact-dialog');
-  if (!modal || !modal.hidden) return;
-  artifactDialogPrevFocus = document.activeElement;
-  modal.hidden = false;
-  paintArtifactDialog();
-  const first = modal.querySelector('.ad-row');
-  if (first) first.focus();
-  else modal.querySelector('[data-act="art-close"]')?.focus();
+/** tab 数字与产物页一起刷新。 */
+function refreshArtifacts() {
+  paintAgentTabs();
+  paintArtifactView();
 }
 
-function closeArtifactDialog() {
-  const modal = $('#artifact-dialog');
-  if (!modal || modal.hidden) return;
-  modal.hidden = true;
-  const back = artifactDialogPrevFocus;
-  artifactDialogPrevFocus = null;
-  if (back && document.contains(back)) { try { back.focus(); } catch {} }
-  else $('#artifact-dock [data-act="art-all"]')?.focus();
-}
-
-function bindArtifactDock() {
-  const dock = $('#artifact-dock');
-  dock?.addEventListener('click', (e) => {
-    const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'art-more') { artDock.expand = !artDock.expand; paintArtifactDock(); return; }
-    if (act === 'art-all') { openArtifactDialog(); return; }
-    const chip = e.target.closest('.artifact-chip');
-    if (chip) openArtifact(chip.dataset.path);
+function bindArtifactView() {
+  const box = $('#artifact-view');
+  if (!box) return;
+  box.addEventListener('click', (e) => {
+    const row = e.target.closest('.ap-row');
+    if (row && row.dataset.path) openArtifact(row.dataset.path);
   });
-  dock?.addEventListener('contextmenu', (e) => {
-    const chip = e.target.closest('.artifact-chip');
-    if (!chip) return;
-    e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, fileMenuItems(chip.dataset.path));
-  });
-
-  const modal = $('#artifact-dialog');
-  modal?.addEventListener('click', (e) => {
-    if (e.target === modal || e.target.closest('[data-act="art-close"]')) { closeArtifactDialog(); return; }
-    const row = e.target.closest('.ad-row');
-    if (!row) return;
-    closeArtifactDialog();
-    openArtifact(row.dataset.path);
-  });
-  modal?.addEventListener('contextmenu', (e) => {
-    const row = e.target.closest('.ad-row');
-    if (!row) return;
+  box.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.ap-row');
+    if (!row || !row.dataset.path) return;
     e.preventDefault();
     openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    const m = $('#artifact-dialog');
-    if (m && !m.hidden) { e.preventDefault(); closeArtifactDialog(); }
   });
 }
 
@@ -5268,18 +5214,27 @@ function paintAgentTabs() {
   const agg = aggregateState(members);
   const has = members.length > 0;
   const open = menuOpen();
+  const total = artifactTotal();
+  const onArt = convoView.mode === 'artifacts';
   let dot = '';
   if (agg.tone === 'running') {
     dot = `<span class="agent-dot" data-state="running" title="${agg.running} 个任务运行中" aria-hidden="true"></span>`;
   } else if (agg.tone === 'waiting') {
     dot = `<span class="agent-dot" data-state="waiting" title="${agg.waiting} 个任务等待中" aria-hidden="true"></span>`;
   }
-  // 文字恒为「会话」：选中子智能体时不改文案，切换信息交给菜单与回放面包屑
-  box.innerHTML = `<button type="button" class="agent-tab is-active" role="tab" data-act="tab-main"
-      aria-selected="true" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
+  // 「会话」文字恒定：选中子智能体时不改文案，切换信息交给菜单与回放面包屑
+  const chatTab = `<button type="button" class="agent-tab${onArt ? '' : ' is-active'}" role="tab" data-act="tab-main"
+      aria-selected="${onArt ? 'false' : 'true'}" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
       title="${has ? '切换会话 / 子智能体' : '会话'}">
       <span class="agent-tab-text">会话</span>${dot}<span class="agent-tab-caret" aria-hidden="true">›</span>
     </button>`;
+  const artTab = total
+    ? `<button type="button" class="agent-tab${onArt ? ' is-active' : ''}" role="tab" data-act="tab-artifacts"
+        aria-selected="${onArt ? 'true' : 'false'}" title="产物 ${total} 个">
+        <span class="agent-tab-text">产物</span><span class="agent-tab-count">${total}</span>
+      </button>`
+    : '';
+  box.innerHTML = chatTab + artTab;
   syncTopbarHeight();
   if (open) paintTaskMenu();
   scheduleTaskPoll();
@@ -5560,8 +5515,8 @@ function openAgentView(threadId, name) {
     agentViewer.error = '';
     agentViewer.seq++;
   }
-  const messages = $('#messages');
-  if (messages) messages.hidden = true;
+  convoView.mode = 'chat';
+  applyConvoView();
   paintAgentView();
   paintAgentTabs();
   refreshAgentView();
@@ -5574,8 +5529,7 @@ function closeAgentView() {
   if (agentViewer.timer) { clearTimeout(agentViewer.timer); agentViewer.timer = 0; }
   const view = $('#agent-view');
   if (view) { view.hidden = true; view.innerHTML = ''; }
-  const messages = $('#messages');
-  if (messages) messages.hidden = false;
+  applyConvoView();
   paintAgentTabs();
   if (state.nearBottom) scrollToBottom();
 }
@@ -5596,6 +5550,9 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
     // 新产物到达：该 turn 的候选集失效，已渲染的最终回复需要重挂链。
     artifactVersion++;
     artifactCache.delete(turn);
+    // 产物数量变了：延后一拍刷新 tab 与产物页 —— 此处 state.order 还没 push
+    // 这条 item，立即算会得到空集合（第 1 次渲染后 tab 就不出现）。
+    scheduleArtifactRefresh();
     if (!rebuilding) scheduleRelinkTurnArtifacts(turn);
   }
   if (!prev) {
@@ -6955,6 +6912,7 @@ async function handleSlash(text) {
 }
 
 async function send() {
+  if (convoView.mode === 'artifacts') setConvoView('chat');
   closeFilePop(); closeSkillPop();
   const inputEl = $('#input');
   let text = inputEl.value.trim();
@@ -7613,12 +7571,18 @@ function bindAgentTabs() {
   if (!box) return;
   box.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'tab-artifacts') {
+      e.stopPropagation();
+      setConvoView('artifacts');
+      return;
+    }
     if (act !== 'tab-main') return;
     e.stopPropagation();
+    // 不在会话视图（正在看产物）时，一次点击只负责切回来
+    if (convoView.mode !== 'chat' || agentViewer.open) { setConvoView('chat'); return; }
     // 没有子智能体时菜单里只有「会话」一项，弹出来没有意义
     if (!taskMembers().length) return;
-    // 鼠标点开不抢焦点（否则第一项会带焦点框，和侧栏高亮观感不一致）；
-    // 键盘触发（Enter / Space）的 click 事件 detail 为 0，就把焦点放进菜单
+    // 鼠标点开不抢焦点；键盘触发（Enter / Space）的 detail 为 0，把焦点放进菜单
     if (menuOpen()) closeTaskMenu(); else openTaskMenu({ focus: e.detail === 0 });
   });
   box.addEventListener('keydown', (e) => {
@@ -7772,7 +7736,7 @@ function wireUI() {
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
-  bindArtifactDock();
+  bindArtifactView();
   bindAgentTabs();
   $('#agent-view').addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -8378,6 +8342,7 @@ if (new URLSearchParams(location.search).has('debug')) {
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
     handleEvent, applySseFrame, syncActiveThread, mergeFromThread, connectSSE, pokeSse,
+    paintAgentTabs, artifactTotal, artifactTurnsView, setConvoView, convoView,
   };
 }
 
