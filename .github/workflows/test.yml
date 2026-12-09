@@ -24,6 +24,6 @@ jobs:
         with:
           node-version: "22"
       - name: Front-end unit tests
-        run: node --test public/team.test.mjs public/think.test.mjs
+        run: node --test public/team.test.mjs public/think.test.mjs public/artifacts.test.mjs
       - name: Syntax check
         run: node --check public/app.js

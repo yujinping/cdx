@@ -12,6 +12,9 @@ import {
   teamSummary, sortMembers, durationText, reasoningView, isCommentary,
 } from './team.js';
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
+import {
+  collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
+} from './artifacts.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -171,6 +174,12 @@ const state = {
 
 const openState = new Map();
 const paintTimers = new Map();
+
+/* 回复正文产物链接：按 turn 缓存产物集合，fileChange/imageGeneration 更新才失效。 */
+const artifactCache = new Map();     // turnId -> { version, value: { list, candidates } }
+const relinkTimers = new Map();      // turnId -> timeout id（合并同 turn 的多次更新）
+const unpreviewable = new Set();     // 右栏曾判定无法预览的绝对路径
+let artifactVersion = 0;
 
 function threadKey() {
   return state.threadId || 'new:' + (state.cwd || '');
@@ -2077,9 +2086,11 @@ function newThread(clearStorage = true) {
 const fp = { open: false, root: '', tabs: [], active: '', full: false, cache: new Map(), expanded: new Set(), busy: new Set() };
 
 function relToRoot(p) {
-  if (!fp.root) return p;
-  if (p === fp.root) return '.';
-  return p.startsWith(fp.root + '/') ? p.slice(fp.root.length + 1) : p;
+  // 文件树未初始化时（如刚加载、右栏没开），退回当前工作区，保证「添加到会话」仍写相对路径。
+  const root = fp.root || state.cwd;
+  if (!root) return p;
+  if (p === root) return '.';
+  return p.startsWith(root + '/') ? p.slice(root.length + 1) : p;
 }
 
 function shortPath(p) {
@@ -2108,6 +2119,8 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"]')
+    .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
 const SVG_PAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.9 1.8h5.1l3.3 3.4v9H3.9z"/><path d="M8.9 1.8v3.6h3.4"/></svg>';
@@ -2485,6 +2498,12 @@ function initFileTree() {
   });
 
   $('#messages').addEventListener('contextmenu', (e) => {
+    const artifact = e.target.closest('a.artifact-ref');
+    if (artifact && artifact.dataset.path) {
+      e.preventDefault();
+      openCtxMenu(e.clientX, e.clientY, fileMenuItems(artifact.dataset.path));
+      return;
+    }
     const row = e.target.closest('.file-row[data-path]');
     if (!row || !row.dataset.path) return;
     e.preventDefault();
@@ -2579,6 +2598,17 @@ function initFileTree() {
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#ctx-menu') && !e.target.closest('.fp-row') && !e.target.closest('.chg')) hideCtxMenu();
+  });
+  // 「打开方式」：正文链接与右栏错误页共用，复用文件树同款 fileMenuItems 菜单。
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.artifact-openwith');
+    if (!btn || !btn.dataset.path) return;
+    e.preventDefault();
+    e.stopPropagation();
+    hideCtxMenu();
+    const rect = btn.getBoundingClientRect();
+    btn.setAttribute('aria-expanded', 'true');
+    openCtxMenu(rect.left, rect.bottom + 4, fileMenuItems(btn.dataset.path));
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hideCtxMenu();
@@ -3305,7 +3335,19 @@ function renderFileViewBody(tab, text) {
   }
   if (isImageFile(tab.path)) {
     body.classList.remove('has-cm', 'has-src');
-    body.innerHTML = `<img class="fp-file-img" alt="" src="${esc(withBase('/api/image?path=' + encodeURIComponent(tab.path)))}">`;
+    body.innerHTML = '';
+    const img = document.createElement('img');
+    img.className = 'fp-file-img';
+    img.alt = '';
+    img.src = withBase('/api/image?path=' + encodeURIComponent(tab.path));
+    img.addEventListener('error', () => {
+      // 图片被删除 / 工作区外 / 超限时右栏只会静默破图，这里补错误页与「打开方式」。
+      if (seq !== viewRenderSeq) return;
+      body.classList.remove('has-cm', 'has-src');
+      body.innerHTML = fileViewErrorHtml('图片无法预览', tab.path);
+      markUnpreviewable(tab.path);
+    }, { once: true });
+    body.appendChild(img);
     return;
   }
   if (md && !tab.raw) {
@@ -3357,13 +3399,18 @@ async function loadFileViewTab(tab, { force = false } = {}) {
   try {
     j = await api('/api/file?cwd=' + encodeURIComponent(state.cwd) + '&path=' + encodeURIComponent(tab.path));
   } catch (err) {
-    if (seq === viewSeq) body.innerHTML = `<div class="fp-empty">${esc(err.message || '读取文件失败')}</div>`;
+    if (seq === viewSeq) {
+      body.classList.remove('has-cm', 'has-src');
+      body.innerHTML = fileViewErrorHtml(err.message || '读取文件失败', tab.path);
+      markUnpreviewable(tab.path);
+    }
     return;
   }
   if (seq !== viewSeq || fpActiveTab() !== tab) return;
   if (!j || !j.ok) {
     body.classList.remove('has-cm', 'has-src');
-    body.innerHTML = `<div class="fp-empty">${esc(j?.error?.message || '读取文件失败')}</div>`;
+    body.innerHTML = fileViewErrorHtml(j?.error?.message || '读取文件失败', tab.path);
+    markUnpreviewable(tab.path);
     return;
   }
   tab._text = j.text || '';
@@ -4078,6 +4125,195 @@ async function copyText(text) {
   }
 }
 
+/* ------------------------------------------------- 产物链接（回复正文 → 右栏） */
+
+/** 该 turn 的新增产物候选集，按 artifactVersion 缓存；items 取自 state.order。 */
+function artifactsForTurn(turnId) {
+  const key = turnId || '';
+  const cached = artifactCache.get(key);
+  if (cached && cached.version === artifactVersion) return cached.value;
+  const items = state.order.map((id) => state.items.get(id)).filter(Boolean);
+  const list = collectArtifacts(items, key, state.cwd);
+  const value = { list, candidates: artifactCandidates(list) };
+  artifactCache.set(key, { version: artifactVersion, value });
+  return value;
+}
+
+/** 文件更新到达后，把该 turn 已完成的最终回复重新渲染并重挂产物链（合并多次更新）。 */
+function scheduleRelinkTurnArtifacts(turnId) {
+  const key = turnId || '';
+  if (relinkTimers.has(key)) return;
+  const t = setTimeout(() => {
+    relinkTimers.delete(key);
+    relinkTurnArtifacts(key || null);
+  }, 0);
+  relinkTimers.set(key, t);
+}
+
+function relinkTurnArtifacts(turnId) {
+  const want = turnId || state.turnId;
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (!it || it.type !== 'agentMessage') continue;
+    if (it._streaming || isCommentary(it.phase)) continue;
+    const turn = it._turnId || state.turnId;
+    if (want && turn && turn !== want) continue;
+    const text = it.text || '';
+    const node = $(`#messages .item[data-id="${cssEsc(it.id)}"]`);
+    if (!node) continue;
+    if (hasThinkMarkup(text)) {
+      // think 感知重渲染：整段重建后由 paintAgentThink 只对 answer-md 挂链，不压平思考块。
+      delete node.dataset.thinkShape;
+      paintAgentThink(it, node, text);
+      continue;
+    }
+    const body = node.querySelector('.msg-body');
+    if (!body) continue;
+    body.innerHTML = renderMarkdown(text);
+    linkifyArtifacts(body, turn);
+    linkifyFileRefs(body);
+    highlightRenderedCode(body);
+    body._text = text;
+    body._streamNode = null;
+  }
+}
+
+/** 右栏不认识 / 工作区外 / 曾判定不可预览时，链接后就地给出「打开方式」。 */
+function artifactNeedsOpenwith(artifact) {
+  const abs = artifact.abs;
+  return artifact.outside === true
+    || previewKindOf(abs) === 'unknown'
+    || unpreviewable.has(abs);
+}
+
+function createArtifactOpenwith(path) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'artifact-openwith';
+  b.dataset.path = path;
+  b.dataset.copySkip = '1';
+  b.textContent = '打开方式';
+  b.title = '用其他应用打开';
+  b.setAttribute('aria-haspopup', 'menu');
+  b.setAttribute('aria-expanded', 'false');
+  return b;
+}
+
+function insertArtifactChipAfter(anchor, path) {
+  const next = anchor.nextElementSibling;
+  if (next && next.classList.contains('artifact-openwith') && next.dataset.path === path) return;
+  if (anchor.parentNode) anchor.parentNode.insertBefore(createArtifactOpenwith(path), anchor.nextSibling);
+}
+
+/** 只创建带属性的锚点，不写文本 —— 行内 code 由子节点提供文本，纯文本由调用方设置。 */
+function makeArtifactAnchor(artifact, line) {
+  const a = document.createElement('a');
+  a.className = 'artifact-ref';
+  a.href = '#';
+  a.dataset.path = artifact.abs;
+  a.dataset.rel = artifact.rel;
+  a.dataset.artifact = '1';
+  if (line != null) a.dataset.line = String(line);
+  a.title = artifactNeedsOpenwith(artifact)
+    ? '右栏可能无法预览，可用「打开方式」'
+    : '在右栏打开';
+  return a;
+}
+
+/** 行内 code：整段（trim 后）等于候选词 + 可选 :line 才算命中。 */
+function matchWholeArtifactToken(raw, candidates) {
+  for (const c of candidates) {
+    if (raw === c.token) return { artifact: c.artifact, line: null };
+    if (raw.startsWith(c.token + ':')) {
+      const rest = raw.slice(c.token.length + 1);
+      if (/^\d{1,6}$/.test(rest)) return { artifact: c.artifact, line: Number(rest) };
+    }
+  }
+  return null;
+}
+
+function replaceTextNodeArtifacts(node, candidates) {
+  const text = node.nodeValue;
+  if (!text) return;
+  const spans = findArtifactSpans(text, candidates);
+  if (!spans.length) return;
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const span of spans) {
+    if (span.start > last) frag.appendChild(document.createTextNode(text.slice(last, span.start)));
+    const a = makeArtifactAnchor(span.artifact, span.line);
+    a.textContent = text.slice(span.start, span.end);
+    frag.appendChild(a);
+    if (artifactNeedsOpenwith(span.artifact)) frag.appendChild(createArtifactOpenwith(span.artifact.abs));
+    last = span.end;
+  }
+  if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+  node.parentNode.replaceChild(frag, node);
+}
+
+/** 把 msg-body 里的产物文件名渲染成右栏链接。先于 linkifyFileRefs 执行。 */
+function linkifyArtifacts(root, turnId) {
+  if (!root) return;
+  const { candidates } = artifactsForTurn(turnId || state.turnId);
+  if (!candidates || !candidates.length) return;
+
+  // 1) 行内 code：保留 <code> 外观，外面套链接；仅整段命中。
+  for (const code of root.querySelectorAll('code')) {
+    if (code.closest('pre, a, .code-block-inner')) continue;
+    const raw = (code.textContent || '').trim();
+    if (!raw) continue;
+    const hit = matchWholeArtifactToken(raw, candidates);
+    if (!hit) continue;
+    const a = makeArtifactAnchor(hit.artifact, hit.line);
+    code.parentNode.insertBefore(a, code);
+    a.appendChild(code);
+    if (artifactNeedsOpenwith(hit.artifact)) insertArtifactChipAfter(a, hit.artifact.abs);
+  }
+
+  // 2) 纯文本：重建文本节点，禁止把路径拼进 innerHTML。
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('pre, code, a, button, .code-block-inner, .diff, .cmd-card, .artifact-openwith')) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  for (const node of nodes) replaceTextNodeArtifacts(node, candidates);
+}
+
+function markUnpreviewable(path) {
+  if (!path) return;
+  const first = !unpreviewable.has(path);
+  unpreviewable.add(path);
+  // 正文里所有指向该路径的链接，补出「打开方式」；没有正文链接时（例如从
+  // 文件树直接打开失败）只在右栏显示错误，不再额外 toast。
+  let linked = false;
+  document.querySelectorAll('a.artifact-ref').forEach((a) => {
+    if (a.dataset.path !== path) return;
+    linked = true;
+    insertArtifactChipAfter(a, path);
+  });
+  if (first && linked) toast('该文件无法在右栏预览，可用「打开方式」', 4200);
+}
+
+function openArtifact(path) {
+  if (!path) return;
+  if (!state.cwd) { toast('先在左侧选一个工作区'); return; }
+  openFileViewTab(path);
+}
+
+function fileViewErrorHtml(msg, path) {
+  const btn = path
+    ? ` <button type="button" class="artifact-openwith" data-copy-skip="1" data-path="${esc(path)}" aria-haspopup="menu" aria-expanded="false" title="用其他应用打开">打开方式</button>`
+    : '';
+  return `<div class="fp-empty">${esc(msg || '读取文件失败')}${btn}</div>`;
+}
+
 /**
  * Turn a rendered markdown body's `path:line` mentions into openable links.
  * Skips anchors, inline code and code blocks so examples stay literal.
@@ -4660,7 +4896,16 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
   if (isTeamItem(item)) { absorbTeamItem(item, { final, turnId }); return; }
   const prev = state.items.get(item.id);
   const merged = mergeItem(prev, item, final);
+  // 在 merge 之后、首次 paint 之前落定 _turnId：live 与历史回放都据此挂产物链。
+  if (turnId && merged._turnId !== turnId) merged._turnId = turnId;
   state.items.set(item.id, merged);
+  const turn = merged._turnId || turnId || null;
+  if (merged.type === 'fileChange' || merged.type === 'imageGeneration') {
+    // 新产物到达：该 turn 的候选集失效，已渲染的最终回复需要重挂链。
+    artifactVersion++;
+    artifactCache.delete(turn);
+    if (!rebuilding) scheduleRelinkTurnArtifacts(turn);
+  }
   if (!prev) {
     state.order.push(item.id);
     const node = document.createElement('div');
@@ -4773,6 +5018,8 @@ function paintItem(it, force = false) {
         body.classList.remove('streaming');
         if (body._text !== text || wasStreaming) {
           body.innerHTML = renderMarkdown(text);
+          // 产物链先跑（仅最终回复；命中后包在 <a> 里，linkifyFileRefs 的 walker 会跳过，不会嵌套）。
+          if (!isCommentary(it.phase)) linkifyArtifacts(body, it._turnId || state.turnId);
           linkifyFileRefs(body);
           highlightRenderedCode(body);
           body._text = text;
@@ -4968,6 +5215,9 @@ function paintAgentThink(it, node, text) {
     </div>`;
   if (!streaming) {
     const body = node.querySelector('.msg-body');
+    // 只对回答容器挂产物链，避免把思考块里的文件名也变成链接。
+    const answer = node.querySelector('.answer-md');
+    if (answer && !isCommentary(it.phase)) linkifyArtifacts(answer, it._turnId || state.turnId);
     linkifyFileRefs(body);
     highlightRenderedCode(body);
   }
@@ -7006,6 +7256,12 @@ function wireUI() {
       if (item) editAndResend(item);
       return;
     }
+    const artifactRef = e.target.closest('a.artifact-ref');
+    if (artifactRef) {
+      e.preventDefault();
+      openArtifact(artifactRef.dataset.path);
+      return;
+    }
     const fileRef = e.target.closest('a.fileref');
     if (fileRef) {
       e.preventDefault();
@@ -7015,7 +7271,18 @@ function wireUI() {
     const copyMsg = e.target.closest('[data-copy-msg]');
     if (copyMsg) {
       const body = copyMsg.closest('.item')?.querySelector('.msg-body');
-      if (body) copyText(body.innerText).then(() => toast('已复制消息'));
+      if (body) {
+        // 复制前剔除「打开方式」按钮等辅助元素；clone 需临时挂入文档，脱离文档的 innerText 会丢段落换行。
+        const clone = body.cloneNode(true);
+        clone.querySelectorAll('[data-copy-skip]').forEach((n) => n.remove());
+        clone.style.position = 'fixed';
+        clone.style.left = '-99999px';
+        clone.style.top = '0';
+        document.body.appendChild(clone);
+        const text = clone.innerText;
+        clone.remove();
+        copyText(text).then(() => toast('已复制消息'));
+      }
       return;
     }
     const copyCard = e.target.closest('[data-copy-card]');

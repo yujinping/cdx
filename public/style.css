@@ -2118,6 +2118,52 @@ a.fileref {
 }
 a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7); }
 
+/* 回复正文里的本轮产物链接（artifacts.js）：沿用 a.fileref 的链接色 + 虚线下边 */
+a.artifact-ref {
+  color: #9fc8f0;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(159, 200, 240, 0.4);
+  cursor: pointer;
+  white-space: nowrap;
+}
+a.artifact-ref:hover {
+  color: #c6e2ff;
+  border-bottom-color: rgba(198, 226, 255, 0.7);
+  text-decoration: none;
+}
+a.artifact-ref:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 3px; }
+/* 行内 code 里的文件名：保留 code 的底色/字号/padding，链接自身不再画一遍下划线 */
+a.artifact-ref > code { text-decoration: none; }
+a.artifact-ref:has(> code) { border-bottom-color: transparent; }
+
+/* 右栏不认识的类型：链接后就地给出「打开方式」小胶囊（菜单与文件树右键同款） */
+.artifact-openwith {
+  margin-left: 4px;
+  vertical-align: baseline;
+  padding: 0 6px;
+  font: 11px/1.5 var(--mono);
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  opacity: 0.72;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
+.artifact-openwith:hover,
+.artifact-openwith:focus-visible {
+  opacity: 1;
+  color: var(--text);
+  border-color: var(--muted-2);
+}
+.artifact-openwith:focus-visible { outline: none; box-shadow: var(--ring); }
+
+/* light theme：链接用高对比蓝，胶囊文字压暗以抵消 .72 的默认透明度 */
+:root[data-theme="light"] a.artifact-ref { color: #2f6fed; border-bottom-color: rgba(47, 111, 237, 0.4); }
+:root[data-theme="light"] a.artifact-ref:hover { color: #1d4ed8; border-bottom-color: rgba(29, 78, 216, 0.7); }
+:root[data-theme="light"] .artifact-openwith { color: #3f3f46; }
+
 /* ---------- light theme ---------- */
 :root[data-theme="light"] {
   color-scheme: light;
