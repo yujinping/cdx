@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.10.0 — 2026-12-10
+
+### 功能
+
+- 输入框上方新增「产物坞」：本轮产物一眼可见，`.md` 永远排最前，超过 5 个折叠成 `+N`；点 chip 直接右栏预览，右键「打开方式」与文件树同款
+- 产物候选来源扩展到 git 工作区差分：回合开始拍快照、回合结束差分，`cat >`、heredoc、`go build -o` 这类 shell 写出的文件也算产物；非 git 仓库、快照缺失、文件被删都自动退回 `fileChange`，不阻塞回合收尾
+- 「全部产物」弹窗：按回合倒序分组，组内文档 → 图片 → 其它；同一路径只出现一次并归到最近回合；点行关闭弹窗并打开右栏
+- 产物按会话持久化最近 60 个回合，刷新页面、历史回放仍可见；删除会话时一并清理
+- 顶部新增「子智能体任务切换器」，替换原通栏团队栏：触发器显示 `◧ 2 个任务 · 1 进行中`，菜单里每个任务一行（状态点 + 任务标题 + 耗时），点击进入只读回放
+- 任务状态五态：未开始 / 进行中 / 等待中（子线程等审批或输入）/ 已结束 / 已结束·失败或中断；菜单打开时每 5s 轻量读一次子线程 `activeFlags`，不拉 turns
+- 任务标题取 spawn 任务描述首行（去 markdown 标记，28 字截断），缺失时退化为昵称 / 路径末段 / 线程短 id
+- 键盘：`↑` `↓` 选任务、`Enter` 进入、`Esc` 关闭并回焦点、`Alt+T` 开关菜单
+
+### 变更
+
+- 移除会话顶部通栏「团队栏」及其样式，入口移到 topbar 标题右侧；时间线里的团队块保留（会话记录，不是导航）
+
+### 实现
+
+- `artifacts.js` 新增 `snapshotGitFiles` / `diffGitArtifacts` / `mergeArtifacts` / `artifactKindRank` / `sortArtifactsForDock` / `pushArtifactTurn` / `serialize·parseArtifactTurns`
+- `team.js` 新增 `taskTitleOf` / `taskStatusOf` / `taskStateLabel` / `switchSummary` / `humanizeAgentPath`；`reduceCollab` 把协作卡片的 prompt 落到每个接收者成员
+- 新增 `--ok` 颜色 token（深色 `#4ade80` / 浅色 `#15803d`）：「已结束」不再与「进行中」同色，`prefers-reduced-motion` 下也能区分
+- 新增 13 个 `node --test` 单测，前端合计 64 个
+
+### 说明
+
+- 任务菜单第二行不显示「N 条命令」：历史记录没有成员级命令计数，改为 `进行中 · 12.4s` / `用时 6.2s` / `等待确认` / `等待启动`
+- 产物坞只统计工作区内、git 可见的文件；`/tmp`、`/usr/local/bin` 下的产物不进列表
+
 ## 0.9.9 — 2026-12-09
 
 ### 功能
