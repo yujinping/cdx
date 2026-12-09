@@ -1431,6 +1431,8 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
   .av-meta { display: none; }
   #composer-wrap, #approvals { padding-left: 12px; padding-right: 12px; }
   #topbar { padding: 10px 12px 0; }
+  /* 手机窄屏不显示工作区路径 / 会话 id 那行：顶栏只留标题与 tab */
+  #thread-sub { display: none; }
 }
 /* 移动端菜单按钮 */
 .menu-btn {
