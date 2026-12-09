@@ -460,12 +460,26 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .item {
   max-width: 900px;
   margin: 0 auto 18px;
-  animation: rise 0.18s ease-out;
   /* 长会话（30 轮以上、两万节点）里，每次按键的布局都要把整段历史重排一遍，
      实测 108ms/键。视口外的条目交给浏览器跳过样式/布局/绘制后回到 ~18ms/键。
      72px 是本项目条目的平均高度，首次进入视口后自动换成真实高度。 */
   content-visibility: auto;
   contain-intrinsic-size: auto 72px;
+}
+
+/* 入场动画只给最新追加的一条。套在每一条上时，视口外条目在
+   content-visibility 下首次进入视口才开始渲染，动画会一条条补播，
+   iOS 上滑时就表现为连续闪烁。 */
+.item:last-child { animation: rise 0.18s ease-out; }
+
+/* iOS WebKit 对 content-visibility 的按需布局更激进：上滑时条目连续进入
+   视口，估算高度换真实高度会造成明显跳动和闪白。手机本来就只渲染最近
+   40 轮，按真实高度布局更稳。 */
+@media (max-width: 820px), (pointer: coarse) {
+  .item {
+    content-visibility: visible;
+    contain-intrinsic-size: none;
+  }
 }
 
 .history-more {

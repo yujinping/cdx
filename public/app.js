@@ -5212,6 +5212,8 @@ function updateRailActive() {
   const track = $('#rail-track');
   const box = $('#messages');
   if (!track || !box || !track.children.length) return;
+  // 窄屏 / 移动端轮次条是 display:none，滚动时不必逐帧量所有轮次的位置。
+  if (!track.clientWidth) return;
   const groups = turnGroups();
   const st = box.scrollTop;
   const sig = groups.map((g) => g.itemId).join('|');
