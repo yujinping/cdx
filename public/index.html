@@ -169,8 +169,8 @@
             <span class="stat-text"></span>
           </span>
         </div>
-        <span id="toast" role="status"></span>
       </div>
+      <span id="toast" role="status"></span>
     </div>
   </main>
 
@@ -187,12 +187,12 @@
     </div>
 
     <div id="fp-pane-files" class="fp-pane" role="tabpanel" aria-label="工作区文件">
-      <div class="fp-head">
+      <div class="fp-head" id="fp-head" role="button" tabindex="0" title="点击复制工作区完整路径">
         <span class="fp-title" id="fp-root">文件</span>
         <span class="fp-note">当前工作区</span>
       </div>
       <div id="fp-tree" class="fp-tree" role="tree"></div>
-      <div class="fp-hint">右键文件：添加到会话，或用外部工具打开</div>
+      <div class="fp-hint">单击文件在右栏查看；右键添加到会话或外部打开</div>
     </div>
 
     <div id="fp-pane-changes" class="fp-pane" role="tabpanel" aria-label="工作区 Git 变更" hidden>
@@ -218,6 +218,18 @@
         <button id="fp-diff-open" class="mini" title="用编辑器打开" aria-label="用编辑器打开">↗</button>
       </div>
       <div id="fp-diff-body" class="diff-body"></div>
+    </div>
+
+    <div id="fp-pane-view" class="fp-pane fp-pane-view" role="tabpanel" aria-label="文件预览" hidden>
+      <div class="diff-head">
+        <div class="diff-heading">
+          <div id="fp-view-title" class="diff-title"></div>
+          <div id="fp-view-sub" class="diff-sub"></div>
+        </div>
+        <button id="fp-view-mode" class="mini" hidden title="切换预览/源码">源码</button>
+        <button id="fp-view-open" class="mini" title="用编辑器打开" aria-label="用编辑器打开">↗</button>
+      </div>
+      <div id="fp-view-body" class="fp-view-body"></div>
     </div>
   </aside>
 </div>

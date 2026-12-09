@@ -5,6 +5,7 @@ import {
   DEFAULT_PERMISSION, PERMISSION_PRESETS, permissionPreset, presetFromPolicy, sandboxPolicyFor,
 } from './permissions.js';
 import { changeKind, collectChanges } from './changes.js';
+import { showCodeView, highlightRenderedCode } from './filecm.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -63,6 +64,7 @@ function toast(msg, ms = 4200) {
   const el = $('#toast');
   if (!el) return;
   el.textContent = msg;
+  el.title = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
@@ -1456,6 +1458,7 @@ function onNotification(method, p, tid) {
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
         refreshBranch();
+        scheduleFilesRefresh();
         updateStatus();
         maybeSendQueued();
       } else {
@@ -2374,17 +2377,26 @@ function fpRenderAll() {
   fpRenderInto(tree, fp.root, 0);
 }
 
-async function refreshFileTree(root = state.cwd) {
+async function refreshFileTree(root = state.cwd, { force = false } = {}) {
   if (!root) return;
   const changed = root !== fp.root;
   fp.root = root;
   if (changed) {
     fp.cache.clear();
     fp.expanded = new Set([root]);
+  } else if (force) {
+    // 手动刷新与新产物：目录结果是缓存的，不清掉就永远拿到旧列表。
+    fp.cache.clear();
   }
   $('#fp-root').textContent = shortPath(root);
+  $('#fp-root').title = '复制完整路径：' + root;
   await fpLoad(root);
+  // 已展开的子目录同样要重取，否则刷新后它们会变成空节点。
+  if (force) await Promise.all([...fp.expanded].map((d) => fpLoad(d).catch(() => {})));
+  const tree = $('#fp-tree');
+  const top = tree ? tree.scrollTop : 0;
   fpRenderAll();
+  if (tree) tree.scrollTop = top;
 }
 
 async function toggleFilePanel() {
@@ -2434,7 +2446,9 @@ function initFileTree() {
       fpRenderAll();
       return;
     }
-    insertMention(relToRoot(p));
+    // 单击文本文件直接在右栏查看；Shift+单击保留原来的「插入 @ 提及」。
+    if (e.shiftKey) insertMention(relToRoot(p));
+    else openFileViewTab(p);
   });
 
   $('#fp-tree').addEventListener('contextmenu', (e) => {
@@ -2689,7 +2703,10 @@ function fpRefreshTitle() {
   const btn = $('#fp-refresh');
   if (!btn) return;
   const tab = fpTabById(fp.active);
-  btn.title = tab?.kind === 'changes' ? '刷新变更' : tab?.kind === 'diff' ? '刷新改动' : '刷新文件';
+  btn.title = tab?.kind === 'changes' ? '刷新变更'
+    : tab?.kind === 'diff' ? '刷新改动'
+      : tab?.kind === 'view' ? '刷新文件内容'
+        : '刷新文件';
 }
 
 function fpRenderTabs() {
@@ -2734,8 +2751,9 @@ function fpActiveTab() {
 async function refreshActiveFpTab() {
   const tab = fpActiveTab();
   if (!tab) return;
-  if (tab.kind === 'files') await refreshFileTree(state.cwd);
+  if (tab.kind === 'files') await refreshFileTree(state.cwd, { force: true });
   else if (tab.kind === 'changes') await refreshChanges();
+  else if (tab.kind === 'view') await loadFileViewTab(tab, { force: true });
   else {
     // 先刷新工作区状态，文件可能已经被提交/撤销；数据变了再重取 diff。
     await refreshChanges();
@@ -2748,9 +2766,11 @@ function showFpPane(kind) {
   const files = $('#fp-pane-files');
   const changes = $('#fp-pane-changes');
   const diff = $('#fp-pane-diff');
+  const view = $('#fp-pane-view');
   if (files) files.hidden = kind !== 'files';
   if (changes) changes.hidden = kind !== 'changes';
   if (diff) diff.hidden = kind !== 'diff';
+  if (view) view.hidden = kind !== 'view';
 }
 
 /* 刷新页面时先把上次的侧栏折叠、面板开合、标签和宽度摆回来，不必等 boot 的接口返回。 */
@@ -2781,11 +2801,18 @@ function activateFpTab(id, { persist = true, refresh = false, focus = false } = 
   fpRenderTabs();
   if (persist && tab.kind !== 'diff') LS.set('fp-tab', tab.id);
   if (focus) $('#fp-tabstrip .fp-tab.active .fp-tab-label')?.focus?.();
-  const work = tab.kind === 'files'
-    ? (refresh || fp.root !== state.cwd ? refreshFileTree(state.cwd) : Promise.resolve())
-    : tab.kind === 'changes'
-      ? refreshChanges()
-      : loadDiffTab(tab);
+  let work;
+  if (tab.kind === 'files') {
+    const force = refresh || fpTreeDirty;
+    fpTreeDirty = false;
+    work = force || fp.root !== state.cwd ? refreshFileTree(state.cwd, { force }) : Promise.resolve();
+  } else if (tab.kind === 'changes') {
+    work = refreshChanges();
+  } else if (tab.kind === 'view') {
+    work = loadFileViewTab(tab);
+  } else {
+    work = loadDiffTab(tab);
+  }
   Promise.resolve(work).catch(() => {});
 }
 
@@ -3012,6 +3039,18 @@ const scheduleChangesRefresh = debounce(async () => {
   } catch {}
 }, 400);
 
+// 「文件」页的目录列表带缓存，SSE 的 fileChange / 回合结束不会自动让它变旧为新。
+// 面板开着且正看文件页时即时重取；否则先记脏，等切回文件页再拉。
+let fpTreeDirty = false;
+const scheduleFilesRefresh = debounce(() => {
+  if (!fp.open || fpActiveTab()?.kind !== 'files') {
+    fpTreeDirty = true;
+    return;
+  }
+  fpTreeDirty = false;
+  refreshFileTree(state.cwd, { force: true }).catch(() => {});
+}, 800);
+
 /* ------------------------------------------------------------- Git 分支 */
 
 // 会话开始前可选分支；开始后只显示当前分支。AI 在回合里自行 checkout 时，
@@ -3141,6 +3180,127 @@ function setDiffSideUI() {
 }
 
 /* 把 diff 当普通标签页打开；同一文件重复点击只聚焦已有标签。 */
+/* ------------------------------------------------------ 文件预览 Tab */
+
+const MD_EXTS = new Set(['md', 'markdown', 'mdx']);
+let viewSeq = 0;
+
+function fileBaseName(p) {
+  const s = String(p || '');
+  return s.slice(s.lastIndexOf('/') + 1) || s;
+}
+
+function isMarkdownFile(p) {
+  const base = String(p || '').toLowerCase();
+  const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+  return MD_EXTS.has(ext);
+}
+
+function fileExt(p) {
+  const base = String(p || '').toLowerCase();
+  return base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
+}
+
+function isImageFile(p) {
+  return IMAGE_EXTS.has(fileExt(p));
+}
+
+function openFileViewTab(absPath) {
+  if (!absPath) return;
+  if (!fp.open && !openFilePanel()) return;
+  const id = 'view:' + absPath;
+  let tab = fpTabById(id);
+  if (!tab) {
+    const at = fp.tabs.findIndex((t) => t.id === fp.active);
+    tab = { id, kind: 'view', title: fileBaseName(absPath), path: absPath };
+    fp.tabs.splice(at + 1, 0, tab);
+  }
+  activateFpTab(tab.id);
+}
+
+/* 超过这个体量的文件不开 CodeMirror：逐行高亮和行号会拖慢右栏。 */
+const MAX_HIGHLIGHT_CHARS = 400000;
+const MAX_HIGHLIGHT_LINES = 15000;
+let viewRenderSeq = 0;
+
+function renderFileViewBody(tab, text) {
+  const body = $('#fp-view-body');
+  if (!body) return;
+  const seq = ++viewRenderSeq;
+  const md = isMarkdownFile(tab.path);
+  const mode = $('#fp-view-mode');
+  if (mode) {
+    mode.hidden = !md;
+    mode.textContent = md && !tab.raw ? '源码' : '预览';
+  }
+  if (isImageFile(tab.path)) {
+    body.classList.remove('has-cm', 'has-src');
+    body.innerHTML = `<img class="fp-file-img" alt="" src="${esc(withBase('/api/image?path=' + encodeURIComponent(tab.path)))}">`;
+    return;
+  }
+  if (md && !tab.raw) {
+    body.classList.remove('has-cm', 'has-src');
+    body.innerHTML = `<div class="md fp-file-md">${renderMarkdown(text)}</div>`;
+    highlightRenderedCode(body);
+    return;
+  }
+  const tooBig = text.length > MAX_HIGHLIGHT_CHARS || text.split('\n').length > MAX_HIGHLIGHT_LINES;
+  if (tooBig) {
+    body.classList.remove('has-cm');
+    body.classList.add('has-src');
+    body.innerHTML = srcFallbackHtml(text);
+    return;
+  }
+  body.classList.remove('has-src');
+  body.classList.add('has-cm');
+  body.innerHTML = '<div class="fp-empty">正在高亮源码…</div>';
+  showCodeView(body, text, tab.path, () => seq === viewRenderSeq).then((ed) => {
+    if (ed || seq !== viewRenderSeq) return;
+    body.classList.remove('has-cm');
+    body.classList.add('has-src');
+    body.innerHTML = srcFallbackHtml(text);
+  });
+}
+
+/* 超大文件（或编辑器资源加载失败）的纯文本兜底：仍然带行号。 */
+function srcFallbackHtml(text) {
+  const count = text.split('\n').length;
+  const nums = Array.from({ length: count }, (_, i) => i + 1).join('\n');
+  return `<div class="fp-src"><div class="fp-src-nums" aria-hidden="true">${nums}</div>`
+    + `<pre class="fp-file-src">${esc(text)}</pre></div>`;
+}
+
+async function loadFileViewTab(tab, { force = false } = {}) {
+  if (!tab) return;
+  const title = $('#fp-view-title');
+  if (title) { title.textContent = tab.title; title.title = tab.path; }
+  const sub = $('#fp-view-sub');
+  if (sub) sub.textContent = shortPath(tab.path);
+  const body = $('#fp-view-body');
+  if (!body) return;
+  if (isImageFile(tab.path)) { renderFileViewBody(tab, ''); return; }
+  if (!force && tab._text != null) { renderFileViewBody(tab, tab._text); return; }
+  const seq = ++viewSeq;
+  body.classList.remove('has-cm', 'has-src');
+  body.innerHTML = '<div class="fp-empty">正在读取文件…</div>';
+  let j;
+  try {
+    j = await api('/api/file?cwd=' + encodeURIComponent(state.cwd) + '&path=' + encodeURIComponent(tab.path));
+  } catch (err) {
+    if (seq === viewSeq) body.innerHTML = `<div class="fp-empty">${esc(err.message || '读取文件失败')}</div>`;
+    return;
+  }
+  if (seq !== viewSeq || fpActiveTab() !== tab) return;
+  if (!j || !j.ok) {
+    body.classList.remove('has-cm', 'has-src');
+    body.innerHTML = `<div class="fp-empty">${esc(j?.error?.message || '读取文件失败')}</div>`;
+    return;
+  }
+  tab._text = j.text || '';
+  renderFileViewBody(tab, tab._text);
+  body.scrollTop = 0;
+}
+
 function openDiffTab(relPath, side = 'worktree') {
   const file = (gitChanges.data?.files || []).find((f) => f.path === relPath);
   if (!file) { toast('这项改动已不在变更列表里，刷新后再试'); return; }
@@ -4179,7 +4339,10 @@ function upsertItem(item, { final = false } = {}) {
     schedulePaint(merged);
   }
   if (!rebuilding) scheduleScroll();
-  if (!rebuilding && merged.type === 'fileChange') scheduleChangesRefresh();
+  if (!rebuilding && merged.type === 'fileChange') {
+    scheduleChangesRefresh();
+    scheduleFilesRefresh();
+  }
 }
 
 function applyDelta(itemId, field, delta, type, tail = false) {
@@ -4266,6 +4429,7 @@ function paintItem(it, force = false) {
         if (body._text !== text || wasStreaming) {
           body.innerHTML = renderMarkdown(text);
           linkifyFileRefs(body);
+          highlightRenderedCode(body);
           body._text = text;
           body._streamNode = null;
         }
@@ -6051,6 +6215,27 @@ function wireUI() {
   $('#fp-close')?.addEventListener('click', () => setFilePanel(false));
   $('#fp-refresh')?.addEventListener('click', () => {
     refreshActiveFpTab().catch((err) => toast(err.message || '刷新失败'));
+  });
+  $('#fp-view-mode')?.addEventListener('click', () => {
+    const tab = fpActiveTab();
+    if (!tab || tab.kind !== 'view' || tab._text == null) return;
+    tab.raw = !tab.raw;
+    renderFileViewBody(tab, tab._text);
+  });
+  $('#fp-view-open')?.addEventListener('click', () => {
+    const tab = fpActiveTab();
+    if (tab?.kind === 'view') openWith(tab.path, currentOpener());
+  });
+  const copyCwd = () => {
+    const p = fp.root || state.cwd;
+    if (!p) return;
+    copyText(p).then(() => toast('已复制工作区路径：' + p)).catch(() => toast('复制失败', 4000));
+  };
+  $('#fp-head')?.addEventListener('click', copyCwd);
+  $('#fp-head')?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    copyCwd();
   });
   $('#btn-collapse')?.addEventListener('click', () => setSidebarCollapsed(true));
   $('#capsule')?.addEventListener('click', () => setSidebarCollapsed(false));

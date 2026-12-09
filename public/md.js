@@ -157,6 +157,7 @@ export function renderMarkdown(src) {
     if (fence) {
       const marker = fence[1][0];
       const lang = fence[2] || '';
+      const hlLang = lang.trim().split(/\s+/)[0].toLowerCase();
       const code = [];
       i++;
       while (i < lines.length) {
@@ -165,7 +166,7 @@ export function renderMarkdown(src) {
         code.push(lines[i]);
         i++;
       }
-      out.push(`<div class="code-block-inner"><div class="code-head"><span class="code-lang">${escapeHtml(lang || 'text')}</span><button type="button" class="copy-btn" data-copy>复制</button></div><pre class="code"><code>${escapeHtml(code.join('\n'))}</code></pre></div>`);
+      out.push(`<div class="code-block-inner"><div class="code-head"><span class="code-lang">${escapeHtml(lang || 'text')}</span><button type="button" class="copy-btn" data-copy>复制</button></div><pre class="code"${hlLang ? ` data-hl-lang="${escapeHtml(hlLang)}"` : ''}><code>${escapeHtml(code.join('\n'))}</code></pre></div>`);
       continue;
     }
 

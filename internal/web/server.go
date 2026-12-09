@@ -252,6 +252,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFS(w, r)
 	case r.Method == http.MethodGet && p == "/api/files":
 		s.handleFiles(w, r)
+	case r.Method == http.MethodGet && p == "/api/file":
+		s.handleFileView(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/status":
 		s.handleGitStatus(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/diff":
