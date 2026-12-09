@@ -87,6 +87,10 @@ onconnect = (event) => {
   port.start();
   port.onmessage = (e) => {
     if (e.data?.type !== 'ping') return;
+    // Always answer: the page uses this as a liveness probe. Safari can suspend
+    // a SharedWorker, and a silent worker must make the page fall back to its
+    // own EventSource instead of showing "已连接" forever.
+    post(port, { type: 'pong' });
     if (es?.readyState === 1) {
       post(port, { type: '__conn', ok: true });
     } else if (!es || es.readyState === 2) {
@@ -99,3 +103,9 @@ onconnect = (event) => {
   if (helloFrame) post(port, { type: '__raw', data: helloFrame });
   if (es?.readyState === 1) post(port, { type: '__conn', ok: true });
 };
+
+// Keep the page's watchdog fed during quiet periods. `retry:` comments from the
+// server are invisible to EventSource consumers, so send a real app-level ping.
+setInterval(() => {
+  if (es?.readyState === 1) publish({ type: '__ping' });
+}, 15000);

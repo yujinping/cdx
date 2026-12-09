@@ -147,6 +147,9 @@ const state = {
   connected: false,
   booted: false,
   streamUp: false,
+  lastSseAt: 0,
+  lastSyncAt: 0,
+  mergeSig: '',
   ready: false,
   bannerKinds: new Set(),
 };
@@ -564,7 +567,9 @@ function requestPermission(value) {
   $('#risk').hidden = false;
   $('#risk-ack').checked = false;
   $('#risk-ok').disabled = true;
-  setTimeout(() => $('#risk-ack').focus(), 40);
+  // 聚焦容器而不是复选框：Safari 会把脚本聚焦当成 :focus-visible，
+  // 在复选框外画一圈 Chrome 没有的焦点框。
+  setTimeout(() => $('#risk').focus(), 40);
 }
 
 function closeRisk() {
@@ -1143,6 +1148,7 @@ function finalizeStats() {
 /* ------------------------------------------------------------------ SSE */
 
 function applySseFrame(data) {
+  state.lastSseAt = Date.now();
   let ev;
   try { ev = JSON.parse(data); } catch { return; }
   handleEvent(ev);
@@ -1165,6 +1171,7 @@ function ensureThreadLoaded() {
 
 function onStreamUp() {
   const wasDown = !state.connected;
+  touchSse();
   state.connected = true;
   state.streamUp = true;
   stopProbe();
@@ -1173,7 +1180,7 @@ function onStreamUp() {
   if (wasDown) {
     if (state.threadNeedsResume) { state.threadNeedsResume = false; ensureThreadLoaded(); }
     refreshPending().catch(() => {});
-    syncActiveThread().catch(() => {});
+    syncActiveThread({ merge: true }).catch(() => {});
     loadThreads({ reset: true }).catch(() => {});
     refreshBootstrap().catch(() => {});
   }
@@ -1219,9 +1226,37 @@ function onStreamDown() {
 
 let sharedSse = null;
 let sharedSseBroken = false;
+let sseWatchdog = 0;
 
-function connectSSE() {
-  if (state.sse) { state.sse.close(); state.sse = null; }
+function touchSse() { state.lastSseAt = Date.now(); }
+
+function pokeSse() {
+  if (sharedSse) {
+    try { sharedSse.port.postMessage({ type: 'ping' }); } catch { /* handled by watchdog */ }
+    return;
+  }
+  if (state.sse) {
+    if (state.sse.readyState === 2) connectSSE();
+    return;
+  }
+  if (!state.fatal) connectSSE();
+}
+
+function dropSharedSse() {
+  sharedSseBroken = true;
+  try { sharedSse?.port.close(); } catch { /* ignore */ }
+  sharedSse = null;
+}
+
+function connectSSE(force = false) {
+  if (state.sse) { try { state.sse.close(); } catch { /* ignore */ } state.sse = null; }
+  if (force && sharedSse) {
+    // A page restored from Safari's back/forward cache may hold a worker port
+    // that was frozen while the page was away. Start from a clean connection.
+    try { sharedSse.port.close(); } catch { /* ignore */ }
+    sharedSse = null;
+    sharedSseBroken = false;
+  }
 
   // One SharedWorker-owned EventSource per origin, so opening many tabs cannot
   // exhaust Chrome's six-connection-per-origin limit.
@@ -1231,21 +1266,22 @@ function connectSSE() {
         sharedSse = new SharedWorker(withBase('/sse-worker.js'), { name: 'codex-web-sse' });
         sharedSse.port.onmessage = (e) => {
           const m = e.data || {};
+          touchSse();
           if (m.type === '__conn') { if (m.ok) onStreamUp(); else onStreamDown(); return; }
+          if (m.type === '__ping') return;
           if (m.type === '__raw') applySseFrame(m.data);
         };
         sharedSse.onerror = () => {
-          sharedSseBroken = true;
-          sharedSse = null;
+          dropSharedSse();
           connectSSE();
         };
       }
       sharedSse.port.start();
       sharedSse.port.postMessage({ type: 'ping' });
+      startSseWatchdog();
       return;
     } catch {
-      sharedSseBroken = true;
-      sharedSse = null;
+      dropSharedSse();
     }
   }
 
@@ -1254,9 +1290,34 @@ function connectSSE() {
   es.onopen = onStreamUp;
   es.onerror = () => {
     onStreamDown();
-    if (es.readyState === 2) { try { es.close(); } catch {} setTimeout(connectSSE, 3000); }
+    if (es.readyState === 2) { try { es.close(); } catch { /* ignore */ } setTimeout(() => connectSSE(), 3000); }
   };
   es.onmessage = (e) => applySseFrame(e.data);
+  startSseWatchdog();
+}
+
+// Safari may suspend a SharedWorker, and background pages can be frozen, without
+// closing their EventSource. No event arrives but the badge still says "已连接".
+// Ping the worker; if it stops answering, rebuild on a page-owned EventSource.
+function startSseWatchdog() {
+  if (sseWatchdog) return;
+  sseWatchdog = setInterval(() => {
+    if (document.hidden || state.fatal) return;
+    if (Date.now() - (state.lastSseAt || 0) < 40000) return;
+    if (sharedSse) {
+      const before = state.lastSseAt;
+      pokeSse();
+      setTimeout(() => {
+        if (document.hidden || state.fatal) return;
+        if (state.lastSseAt === before) {
+          dropSharedSse();
+          connectSSE();
+        }
+      }, 4000);
+      return;
+    }
+    if (!state.sse || state.sse.readyState === 2) connectSSE();
+  }, 15000);
 }
 
 function paintConn(ok, note = '') {
@@ -1537,19 +1598,28 @@ async function refreshBootstrap() {
   renderBanner();
 }
 
-async function syncActiveThread() {
-  if (!state.threadId) return;
-  const res = await rpc('thread/read', { threadId: state.threadId });
+async function syncActiveThread({ merge = false } = {}) {
+  const tid = state.threadId;
+  if (!tid) return;
+  const now = Date.now();
+  if (now - (state.lastSyncAt || 0) < 1200) return;
+  state.lastSyncAt = now;
+  const res = await rpc('thread/read', { threadId: tid });
+  if (state.threadId !== tid) return;
   const thread = res.thread || {};
   if (!thread.id) return;
   try {
-    const turns = await fetchThreadHistory(state.threadId);
+    const turns = await fetchThreadHistory(tid);
+    if (state.threadId !== tid) return;
     if (turns.length || !thread.turns?.length) thread.turns = turns;
   } catch { /* keep metadata */ }
   const itemCount = (thread.turns || []).reduce((n, t) => n + (t.items?.length || 0), 0);
   // A live turn can be materialised with zero persisted items. In that case keep
   // what the SSE stream already rendered instead of blanking the conversation.
-  if (itemCount > 0 || state.order.length === 0) rebuildFromThread(thread);
+  if (itemCount > 0 || state.order.length === 0) {
+    if (merge && state.order.length) mergeFromThread(thread);
+    else rebuildFromThread(thread);
+  }
   state.title = thread.name || thread.preview || state.title;
   const st = thread.status || {};
   state.running = st.type === 'active';
@@ -1559,7 +1629,9 @@ async function syncActiveThread() {
   state.turnId = active ? active.id : null;
   paintHeader();
   updateStatus();
-  scrollToBottom(true);
+  // A recovery sync must not yank a reader back to the bottom.
+  if (merge) scrollToBottom();
+  else scrollToBottom(true);
 }
 
 /* ------------------------------------------------------------------ threads */
@@ -1917,6 +1989,7 @@ function newThread(clearStorage = true) {
   }
   state.threadId = null;
   state.turnId = null;
+  state.mergeSig = '';
   state.running = false;
   state.awaiting = false;
   state.title = '新对话';
@@ -3434,7 +3507,9 @@ function openSettings(tab = 'general') {
   syncSettingsUi();
   modal.hidden = false;
   switchSettingsTab(tab);
-  setTimeout(() => (tab === 'cost' ? $('#settings-close') : $('#settings-done'))?.focus(), 30);
+  // Focus the container, not a button: Safari treats script focus as
+  // :focus-visible and would paint a ring that Chrome does not show.
+  setTimeout(() => $('#settings-dialog')?.focus(), 30);
 }
 
 function closeSettings() {
@@ -3844,6 +3919,7 @@ function updateTurnCount() {
 }
 
 function rebuildFromThread(thread) {
+  state.mergeSig = '';
   rebuilding = true;
   state.items.clear();
   state.order = [];
@@ -3865,6 +3941,87 @@ function rebuildFromThread(thread) {
   // 历史消息重建后直接贴底，避免刷新后停在顶部。
   state.nearBottom = true;
   scrollToBottom(true);
+  scheduleRailRender();
+  if (fp.open) scheduleChangesRefresh();
+}
+
+// Merge a freshly fetched history into the live view without clearing it.
+// Used after reconnects and tab restore, where SSE may have missed the end of a
+// turn: history supplies the missing items, while in-flight streamed items that
+// are not persisted yet stay visible at the end.
+function mergeFromThread(thread) {
+  const turns = thread.turns || [];
+  const history = [];
+  for (let ti = 0; ti < turns.length; ti++) {
+    const turn = turns[ti];
+    const prevTurnId = ti > 0 ? turns[ti - 1].id : null;
+    for (const item of turn.items || []) history.push({ item, turn, prevTurnId });
+  }
+  if (!history.length) return;
+  const box = $('#messages');
+  const savedTop = box ? box.scrollTop : 0;
+  const wasNearBottom = state.nearBottom;
+  const oldOrder = state.order.slice();
+  const historyIds = new Set(history.map((h) => h.item.id));
+  const liveOnly = oldOrder.map((id) => state.items.get(id)).filter((it) => it && !historyIds.has(it.id));
+  // Rebuilding the DOM is only worth it when something changed. Visibility
+  // recovery runs on every tab return; without this guard a background tab
+  // switch would flash the whole conversation.
+  const sig = (state.threadId || '') + '#' + history.map(({ item }) =>
+    `${item.id}:${(item.text || '').length}:${(item.aggregatedOutput || '').length}:${(item.summary || []).join('').length}:${(item.content || []).join('').length}:${item.status || ''}`
+  ).join('|') + '#' + liveOnly.map((it) => it.id).join(',');
+  if (sig === state.mergeSig) return;
+  state.mergeSig = sig;
+
+  // Keep live-only items where they were, not blindly at the end: history can
+  // omit an in-flight reasoning item that sits before a command already saved.
+  const finalOrder = history.map((h) => h.item.id);
+  for (const it of liveOnly) {
+    const oldIdx = oldOrder.indexOf(it.id);
+    let at = finalOrder.length;
+    for (let i = oldIdx - 1; i >= 0; i--) {
+      const j = finalOrder.indexOf(oldOrder[i]);
+      if (j >= 0) { at = j + 1; break; }
+    }
+    if (at === finalOrder.length) {
+      for (let i = oldIdx + 1; i < oldOrder.length; i++) {
+        const j = finalOrder.indexOf(oldOrder[i]);
+        if (j >= 0) { at = j; break; }
+      }
+    }
+    finalOrder.splice(at, 0, it.id);
+  }
+
+  rebuilding = true;
+  state.items.clear();
+  state.order = [];
+  $('#messages').innerHTML = '';
+  for (const { item, turn, prevTurnId } of history) {
+    upsertItem(item, { final: item.status !== 'inProgress' });
+    const stored = state.items.get(item.id);
+    if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
+  }
+  for (const it of liveOnly) {
+    state.items.set(it.id, it);
+    state.order.push(it.id);
+    const node = document.createElement('div');
+    node.className = 'item';
+    node.dataset.id = it.id;
+    $('#messages').appendChild(node);
+    paintItem(it, true);
+  }
+  // Reorder DOM nodes to the merged sequence.
+  state.order = finalOrder;
+  for (const id of finalOrder) {
+    const node = $(`#messages .item[data-id="${cssEsc(id)}"]`);
+    if (node) $('#messages').appendChild(node);
+  }
+  // Clearing the container resets scrollTop. Keep a reader who was scrolled up
+  // exactly where they were; near-bottom readers are handled by scrollToBottom.
+  if (box) box.scrollTop = wasNearBottom ? box.scrollHeight : savedTop;
+  rebuilding = false;
+  updateEmpty();
+  updateTurnCount();
   scheduleRailRender();
   if (fp.open) scheduleChangesRefresh();
 }
@@ -6153,11 +6310,35 @@ function wireUI() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshBranch();
-    if (!document.hidden && !state.connected) {
-      refreshPending().catch(() => {});
-      syncActiveThread().catch(() => {});
+    if (document.hidden) return;
+    const age = Date.now() - (state.lastSseAt || 0);
+    refreshBranch();
+    pokeSse();
+    // Safari freezes background pages and may suspend the SharedWorker; events
+    // that occurred while we were away can be gone. Pull the thread once on
+    // return instead of trusting the stale "已连接" badge.
+    if (state.threadId && (!state.connected || state.running || age > 8000)) {
+      syncActiveThread({ merge: true }).catch(() => {});
     }
+    refreshPending().catch(() => {});
+  });
+  // Back/forward-cache restores do not replay missed SSE frames. Reconnect and
+  // merge the persisted turns so the answer that finished while away appears.
+  window.addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    connectSSE(true);
+    pokeSse();
+    if (state.threadId) syncActiveThread({ merge: true }).catch(() => {});
+    refreshPending().catch(() => {});
+    refreshBranch();
+  });
+  window.addEventListener('online', () => {
+    pokeSse();
+    if (state.threadId) syncActiveThread({ merge: true }).catch(() => {});
+  });
+  document.addEventListener('resume', () => {
+    pokeSse();
+    if (state.threadId) syncActiveThread({ merge: true }).catch(() => {});
   });
 }
 
@@ -6171,6 +6352,7 @@ if (new URLSearchParams(location.search).has('debug')) {
     updateSpeed, recordUsageSpeed, statsActivity,
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
+    handleEvent, applySseFrame, syncActiveThread, mergeFromThread, connectSSE, pokeSse,
   };
 }
 

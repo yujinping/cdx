@@ -246,7 +246,7 @@
   </div>
 </div>
 
-<div id="risk" class="modal" hidden>
+<div id="risk" class="modal" hidden tabindex="-1">
   <div class="risk" role="dialog" aria-modal="true" aria-labelledby="risk-title" aria-describedby="risk-desc">
     <h2 id="risk-title">确认启用完全权限？</h2>
     <p id="risk-desc">启用完全权限后，智能体将不受工作区限制：可以读写任意文件、访问网络，并在不再询问的情况下执行命令。仅建议在你信任当前任务时使用。</p>
@@ -275,7 +275,7 @@
   </div>
 </div>
 <div id="settings" class="modal" hidden>
-  <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div id="settings-dialog" class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
     <div class="cost-head">
       <div>
         <h2 id="settings-title">设置</h2>

@@ -51,6 +51,42 @@ button, input, select, textarea {
 
 button { cursor: pointer; }
 
+/* 原生复选框在 WebKit 与 Blink 下的尺寸、圆角和勾选样式不同；统一自绘，
+   避免 Safari 与 Chrome 的设置面板出现两种控件。 */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  cursor: pointer;
+  vertical-align: -2px;
+  transition: background 0.12s, border-color 0.12s;
+}
+input[type="checkbox"]:hover { border-color: var(--muted-2); }
+input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 5px;
+  height: 8px;
+  border: solid var(--bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform 0.12s;
+}
+input[type="checkbox"]:checked::after { transform: rotate(45deg) scale(1); }
+input[type="checkbox"]:disabled { opacity: 0.4; cursor: default; }
+input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 #app {
   display: grid;
   grid-template-columns: var(--side-w, 288px) minmax(0, 1fr);
@@ -210,6 +246,7 @@ button { cursor: pointer; }
   cursor: pointer;
   color: var(--text-dim);
   border: 1px solid transparent;
+  -webkit-user-select: none;
   user-select: none;
 }
 
@@ -366,6 +403,7 @@ button { cursor: pointer; }
   padding: 12px 20px;
   border-bottom: 1px solid var(--border-soft);
   background: var(--topbar-bg);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
 
@@ -373,13 +411,14 @@ button { cursor: pointer; }
 
 #thread-title {
   font-weight: 600;
+  line-height: 22px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 #thread-sub {
-  font: 11px var(--mono);
+  font: 11px/13px var(--mono);
   color: var(--muted-2);
   white-space: nowrap;
   overflow: hidden;
@@ -412,7 +451,7 @@ button { cursor: pointer; }
   animation: rise 0.18s ease-out;
 }
 
-@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes rise { from { transform: translateY(4px); } }
 
 .msg-role {
   font-size: 11px;
@@ -979,6 +1018,7 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
   justify-content: center;
   padding: 24px;
   background: rgba(0, 0, 0, 0.58);
+  -webkit-backdrop-filter: blur(1px);
   backdrop-filter: blur(1px);
 }
 .modal[hidden] { display: none; }
@@ -1470,6 +1510,7 @@ pre.out.ansi { white-space: pre-wrap; word-break: break-word; }
   padding: 0 6px;
   text-align: right;
   color: #4d5563;
+  -webkit-user-select: none;
   user-select: none;
 }
 .diff-line .sign { flex: none; width: 14px; color: var(--muted-2); }
@@ -1636,7 +1677,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .lightbox img {
   max-width: 96vw; max-height: 92vh; border-radius: 8px;
   transform-origin: center center; will-change: transform;
-  user-select: none; -webkit-user-drag: none; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-user-drag: none; touch-action: none;
 }
 .lightbox.zoomed { cursor: default; }
 .lightbox::after {
@@ -1660,6 +1701,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   inset: 0;
   z-index: 19;
   background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }
 #backdrop[hidden] { display: none; }
@@ -1667,8 +1709,9 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 /* disable auto smooth scrolling when reduced motion is requested */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
+    /* WebKit can leave a 0.001ms animation parked on its first keyframe
+       (e.g. the 4px rise offset). Remove animations entirely. */
+    animation: none !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
@@ -1834,6 +1877,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 }
 .risk h2 { margin: 0 0 8px; font-size: 16px; letter-spacing: -0.01em; }
 .risk p { margin: 0 0 16px; font-size: 13px; line-height: 1.65; color: var(--muted); }
+#risk:focus { outline: none; }
 .risk-ack { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 18px; font-size: 13px; cursor: pointer; }
 .risk-ack input { margin-top: 2px; accent-color: var(--accent); }
 .risk-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -1922,6 +1966,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
   background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
 }
+.settings-dialog:focus { outline: none; }
 .settings-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 16px 18px 12px; border-bottom: 1px solid var(--border-soft);
@@ -2018,7 +2063,7 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
 .resizer:focus-visible { outline: none; }
 .side-resizer { right: -4px; }
 .fp-resizer { left: -4px; }
-body.resizing { cursor: col-resize; user-select: none; }
+body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none; }
 /* 拖拽时只换鼠标形状，不画高亮线 */
 
 .filepanel {
@@ -2090,7 +2135,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .fp-row {
   display: flex; align-items: center; gap: 5px; height: 26px;
   padding-right: 10px; cursor: pointer; color: var(--muted);
-  font-size: 12.5px; white-space: nowrap; user-select: none;
+  font-size: 12.5px; white-space: nowrap; -webkit-user-select: none; user-select: none;
 }
 .fp-row[data-type="dir"] { color: var(--text-dim); }
 .fp-row:hover { background: rgba(255, 255, 255, 0.045); color: var(--text); }
