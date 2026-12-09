@@ -2,6 +2,8 @@
    近黑底 #0f0f11、抬升面板 #18181c、蓝色强调 #4f8cff、紫色链接 #a48bff。 */
 :root {
   --turn-rail-w: 54px;
+  /* 顶栏实际高度，JS 会按 #topbar 实测覆盖；文件栏与浮层靠它对齐。 */
+  --topbar-h: 88px;
   --bg: #0f0f11;
   --panel: #141417;
   --panel-2: #18181c;
@@ -412,9 +414,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 #topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 12px 20px;
+  row-gap: 0;
+  padding: 12px 20px 0;
   border-bottom: 1px solid var(--border-soft);
   background: var(--topbar-bg);
   -webkit-backdrop-filter: blur(8px);
@@ -766,48 +770,68 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 }
 .collab-note { font-size: 12px; color: var(--muted-2); padding-top: 6px; }
 
-/* 子智能体任务切换器（topbar 标题右侧；替换原通栏团队栏） */
-.task-switch {
-  /* 从 topbar 里挪出来：topbar 的 backdrop-filter 会形成层叠上下文，
-     菜单贴着它往下展开就会被后面的兄弟层（消息区、右侧栏）盖住。 */
-  position: absolute;
-  top: 14px;
-  right: 100px;
-  z-index: 50;
+/* 主智能体 / 子智能体 tab 条（顶栏底部，文档流） */
+.agent-tabs {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin: 6px 0 0 -20px;
+  padding: 0 20px;
+  min-width: 0;
 }
-.task-switch[hidden] { display: none; }
-.task-trigger {
+.agent-tabs-spacer { flex: 1; min-width: 0; }
+.agent-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   height: 28px;
   padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border: none;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
-  max-width: 46vw;
-  transition: color 0.12s, border-color 0.12s, background 0.12s;
+  flex: none;
 }
-.task-trigger:hover { color: var(--text); border-color: var(--muted-2); }
-.task-trigger:focus-visible { outline: none; box-shadow: var(--ring); }
-.task-trigger[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-.task-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-2); flex: none; }
-.task-switch[data-tone="live"] .task-dot { background: var(--accent); animation: teamPulse 1.4s ease-in-out infinite; }
-.task-switch[data-tone="done"] .task-dot { background: var(--ok); }
-.task-switch[data-tone="failed"] .task-dot { background: var(--danger); }
-.task-trigger-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task-caret { font-size: 10px; color: var(--muted-2); }
-
-.task-menu {
+.agent-tab:hover { color: var(--text); background: var(--hover); }
+.agent-tab:focus-visible { outline: none; box-shadow: var(--ring); }
+.agent-tab.is-active { color: var(--text); background: var(--hover); }
+.agent-tab.is-active::before {
+  content: '';
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.agent-tab-sub { max-width: min(26vw, 320px); }
+.agent-tab-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-tab-count { font: 10.5px var(--mono); color: var(--muted-2); flex: none; }
+.agent-tab-caret { font-size: 10px; color: var(--muted-2); flex: none; }
+
+/* tab 上的状态点：六态，文字与颜色双编码 */
+.agent-dot[data-state="pending"],
+.agent-dot[data-state="interrupted"] { background: var(--muted-2); }
+.agent-dot[data-state="running"] { background: var(--accent); animation: teamPulse 1.4s ease-in-out infinite; }
+.agent-dot[data-state="waiting"] { background: var(--warn); }
+.agent-dot[data-state="done"] { background: var(--ok); }
+.agent-dot[data-state="failed"] { background: var(--danger); }
+.agent-tab.is-active .agent-dot[data-state="done"] { background: var(--ok); }
+
+/* 切换菜单：挂在 body 上，fixed 定位由 JS 按 tab 位置算 */
+.task-menu {
+  position: fixed;
+  z-index: 70;
   width: 340px;
-  max-width: calc(100vw - 32px);
+  max-width: calc(100vw - 16px);
+  max-height: min(60vh, 440px);
+  overflow: auto;
   padding: 6px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -847,6 +871,7 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 }
 .task-item:hover { background: var(--hover); border-left-color: var(--accent); }
 .task-item:focus-visible { outline: none; background: var(--hover); border-left-color: var(--accent); box-shadow: var(--ring); }
+.task-item.is-current,
 .task-item[aria-current="true"] { border-left-color: var(--accent); background: var(--accent-dim); }
 .task-item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .task-item-title { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -860,13 +885,13 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 .task-item-state[data-state="failed"] { color: var(--danger); }
 
 @media (max-width: 820px) {
-  .task-switch { top: 12px; right: 96px; }
-  .task-menu { position: fixed; top: 56px; left: 8px; right: 8px; width: auto; max-width: none; }
+  .agent-tabs { margin-left: -12px; padding: 0 12px; }
+  .agent-tab-sub { max-width: 46vw; }
+  .task-menu { width: auto; max-width: none; }
   .task-item { min-height: 44px; }
-  .task-trigger-text { max-width: 28vw; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .task-switch[data-tone="live"] .task-dot { animation: none; }
+  .agent-dot[data-state="running"] { animation: none; }
   .task-menu { animation: none; }
 }
 
@@ -2688,7 +2713,7 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 /* 拖拽时只换鼠标形状，不画高亮线 */
 
 .filepanel {
-  position: fixed; top: 57px; right: 0; bottom: 0; z-index: 45;
+  position: fixed; top: var(--topbar-h); right: 0; bottom: 0; z-index: 45;
   width: var(--fp-w, 300px); min-width: 280px;
   display: flex; flex-direction: column;
   background: var(--panel); border-left: 1px solid var(--border);
@@ -3226,7 +3251,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
 
 /* 右侧栏与顶栏对齐，避免页面出现多余的纵向滚动条 */
 @media (min-width: 821px) {
-  body.fp-open .filepanel { height: calc(100dvh - 57px); }
+  body.fp-open .filepanel { height: calc(100dvh - var(--topbar-h)); }
 }
 
 /* 右侧栏开关固定在窗口右上角，不随面板开合移动 */

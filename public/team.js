@@ -369,3 +369,38 @@ export function switchSummary(members) {
     tone: active > 0 ? 'live' : (failed > 0 ? 'failed' : 'done'),
   };
 }
+
+
+/* ------------------------------------------------- 顶栏 tab 条（规格 §2/§3） */
+
+/** 当前 view 代表谁：回放中点某个存在的子智能体，否则主会话。 */
+export function activeTabOf(members, viewedThreadId) {
+  const list = Array.isArray(members) ? members : [];
+  if (viewedThreadId) {
+    const m = list.find((x) => x && x.threadId === viewedThreadId);
+    if (m) return { kind: 'sub', threadId: m.threadId, member: m };
+  }
+  return { kind: 'main', threadId: '' };
+}
+
+/** 右侧那个 tab 展示谁：回放中是当前，否则最近活跃；空列表为 null。 */
+export function tabMemberOf(members, viewedThreadId) {
+  const list = (Array.isArray(members) ? members : []).filter(Boolean);
+  if (!list.length) return null;
+  if (viewedThreadId) {
+    const m = list.find((x) => x.threadId === viewedThreadId);
+    if (m) return m;
+  }
+  let best = list[0];
+  for (const m of list) {
+    if ((Number(m.lastActiveAt) || 0) > (Number(best.lastActiveAt) || 0)) best = m;
+  }
+  return best;
+}
+
+/** 没显示在 tab 上的子智能体数量（`+N`）；已展示一个时减一。 */
+export function restCount(members, shownThreadId) {
+  const list = Array.isArray(members) ? members : [];
+  if (!list.length) return 0;
+  return Math.max(0, list.length - (shownThreadId ? 1 : 0));
+}

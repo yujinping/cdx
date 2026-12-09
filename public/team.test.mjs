@@ -7,6 +7,7 @@ import {
   reduceActivity, reduceCollab, teamSummary, sortMembers, durationText,
   reasoningView, isCommentary,
   humanizeAgentPath, taskTitleOf, taskStatusOf, switchSummary, taskStateLabel,
+  activeTabOf, tabMemberOf, restCount,
 } from './team.js';
 
 test('camel 统一 snake / Pascal / camel', () => {
@@ -286,4 +287,36 @@ test('reduceCollab：协作卡片的 prompt 落到每个接收者，后续无 pr
   reduceCollab(members, { receiverThreadIds: ['a'], status: 'inProgress', agentsStates: { a: { status: 'running' } } }, 2);
   assert.equal(members.get('a').prompt, '统计当前目录的文件数量');
   assert.equal(members.get('a').status, 'running');
+});
+
+
+/* ------------------------------------------------- tab 条（规格 topbar-agent-tabs §2/§3） */
+
+test('activeTabOf：回放中指向该子智能体，否则主会话', () => {
+  const ms = [{ threadId: 'a' }, { threadId: 'b' }];
+  assert.equal(activeTabOf(ms, 'b').kind, 'sub');
+  assert.equal(activeTabOf(ms, 'b').threadId, 'b');
+  assert.equal(activeTabOf(ms, 'zzz').kind, 'main');   // 线程不在列表里 → 主会话
+  assert.equal(activeTabOf(ms, '').kind, 'main');
+  assert.equal(activeTabOf(null, 'a').kind, 'main');
+  assert.equal(activeTabOf([], 'a').threadId, '');
+});
+
+test('tabMemberOf：回放中取当前，否则取最近活跃，缺失时间取第一个', () => {
+  const ms = [{ threadId: 'a', lastActiveAt: 5 }, { threadId: 'b', lastActiveAt: 9 }];
+  assert.equal(tabMemberOf(ms, '').threadId, 'b');
+  assert.equal(tabMemberOf(ms, 'a').threadId, 'a');
+  assert.equal(tabMemberOf(ms, 'nope').threadId, 'b');
+  assert.equal(tabMemberOf([{ threadId: 'x' }, { threadId: 'y' }], '').threadId, 'x');
+  assert.equal(tabMemberOf([], ''), null);
+  assert.equal(tabMemberOf(null, 'a'), null);
+});
+
+test('restCount：已展示一个时减一，空列表为 0', () => {
+  const ms = [{ threadId: 'a' }, { threadId: 'b' }, { threadId: 'c' }];
+  assert.equal(restCount(ms, 'b'), 2);
+  assert.equal(restCount(ms, ''), 3);
+  assert.equal(restCount([{ threadId: 'a' }], 'a'), 0);
+  assert.equal(restCount([], 'a'), 0);
+  assert.equal(restCount(null, ''), 0);
 });

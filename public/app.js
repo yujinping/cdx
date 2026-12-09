@@ -10,7 +10,8 @@ import {
   normalizeThreadItem, isTeamItem, agentDisplayName, agentDepth, toolMeta,
   statusClass, statusLabel, memberStatusLabel, reduceActivity, reduceCollab,
   teamSummary, sortMembers, durationText, reasoningView, isCommentary,
-  taskTitleOf, taskStatusOf, taskStateLabel, switchSummary,
+  taskTitleOf, taskStatusOf, taskStateLabel,
+  activeTabOf, tabMemberOf, restCount,
 } from './team.js';
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
 import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
@@ -2070,6 +2071,7 @@ function newThread(clearStorage = true) {
   state.absorbed.clear();
   state.order = [];
   paintArtifactDock();
+  paintAgentTabs();
   state.historyTurns = [];
   state.historyLimit = HISTORY_PAGE_TURNS;
   state.historyStart = 0;
@@ -4842,7 +4844,7 @@ function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false
   }
   invalidateRailPositions();
   scheduleRailRender();
-  paintTeamSwitch();
+  paintAgentTabs();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -4933,7 +4935,7 @@ function mergeFromThread(thread) {
   updateTurnCount();
   invalidateRailPositions();
   scheduleRailRender();
-  paintTeamSwitch();
+  paintAgentTabs();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -5145,7 +5147,7 @@ function paintTeam(block, force = false) {
     ${open ? `<div class="team-body">${rows ? `<div class="agent-rows">${rows}</div>` : ''}${cards ? `<div class="team-cards">${cards}</div>` : ''}</div>` : ''}
   </div>`;
   paintTeamStat();
-  paintTeamSwitch();
+  paintAgentTabs();
 }
 
 function activeTeamCount() {
@@ -5210,31 +5212,16 @@ function taskPromptFor(threadId) {
   return '';
 }
 
-/** 子智能体任务切换器（规格 subagent-task-switcher §3/§4/§5）。
- *  触发器常驻 topbar；菜单里每个任务一行：状态点 + 标题 + 进度。 */
+/** 主智能体 / 子智能体 tab 条 + 切换菜单。
+ *  规格：docs/superpowers/specs/2026-12-10-topbar-agent-tabs.md
+ *  tab 行在顶栏底部（文档流），菜单是挂在 body 上的单例浮层（fixed），
+ *  避免再被 topbar 的 backdrop-filter 层叠上下文压住。 */
 
 const taskFlags = new Map();   // threadId -> thread.status.activeFlags
 let taskPollTimer = 0;
+let taskMenuEl = null;
 
-function switchOpen() { return isOpen('teamswitch', false); }
-
-function setSwitchOpen(v, { focus = true } = {}) {
-  openState.set('teamswitch', !!v);
-  const box = $('#team-switch');
-  const menu = box?.querySelector('.task-menu');
-  const trigger = box?.querySelector('.task-trigger');
-  if (!box || !menu || !trigger) { paintTeamSwitch(); return; }
-  // 就地改属性：不替换 innerHTML，避免点击目标在事件冒泡途中被摘出文档。
-  menu.hidden = !v;
-  trigger.setAttribute('aria-expanded', v ? 'true' : 'false');
-  if (v) {
-    if (focus) menu.querySelector('.task-item')?.focus();
-    scheduleTaskPoll();
-  } else if (taskPollTimer) {
-    clearTimeout(taskPollTimer);
-    taskPollTimer = 0;
-  }
-}
+function menuOpen() { return isOpen('taskmenu', false); }
 
 /** 带任务标题与实时标志的成员列表。 */
 function taskMembers() {
@@ -5262,96 +5249,189 @@ function taskProgressText(member, state) {
   return dur ? `用时 ${dur}` : '';
 }
 
-function paintTeamSwitch() {
-  const box = $('#team-switch');
+/** 顶栏实际高度写进 --topbar-h：文件栏与移动端浮层都靠它对齐。 */
+function syncTopbarHeight() {
+  const h = $('#topbar')?.getBoundingClientRect().height;
+  if (!h) return;
+  document.documentElement.style.setProperty('--topbar-h', Math.round(h) + 'px');
+}
+
+function paintAgentTabs() {
+  const box = $('#agent-tabs');
   if (!box) return;
-  const focused = document.activeElement?.closest?.('.task-item');
-  const keepThread = focused && box.contains(focused) ? focused.dataset.thread : '';
   const members = taskMembers();
-  if (!members.length) {
-    box.hidden = true;
-    box.innerHTML = '';
-    return;
-  }
-  const states = members.map((m) => taskStateOf(m));
-  const summary = switchSummary(members.map((m) => ({ ...m, _state: taskStateOf(m) })));
-  const open = switchOpen();
-  const viewed = agentViewer.open ? members.find((m) => m.threadId === agentViewer.threadId) : null;
+  const viewed = agentViewer.open ? agentViewer.threadId : '';
+  const active = activeTabOf(members, viewed);
+  const shown = tabMemberOf(members, viewed);
+  const rest = restCount(members, shown ? shown.threadId : '');
+  const mainOn = active.kind === 'main';
 
-  let text = `${summary.total} 个任务`;
-  if (viewed) {
-    const st = taskStateOf(viewed);
-    text = `${viewed.taskTitle} · ${taskStateLabel(st)}`;
-  } else if (summary.active > 0) {
-    text = `${summary.total} 个任务 · ${summary.active} 进行中`;
-  } else {
-    text = `${summary.total} 个任务 · ${summary.failed > 0 ? '有失败' : '已结束'}`;
-  }
-  const tone = viewed ? (['running', 'waiting', 'pending'].includes(taskStateOf(viewed)) ? 'live' : (taskStateOf(viewed) === 'failed' ? 'failed' : 'done')) : summary.tone;
-  const doneCount = states.filter((s) => s === 'done' || s === 'failed' || s === 'interrupted').length;
+  let html = `<button type="button" class="agent-tab${mainOn ? ' is-active' : ''}" role="tab"
+      data-act="tab-main" aria-selected="${mainOn}" title="主智能体">会话</button>
+    <span class="agent-tabs-spacer"></span>`;
 
-  const items = members.map((m, i) => {
-    const st = states[i];
-    const active = agentViewer.open && agentViewer.threadId === m.threadId;
-    const progress = taskProgressText(m, st);
-    return `<button type="button" role="menuitem" class="task-item" data-act="agent-open"
-      data-thread="${esc(m.threadId || '')}" data-name="${esc(m.taskTitle)}"
-      data-state="${esc(st)}" aria-current="${active ? 'true' : 'false'}"
-      title="${esc(m.taskTitle)}">
-      <span class="agent-dot" data-status="${esc(m.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
-      <span class="task-item-main">
-        <span class="task-item-title">${esc(m.taskTitle)}</span>
-        <span class="task-item-meta">${esc(progress)}</span>
-      </span>
-      <span class="task-item-state" data-state="${esc(st)}">${esc(taskStateLabel(st))}</span>
+  if (shown) {
+    const st = taskStateOf(shown);
+    const on = !mainOn;
+    const prog = taskProgressText(shown, st);
+    const tip = [shown.taskTitle, taskStateLabel(st), prog].filter(Boolean).join(' · ');
+    html += `<button type="button" class="agent-tab agent-tab-sub${on ? ' is-active' : ''}" role="tab"
+      data-act="tab-sub" aria-selected="${on}" aria-haspopup="menu" aria-expanded="${menuOpen()}"
+      title="${esc(tip)}">
+      <span class="agent-dot" data-status="${esc(shown.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
+      <span class="agent-tab-text">${esc(shown.taskTitle)}</span>
+      ${rest > 0 ? `<span class="agent-tab-count">+${rest}</span>` : ''}
+      <span class="agent-tab-caret" aria-hidden="true">⌄</span>
     </button>`;
-  }).join('');
-
-  box.hidden = false;
-  box.dataset.tone = tone;
-  box.innerHTML = `<button type="button" class="task-trigger" data-act="task-toggle"
-      aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}"
-      title="子智能体任务（Alt+T）">
-      <span class="task-dot" aria-hidden="true"></span>
-      <span class="task-trigger-text">${esc(text)}</span>
-      <span class="task-caret" aria-hidden="true">⌄</span>
-    </button>
-    <div class="task-menu" role="menu" aria-label="子智能体任务" ${open ? '' : 'hidden'}>
-      <div class="task-menu-head">
-        <span>子智能体任务</span>
-        <span class="task-menu-count">${doneCount} / ${summary.total}</span>
-      </div>
-      ${items}
-    </div>`;
-  if (keepThread) {
-    const again = box.querySelector(`.task-item[data-thread="${cssEsc(keepThread)}"]`);
-    if (again) again.focus();
   }
+  box.innerHTML = html;
+  syncTopbarHeight();
+  if (menuOpen()) paintTaskMenu();
   scheduleTaskPoll();
 }
 
-/** 菜单打开且还有在跑的任务时，每 5s 读一次 activeFlags（不拉 turns）。 */
+/* ---------------------------------------------------------------- 菜单浮层 */
+
+function ensureTaskMenu() {
+  if (taskMenuEl && document.contains(taskMenuEl)) return taskMenuEl;
+  const el = document.createElement('div');
+  el.id = 'task-menu';
+  el.className = 'task-menu';
+  el.setAttribute('role', 'menu');
+  el.setAttribute('aria-label', '子智能体任务');
+  el.hidden = true;
+  el.addEventListener('click', onTaskMenuClick);
+  el.addEventListener('keydown', onTaskMenuKey);
+  document.body.appendChild(el);
+  taskMenuEl = el;
+  return el;
+}
+
+/** 按 tab 的位置摆菜单：默认右对齐、下方 6px；越界收边或翻到上方。 */
+function positionTaskMenu() {
+  const el = taskMenuEl;
+  const anchor = $('#agent-tabs .agent-tab-sub');
+  if (!el) return;
+  if (!anchor) { el.hidden = true; return; }
+  const r = anchor.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  el.hidden = false;
+  el.style.left = '';
+  el.style.right = '';
+  el.style.top = '';
+  el.style.width = '';
+  if (vw <= 820) {
+    el.style.left = '8px';
+    el.style.right = '8px';
+    el.style.top = Math.round(r.bottom + 6) + 'px';
+    return;
+  }
+  const w = Math.min(340, vw - 16);
+  el.style.width = `${w}px`;
+  const left = Math.round(Math.max(8, Math.min(r.right - w, vw - w - 8)));
+  let top = Math.round(r.bottom + 6);
+  const h = el.offsetHeight;
+  if (h && top + h > vh - 8) top = Math.round(Math.max(8, r.top - h - 6));
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+function paintTaskMenu() {
+  const el = ensureTaskMenu();
+  const members = taskMembers();
+  if (!members.length) { closeTaskMenu({ focus: false }); return; }
+  const focused = document.activeElement?.closest?.('.task-item');
+  const keep = focused && el.contains(focused) ? focused.dataset.thread : '';
+  const viewed = agentViewer.open ? agentViewer.threadId : '';
+  const settled = members.filter((m) => ['done', 'failed', 'interrupted'].includes(taskStateOf(m))).length;
+  el.innerHTML = `<div class="task-menu-head">
+      <span>子智能体任务</span><span class="task-menu-count">${settled} / ${members.length}</span>
+    </div>
+    ${members.map((m) => {
+      const st = taskStateOf(m);
+      const current = !!viewed && m.threadId === viewed;
+      return `<button type="button" role="menuitem" class="task-item${current ? ' is-current' : ''}"
+        data-act="agent-open" data-thread="${esc(m.threadId)}" data-name="${esc(m.taskTitle)}"
+        data-state="${esc(st)}" aria-current="${current ? 'true' : 'false'}" title="${esc(m.taskTitle)}">
+        <span class="agent-dot" data-status="${esc(m.status || '')}" data-state="${esc(st)}" aria-hidden="true"></span>
+        <span class="task-item-main">
+          <span class="task-item-title">${esc(m.taskTitle)}</span>
+          <span class="task-item-meta">${esc(taskProgressText(m, st))}</span>
+        </span>
+        <span class="task-item-state" data-state="${esc(st)}">${esc(taskStateLabel(st))}</span>
+      </button>`;
+    }).join('')}`;
+  positionTaskMenu();
+  if (keep) el.querySelector(`.task-item[data-thread="${cssEsc(keep)}"]`)?.focus();
+}
+
+function openTaskMenu({ focus = true } = {}) {
+  const anchor = $('#agent-tabs .agent-tab-sub');
+  if (!anchor) return;
+  openState.set('taskmenu', true);
+  anchor.setAttribute('aria-expanded', 'true');
+  const el = ensureTaskMenu();
+  paintTaskMenu();
+  if (focus) el.querySelector('.task-item')?.focus();
+  scheduleTaskPoll();
+}
+
+function closeTaskMenu({ focus = true } = {}) {
+  openState.set('taskmenu', false);
+  if (taskMenuEl) taskMenuEl.hidden = true;
+  const anchor = $('#agent-tabs .agent-tab-sub');
+  anchor?.setAttribute('aria-expanded', 'false');
+  if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
+  if (focus && anchor) anchor.focus();
+}
+
+function onTaskMenuClick(e) {
+  const item = e.target.closest('[data-act="agent-open"]');
+  if (!item || !item.dataset.thread) return;
+  const { thread, name } = item.dataset;
+  closeTaskMenu({ focus: false });
+  openAgentView(thread, name);
+}
+
+function onTaskMenuKey(e) {
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    closeTaskMenu();
+    return;
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const items = [...(taskMenuEl?.querySelectorAll('.task-item') || [])];
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement);
+  const next = i < 0 ? items[0]
+    : items[Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
+  next.focus();
+}
+
+/** 菜单打开且还有在跑的成员时，每 5s 读一次 activeFlags（不拉 turns）。 */
 function scheduleTaskPoll() {
   if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
-  if (!switchOpen()) return;
+  if (!menuOpen()) return;
   const live = taskMembers().filter((m) => ['running', 'waiting'].includes(taskStateOf(m)));
   if (!live.length) return;
   taskPollTimer = setTimeout(async () => {
     taskPollTimer = 0;
-    if (!switchOpen()) return;
+    if (!menuOpen()) return;
     const ids = taskMembers().filter((m) => ['running', 'waiting'].includes(taskStateOf(m))).map((m) => m.threadId);
     await Promise.all(ids.map(async (threadId) => {
       try {
         const res = await rpc('thread/read', { threadId });
-        const flags = res?.thread?.status?.activeFlags || [];
-        taskFlags.set(threadId, flags);
+        taskFlags.set(threadId, res?.thread?.status?.activeFlags || []);
       } catch { /* 读不到就保持原状 */ }
     }));
-    paintTeamSwitch();
+    paintAgentTabs();
   }, 5000);
 }
 
-/** 回到主智能体或切换会话时清掉等待标志，避免状态粘住。 */
+/** 切会话 / 新会话时清掉等待标志，避免状态粘住。 */
 function clearTaskFlags() {
   taskFlags.clear();
   if (taskPollTimer) { clearTimeout(taskPollTimer); taskPollTimer = 0; }
@@ -5449,7 +5529,7 @@ async function refreshAgentView() {
   }
   agentViewer.loading = false;
   paintAgentView();
-  paintTeamSwitch();
+  paintAgentTabs();
   scheduleAgentPoll();
 }
 
@@ -5470,7 +5550,7 @@ function openAgentView(threadId, name) {
   const messages = $('#messages');
   if (messages) messages.hidden = true;
   paintAgentView();
-  paintTeamSwitch();
+  paintAgentTabs();
   refreshAgentView();
 }
 
@@ -5483,7 +5563,7 @@ function closeAgentView() {
   if (view) { view.hidden = true; view.innerHTML = ''; }
   const messages = $('#messages');
   if (messages) messages.hidden = false;
-  paintTeamSwitch();
+  paintAgentTabs();
   if (state.nearBottom) scrollToBottom();
 }
 
@@ -6274,6 +6354,7 @@ function paintHeader() {
   $('#thread-sub').textContent = bits.filter(Boolean).join(' · ');
   updateTitle();
   paintBranch();
+  syncTopbarHeight();
 }
 
 function updateTitle() {
@@ -7465,58 +7546,55 @@ function closeLightbox() {
   resetLightbox();
 }
 
-/** 任务切换器的事件绑定：触发器、菜单、键盘、外点关闭、Alt+T。 */
-function bindTeamSwitch() {
-  const box = $('#team-switch');
+/** tab 条的事件绑定：切换视图、开关菜单、键盘、外部关闭、Alt+T。 */
+function bindAgentTabs() {
+  const box = $('#agent-tabs');
   if (!box) return;
   box.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'task-toggle') {
-      e.stopPropagation();
-      setSwitchOpen(!switchOpen());
+    if (act === 'tab-main') {
+      if (menuOpen()) closeTaskMenu({ focus: false });
+      if (agentViewer.open) closeAgentView();
       return;
     }
-    const item = e.target.closest('[data-act="agent-open"]');
-    if (item) {
-      setSwitchOpen(false, { focus: false });
-      openAgentView(item.dataset.thread, item.dataset.name);
+    if (act === 'tab-sub') {
+      e.stopPropagation();
+      if (menuOpen()) closeTaskMenu(); else openTaskMenu();
     }
   });
   box.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      if (!switchOpen()) return;
-      e.preventDefault();
-      setSwitchOpen(false);
-      box.querySelector('.task-trigger')?.focus();
-      return;
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const items = [...box.querySelectorAll('.task-item')];
-    if (!items.length) return;
+    if (e.key !== 'ArrowDown') return;
+    if (!e.target.closest('[data-act="tab-sub"]')) return;
     e.preventDefault();
-    const i = items.indexOf(document.activeElement);
-    const next = i < 0 ? items[0]
-      : items[Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    next.focus();
+    openTaskMenu();
+  });
+  // 外部关闭：pointerdown 捕获阶段判断，此时点击目标还没被任何重绘摘出文档。
+  document.addEventListener('pointerdown', (e) => {
+    if (!menuOpen()) return;
+    const el = taskMenuEl;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (el && (path.includes(el) || el.contains(e.target))) return;
+    if (path.includes(box) || box.contains(e.target)) return;
+    closeTaskMenu({ focus: false });
+  }, true);
+  // Esc 先关菜单；用捕获阶段抢在「关回放」之前。
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !menuOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeTaskMenu();
+  }, true);
+  window.addEventListener('resize', () => {
+    syncTopbarHeight();
+    if (menuOpen()) positionTaskMenu();
   });
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || (e.key !== 't' && e.key !== 'T')) return;
     if (e.target.closest?.('input, textarea, [contenteditable="true"]')) return;
-    const boxEl = $('#team-switch');
-    if (!boxEl || boxEl.hidden) return;
+    if (!$('#agent-tabs .agent-tab-sub')) return;
     e.preventDefault();
-    setSwitchOpen(!switchOpen());
+    if (menuOpen()) closeTaskMenu(); else openTaskMenu();
   });
-  // 外部点击关闭：用 pointerdown 捕获阶段判断，此时目标还没被任何点击处理
-  // 摘出文档；composedPath 取的是派发时算好的路径，不会因重绘失效。
-  document.addEventListener('pointerdown', (e) => {
-    if (!switchOpen()) return;
-    const boxEl = $('#team-switch');
-    if (!boxEl) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(boxEl) || boxEl.contains(e.target)) return;
-    setSwitchOpen(false, { focus: false });
-  }, true);
 }
 
 function wireUI() {
@@ -7636,7 +7714,7 @@ function wireUI() {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
   bindArtifactDock();
-  bindTeamSwitch();
+  bindAgentTabs();
   $('#agent-view').addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'agent-back') { closeAgentView(); return; }
