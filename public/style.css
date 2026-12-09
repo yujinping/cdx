@@ -788,8 +788,9 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   gap: 6px;
   height: 30px;
   /* 不要负 margin：flex 换行是拿“外框基准尺寸”判断的，负 margin 会把
-     100% 的基准缩小，于是它挤回标题那一行，顶栏就只剩一行高。 */
-  margin: 6px 0 0;
+     100% 的基准缩小，于是它挤回标题那一行，顶栏就只剩一行高。
+     下边留 6px：让 tab 的高亮横线与内容区之间有一小段空白。 */
+  margin: 6px 0 6px;
   padding: 0;
   min-width: 0;
 }
