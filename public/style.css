@@ -119,8 +119,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   align-items: center;
   gap: 8px;
   padding: 2px 6px 14px;
-  font-weight: 650;
-  letter-spacing: 0.2px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
 .brand .dot {
@@ -176,7 +176,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   display: block;
   margin: 0 0 4px 2px;
   font-size: 11px;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted-2);
 }
@@ -206,7 +206,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   justify-content: space-between;
   margin: 4px 2px 6px;
   font-size: 11px;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted-2);
 }
@@ -245,8 +245,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 7px;
-  border-radius: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
   cursor: pointer;
   color: var(--text-dim);
   border: 1px solid transparent;
@@ -261,7 +261,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   color: var(--text);
 }
 
-.ws-row.active .ws-name { color: var(--text); font-weight: 650; }
+.ws-row.active .ws-name { color: var(--text); font-weight: 600; }
 
 .ws-caret {
   flex: none;
@@ -325,9 +325,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 9px;
+  padding: 8px 10px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   cursor: pointer;
   border: 1px solid transparent;
@@ -459,7 +459,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 .msg-role {
   font-size: 11px;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted-2);
   margin-bottom: 5px;
@@ -971,7 +971,7 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 14px;
-  line-height: 1.7;
+  line-height: 1.6;
 }
 .fatal h2 { margin: 0 0 10px; font-size: 18px; color: var(--danger); }
 .fatal .hint { color: var(--muted); font-size: 12.5px; margin-top: 14px; }
@@ -1000,7 +1000,7 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
   font-size: 20px;
 }
 .empty h2 { margin: 0 0 8px; font-size: 19px; color: var(--text); font-weight: 600; }
-.empty p { margin: 0 0 18px; font-size: 13px; line-height: 1.7; }
+.empty p { margin: 0 0 18px; font-size: 13px; line-height: 1.6; }
 .empty .chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .empty .chips button {
   border: 1px solid var(--border);
@@ -1435,7 +1435,7 @@ a:focus-visible {
 .md.streaming { white-space: pre-wrap; word-break: break-word; }
 
 /* markdown extras */
-.md p { line-height: 1.68; }
+.md p { line-height: 1.62; }
 .md ul, .md ol { margin: 0 0 9px; padding-left: 22px; }
 .md li { margin: 2px 0; }
 .md blockquote {
@@ -1977,7 +1977,7 @@ a.fileref:hover { color: #c6e2ff; border-bottom-color: rgba(198, 226, 255, 0.7);
   display: flex; align-items: center; justify-content: space-between;
   padding: 16px 18px 12px; border-bottom: 1px solid var(--border-soft);
 }
-.settings-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.settings-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .settings-body { overflow: auto; padding: 6px 18px 18px; }
 .settings-body section { padding: 14px 0; border-bottom: 1px solid var(--border-soft); }
 .settings-body section:last-child { border-bottom: 0; }
@@ -2398,7 +2398,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .rail-preview[hidden] { display: none; }
 .rp-turn {
   font: 10.5px var(--mono);
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--muted-2);
 }
 .rp-title {
@@ -2625,7 +2625,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
   margin: 0 0 8px;
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
 }
@@ -2765,7 +2765,7 @@ body.side-collapsed #topbar { padding-left: 146px; }
 .attach-head h2 {
   margin: 0 0 4px;
   font-size: 16px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.01em;
 }
 .attach-head p {
