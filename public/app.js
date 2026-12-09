@@ -12,6 +12,7 @@ import {
   teamSummary, sortMembers, durationText, reasoningView, isCommentary,
 } from './team.js';
 import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js';
+import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
 } from './artifacts.js';
@@ -2054,6 +2055,7 @@ function newThread(clearStorage = true) {
   state.running = false;
   state.awaiting = false;
   state.title = '新对话';
+  closeAgentView();
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
@@ -4527,6 +4529,7 @@ function loadEarlierHtml() {
 }
 
 function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false } = {}) {
+  closeAgentView();
   state.mergeSig = '';
   const box = $('#messages');
   const beforeHeight = preserveScroll && box ? box.scrollHeight : 0;
@@ -4560,6 +4563,7 @@ function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false
   }
   invalidateRailPositions();
   scheduleRailRender();
+  paintTeamBar();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -4650,6 +4654,7 @@ function mergeFromThread(thread) {
   updateTurnCount();
   invalidateRailPositions();
   scheduleRailRender();
+  paintTeamBar();
   if (fp.open) scheduleChangesRefresh();
 }
 
@@ -4836,13 +4841,14 @@ function paintTeam(block, force = false) {
     const name = agentDisplayName({ nickname: m.name, agentPath: m.agentPath, threadId: m.threadId });
     const model = [m.model, m.reasoningEffort].filter(Boolean).join(' · ');
     const dur = Number(m.endedAt) > Number(m.startedAt) ? durationText(Number(m.endedAt) - Number(m.startedAt)) : '';
-    return `<div class="agent-row" data-status="${esc(st)}" style="--depth:${agentDepth(m.agentPath)}">
+    return `<button type="button" class="agent-row" data-status="${esc(st)}" style="--depth:${agentDepth(m.agentPath)}"
+      data-act="agent-open" data-thread="${esc(m.threadId || '')}" data-name="${esc(name)}" title="查看 ${esc(name)} 的完整过程">
       <span class="agent-dot" aria-hidden="true"></span>
-      <span class="agent-name" title="${esc(m.agentPath || m.threadId || '')}">${esc(name)}</span>
-      ${model ? `<span class="agent-model" title="${esc(model)}">${esc(model)}</span>` : ''}
+      <span class="agent-name">${esc(name)}</span>
+      ${model ? `<span class="agent-model">${esc(model)}</span>` : ''}
       <span class="spacer"></span>
       <span class="agent-state">${esc(memberStatusLabel(st))}${dur ? ` · ${esc(dur)}` : ''}</span>
-    </div>`;
+    </button>`;
   }).join('');
 
   const cards = block.cards.map((c) => collabCardHtml(block, c)).join('');
@@ -4860,6 +4866,7 @@ function paintTeam(block, force = false) {
     ${open ? `<div class="team-body">${rows ? `<div class="agent-rows">${rows}</div>` : ''}${cards ? `<div class="team-cards">${cards}</div>` : ''}</div>` : ''}
   </div>`;
   paintTeamStat();
+  paintTeamBar();
 }
 
 function activeTeamCount() {
@@ -4886,6 +4893,209 @@ function paintTeamStat() {
     if (t) t.textContent = `团队 ×${n}`;
     el.title = `本轮 ${n} 个子智能体正在运行`;
   }
+}
+
+
+/* --------------------------------------------- 顶部团队栏 + 子智能体只读回放 */
+
+const agentViewer = {
+  open: false, threadId: '', name: '', html: '', answer: '', prompt: '', stats: '', error: '',
+  loading: false, seq: 0, timer: 0,
+};
+
+/** 当前会话里出现过的所有子智能体（多回合合并，同一线程只留一条）。 */
+function allTeamMembers() {
+  const map = new Map();
+  for (const it of state.items.values()) {
+    if (it.type !== 'team' || !it.members) continue;
+    for (const [tid, m] of it.members) map.set(tid, m);
+  }
+  return sortMembers(map);
+}
+
+function memberOf(threadId) {
+  return allTeamMembers().find((m) => m.threadId === threadId) || null;
+}
+
+/** 子线程本身不存 spawn 时的那段任务描述，从父线程的协作卡片里补回来。 */
+function taskPromptFor(threadId) {
+  let fallback = '';
+  for (const it of state.items.values()) {
+    if (it.type !== 'team' || !it.cards) continue;
+    for (const c of it.cards) {
+      if (!c.prompt) continue;
+      if ((c.receiverThreadIds || []).includes(threadId)) return c.prompt;
+      if (!fallback) fallback = c.prompt;
+    }
+  }
+  return '';
+}
+
+function paintTeamBar() {
+  const bar = $('#team-bar');
+  if (!bar) return;
+  const members = allTeamMembers();
+  if (!members.length) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const collapsed = isOpen('teambar', false);
+  const running = members.filter((m) => m.status === 'running' || m.status === 'pendingInit').length;
+  bar.hidden = false;
+  bar.dataset.collapsed = collapsed ? '1' : '0';
+  bar.classList.toggle('live', running > 0);
+
+  const items = members.map((m) => {
+    const st = m.status || 'running';
+    const name = agentDisplayName({ nickname: m.name, agentPath: m.agentPath, threadId: m.threadId });
+    const active = agentViewer.open && agentViewer.threadId === m.threadId;
+    const dur = Number(m.endedAt) > Number(m.startedAt) ? durationText(Number(m.endedAt) - Number(m.startedAt)) : '';
+    const state = `${memberStatusLabel(st)}${dur ? ` · ${dur}` : ''}`;
+    return `<button type="button" class="tb-item${active ? ' active' : ''}" data-act="agent-open"
+      data-thread="${esc(m.threadId || '')}" data-name="${esc(name)}"
+      data-status="${esc(st)}" aria-current="${active ? 'true' : 'false'}"
+      title="${esc(name)} · ${esc(state)}">
+      <span class="agent-dot" data-status="${esc(st)}" aria-hidden="true"></span>
+      <span class="tb-name">${esc(name)}</span>
+      <span class="tb-state">${esc(state)}</span>
+    </button>`;
+  }).join('');
+
+  bar.innerHTML = `<span class="tb-label"><span class="tb-label-dot" aria-hidden="true"></span>团队 ${members.length}</span>
+    <div class="tb-items" role="list">${items}</div>
+    <button type="button" class="tb-collapse" data-act="teambar-toggle" aria-expanded="${!collapsed}"
+      title="${collapsed ? '展开团队栏' : '收起团队栏'}">${collapsed ? '展开' : '收起'}</button>`;
+}
+
+function agentViewStatusText(member) {
+  const bits = [];
+  if (member) bits.push(memberStatusLabel(member.status || 'running'));
+  if (agentViewer.stats) bits.push(agentViewer.stats);
+  if (agentViewer.loading) bits.push('加载中…');
+  return bits.join(' · ');
+}
+
+function paintAgentView() {
+  const view = $('#agent-view');
+  if (!view) return;
+  if (!agentViewer.open) {
+    view.hidden = true;
+    view.innerHTML = '';
+    return;
+  }
+  view.hidden = false;
+  const member = memberOf(agentViewer.threadId);
+  const task = agentViewer.prompt
+    ? `<div class="av-msg user"><div class="av-role">任务</div><div class="av-text">${esc(agentViewer.prompt).replace(/\n/g, '<br>')}</div></div>`
+    : '';
+  const answer = agentViewer.answer
+    ? `<div class="av-final"><div class="av-final-title">最终答复</div><div class="md">${renderMarkdown(agentViewer.answer)}</div></div>`
+    : '';
+  let body;
+  if (agentViewer.error) {
+    body = `<div class="av-empty bad">${esc(agentViewer.error)}</div>`;
+  } else if (agentViewer.html) {
+    body = agentViewer.html;
+  } else {
+    body = `<div class="av-empty">${agentViewer.loading ? '加载中…' : '还没有可展示的步骤'}</div>`;
+  }
+  view.innerHTML = `<div class="av-bar">
+      <nav class="av-crumb" aria-label="当前位置">
+        <button type="button" class="av-link" data-act="agent-back">主智能体</button>
+        <span class="av-sep" aria-hidden="true">›</span>
+        <span class="av-current" title="${esc(agentViewer.threadId)}">${esc(agentViewer.name || '子智能体')}</span>
+      </nav>
+      <span class="av-meta">${esc(agentViewStatusText(member))}</span>
+      <span class="spacer"></span>
+      <button type="button" class="mini" data-act="agent-refresh" title="重新读取本地会话">刷新</button>
+      <button type="button" class="mini" data-act="agent-back" title="返回主智能体（Esc）">返回</button>
+    </div>
+    <div class="av-body">${task}${answer}${body}</div>`;
+}
+
+function scheduleAgentPoll() {
+  if (agentViewer.timer) { clearTimeout(agentViewer.timer); agentViewer.timer = 0; }
+  if (!agentViewer.open) return;
+  const member = memberOf(agentViewer.threadId);
+  const running = member && (member.status === 'running' || member.status === 'pendingInit');
+  if (!running) return;
+  agentViewer.timer = setTimeout(() => {
+    agentViewer.timer = 0;
+    if (document.hidden) { scheduleAgentPoll(); return; }
+    refreshAgentView();
+  }, 2500);
+}
+
+async function refreshAgentView() {
+  if (!agentViewer.open) return;
+  const tid = agentViewer.threadId;
+  const seq = ++agentViewer.seq;
+  agentViewer.loading = true;
+  paintAgentView();
+  try {
+    const res = await rpc('thread/read', { threadId: tid, includeTurns: true });
+    if (seq !== agentViewer.seq || !agentViewer.open) return;
+    const thread = res.thread || {};
+    const all = (thread.turns || []).flatMap((t) => t.items || []);
+    const final = finalAnswerItem(all);
+    // 最终答复已经置顶展示，正文里跳过这一条，避免同一段话出现两次。
+    const items = final ? all.filter((x) => x !== final) : all;
+    const { html, counts } = transcriptHtml(items);
+    agentViewer.html = html;
+    agentViewer.answer = finalAnswer(all);
+    agentViewer.prompt = taskPromptFor(agentViewer.threadId);
+    agentViewer.stats = transcriptStats({ ...counts, agentMessage: Math.max(0, (counts.agentMessage || 0) - (final ? 1 : 0)) });
+    // 顶部栏显示的是 agentPath 末段，这里沿用同一个名字；昵称只在没有名字时兜底，
+    // 避免同一个子智能体在栏里叫 count_files、进去却叫 Raman。
+    if (!agentViewer.name && thread.agentNickname) agentViewer.name = thread.agentNickname;
+    agentViewer.error = '';
+  } catch (err) {
+    if (seq !== agentViewer.seq) return;
+    agentViewer.html = '';
+    agentViewer.answer = '';
+    agentViewer.prompt = '';
+    agentViewer.stats = '';
+    agentViewer.error = (err && err.message) || '读取子智能体会话失败';
+  }
+  agentViewer.loading = false;
+  paintAgentView();
+  paintTeamBar();
+  scheduleAgentPoll();
+}
+
+function openAgentView(threadId, name) {
+  if (!threadId) return;
+  const same = agentViewer.open && agentViewer.threadId === threadId;
+  agentViewer.open = true;
+  agentViewer.threadId = threadId;
+  agentViewer.name = name || (same ? agentViewer.name : '');
+  if (!same) {
+    agentViewer.html = '';
+    agentViewer.answer = '';
+    agentViewer.prompt = '';
+    agentViewer.stats = '';
+    agentViewer.error = '';
+    agentViewer.seq++;
+  }
+  const messages = $('#messages');
+  if (messages) messages.hidden = true;
+  paintAgentView();
+  paintTeamBar();
+  refreshAgentView();
+}
+
+function closeAgentView() {
+  if (!agentViewer.open) return;
+  agentViewer.open = false;
+  agentViewer.seq++;
+  if (agentViewer.timer) { clearTimeout(agentViewer.timer); agentViewer.timer = 0; }
+  const view = $('#agent-view');
+  if (view) { view.hidden = true; view.innerHTML = ''; }
+  const messages = $('#messages');
+  if (messages) messages.hidden = false;
+  paintTeamBar();
+  if (state.nearBottom) scrollToBottom();
 }
 
 function upsertItem(rawItem, { final = false, turnId = null } = {}) {
@@ -6981,6 +7191,29 @@ function wireUI() {
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
+  $('#team-bar').addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'teambar-toggle') {
+      openState.set('teambar', !isOpen('teambar', false));
+      paintTeamBar();
+      return;
+    }
+    const open = e.target.closest('[data-act="agent-open"]');
+    if (open) openAgentView(open.dataset.thread, open.dataset.name);
+  });
+  $('#agent-view').addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'agent-back') { closeAgentView(); return; }
+    if (act === 'agent-refresh') {
+      agentViewer.error = '';
+      refreshAgentView();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !agentViewer.open) return;
+    e.preventDefault();
+    closeAgentView();
+  });
   $('#btn-send').addEventListener('click', () => {
     // 运行中且输入为空时按钮是“停止”；一旦有输入就改为“发送/排队”。
     if (state.running && !composerHasInput()) stop();
@@ -7196,6 +7429,11 @@ function wireUI() {
       $('#input').value = chip.dataset.prompt;
       autosize();
       $('#input').focus();
+      return;
+    }
+    const agentOpen = e.target.closest('[data-act="agent-open"]');
+    if (agentOpen) {
+      openAgentView(agentOpen.dataset.thread, agentOpen.dataset.name);
       return;
     }
     const teamToggle = e.target.closest('[data-act="team-toggle"]');
