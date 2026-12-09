@@ -5218,12 +5218,21 @@ let taskPollTimer = 0;
 
 function switchOpen() { return isOpen('teamswitch', false); }
 
-function setSwitchOpen(v) {
-  openState.set('teamswitch', v);
-  paintTeamSwitch();
+function setSwitchOpen(v, { focus = true } = {}) {
+  openState.set('teamswitch', !!v);
+  const box = $('#team-switch');
+  const menu = box?.querySelector('.task-menu');
+  const trigger = box?.querySelector('.task-trigger');
+  if (!box || !menu || !trigger) { paintTeamSwitch(); return; }
+  // 就地改属性：不替换 innerHTML，避免点击目标在事件冒泡途中被摘出文档。
+  menu.hidden = !v;
+  trigger.setAttribute('aria-expanded', v ? 'true' : 'false');
   if (v) {
-    const first = $('#team-switch .task-item');
-    if (first) first.focus();
+    if (focus) menu.querySelector('.task-item')?.focus();
+    scheduleTaskPoll();
+  } else if (taskPollTimer) {
+    clearTimeout(taskPollTimer);
+    taskPollTimer = 0;
   }
 }
 
@@ -5256,6 +5265,8 @@ function taskProgressText(member, state) {
 function paintTeamSwitch() {
   const box = $('#team-switch');
   if (!box) return;
+  const focused = document.activeElement?.closest?.('.task-item');
+  const keepThread = focused && box.contains(focused) ? focused.dataset.thread : '';
   const members = taskMembers();
   if (!members.length) {
     box.hidden = true;
@@ -5312,6 +5323,10 @@ function paintTeamSwitch() {
       </div>
       ${items}
     </div>`;
+  if (keepThread) {
+    const again = box.querySelector(`.task-item[data-thread="${cssEsc(keepThread)}"]`);
+    if (again) again.focus();
+  }
   scheduleTaskPoll();
 }
 
@@ -7456,11 +7471,14 @@ function bindTeamSwitch() {
   if (!box) return;
   box.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'task-toggle') { setSwitchOpen(!switchOpen()); return; }
+    if (act === 'task-toggle') {
+      e.stopPropagation();
+      setSwitchOpen(!switchOpen());
+      return;
+    }
     const item = e.target.closest('[data-act="agent-open"]');
     if (item) {
-      openState.set('teamswitch', false);
-      paintTeamSwitch();
+      setSwitchOpen(false, { focus: false });
       openAgentView(item.dataset.thread, item.dataset.name);
     }
   });
@@ -7489,11 +7507,16 @@ function bindTeamSwitch() {
     e.preventDefault();
     setSwitchOpen(!switchOpen());
   });
-  document.addEventListener('click', (e) => {
+  // 外部点击关闭：用 pointerdown 捕获阶段判断，此时目标还没被任何点击处理
+  // 摘出文档；composedPath 取的是派发时算好的路径，不会因重绘失效。
+  document.addEventListener('pointerdown', (e) => {
     if (!switchOpen()) return;
-    if (e.target.closest('#team-switch')) return;
-    setSwitchOpen(false);
-  });
+    const boxEl = $('#team-switch');
+    if (!boxEl) return;
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    if (path.includes(boxEl) || boxEl.contains(e.target)) return;
+    setSwitchOpen(false, { focus: false });
+  }, true);
 }
 
 function wireUI() {
