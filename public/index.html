@@ -113,6 +113,7 @@
     <div id="approvals" hidden aria-live="assertive"></div>
 
     <div id="composer-wrap">
+      <div id="artifact-dock" class="artifact-dock" hidden aria-label="本轮产物"></div>
       <div id="queue" class="queue" hidden></div>
       <div id="composer">
         <div id="file-pop" class="file-pop" hidden role="listbox" aria-label="文件补全"></div>
@@ -354,6 +355,17 @@
 <button id="btn-files" class="mini set-btn icon-btn" title="右侧栏" aria-label="切换右侧栏" aria-pressed="false" aria-controls="filepanel">
   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><path d="M15.5 4.5v15"></path></svg>
 </button>
+
+<div id="artifact-dialog" class="modal" hidden>
+  <div class="dialog artifact-dialog" role="dialog" aria-modal="true" aria-labelledby="artifact-dialog-title">
+    <div class="ad-dialog-head">
+      <h2 id="artifact-dialog-title">全部产物</h2>
+      <button type="button" class="mini" data-act="art-close" title="关闭" aria-label="关闭">✕</button>
+    </div>
+    <div id="artifact-dialog-body" class="ad-dialog-body"></div>
+    <p class="ad-hint">产物来自本机工作区，不调用模型</p>
+  </div>
+</div>
 
 <div id="thread-menu" class="menu-pop" hidden role="menu" aria-label="会话操作"></div>
 <div id="attach-modal" class="modal" hidden>

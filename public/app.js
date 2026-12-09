@@ -15,6 +15,8 @@ import { splitThink, hasThinkMarkup, thinkPreview, thinkChars } from './think.js
 import { transcriptHtml, transcriptStats, finalAnswer, finalAnswerItem } from './agentview.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
+  normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
+  sortArtifactsForDock, artifactKindRank, pushArtifactTurn, parseArtifactTurns,
 } from './artifacts.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
@@ -1453,6 +1455,7 @@ function onNotification(method, p, tid) {
       if (current) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
+        startArtifactTurn(state.turnId);
         resetStats(false);
         stats.turnStart = performance.now();
         stats.lastUsageAt = stats.turnStart;
@@ -1477,6 +1480,7 @@ function onNotification(method, p, tid) {
         finishTurnCost();
         finalizeStats();
         paintCost();
+        finishArtifactTurn(t.id).catch(() => {});
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
         refreshBranch();
@@ -1582,6 +1586,7 @@ function onNotification(method, p, tid) {
     }
     case 'thread/deleted': {
       const id = p.threadId;
+      LS.del(artStorageKey(id));
       state.threads = state.threads.filter((t) => t.id !== id);
       if (id === state.threadId) newThread();
       paintWorkspaces();
@@ -2012,6 +2017,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
 
   state.threadId = id;
   state.turnId = null;
+  loadArtifactTurns(id);
   state.title = threadLabel(thread);
   state.usage = LS.get('usage:' + id, null) || null;
   loadTurnCost(id);
@@ -2023,6 +2029,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   applyResumeSettings(res, thread);
   paintCost();
   rebuildFromThread(thread, { resetWindow: true });
+  paintArtifactDock();
   restoreUsageFromServer(id);
 
   const turns = thread.turns || res.turns || [];
@@ -2051,6 +2058,7 @@ function newThread(clearStorage = true) {
   }
   state.threadId = null;
   state.turnId = null;
+  loadArtifactTurns('');
   state.mergeSig = '';
   state.running = false;
   state.awaiting = false;
@@ -4136,7 +4144,14 @@ function artifactsForTurn(turnId) {
   if (cached && cached.version === artifactVersion) return cached.value;
   const items = state.order.map((id) => state.items.get(id)).filter(Boolean);
   const list = collectArtifacts(items, key, state.cwd);
-  const value = { list, candidates: artifactCandidates(list) };
+  // 持久化的 git 差分产物与 fileChange 产物同源合并（规格 §2.5）：按绝对路径去重。
+  const fromGit = [];
+  for (const abs of artDock.byTurn.get(key) || []) {
+    const norm = normalizeArtifactPath(abs, state.cwd);
+    if (norm) fromGit.push({ ...norm, kind: 'add', src: 'git' });
+  }
+  const merged = mergeArtifacts(list, fromGit);
+  const value = { list: merged, candidates: artifactCandidates(merged) };
   artifactCache.set(key, { version: artifactVersion, value });
   return value;
 }
@@ -4178,6 +4193,264 @@ function relinkTurnArtifacts(turnId) {
     body._text = text;
     body._streamNode = null;
   }
+}
+
+/* ------------------------------------------------- 产物坞（本轮产物 → 右栏）
+ * 规格：docs/superpowers/specs/2026-12-09-artifact-git-sources-and-strip.md
+ * 候选来源 = fileChange ∪ git 差分 ∪ imageGeneration；git 差分在回合前后各取一次
+ * 工作区状态快照，结果按会话持久化，刷新后仍能看到。 */
+
+const ARTIFACT_CHIP_MAX = 5;
+
+const artDock = {
+  turns: [],           // 持久化回合 { turnId, at, paths }，新在前
+  byTurn: new Map(),   // turnId -> Set(abs)
+  job: null,           // { turnId, cwd, p }：回合开始时拍的 git 快照
+  expand: false,
+};
+
+function artStorageKey(id) { return 'art:' + id; }
+
+function rebuildArtifactIndex() {
+  artDock.byTurn = new Map();
+  for (const t of artDock.turns) artDock.byTurn.set(t.turnId, new Set(t.paths || []));
+}
+
+/** 切会话时装载该会话的产物回合；新会话传空串即清空。 */
+function loadArtifactTurns(id) {
+  artDock.turns = parseArtifactTurns(id ? LS.get(artStorageKey(id), []) : []);
+  artDock.job = null;
+  artDock.expand = false;
+  rebuildArtifactIndex();
+  artifactVersion++;
+  paintArtifactDock();
+  paintArtifactDialog();
+}
+
+/** 回合开始：拍 S0。失败（非 git 仓库 / 未装 git）就整轮退回 fileChange。 */
+function startArtifactTurn(turnId) {
+  const cwd = state.cwd;
+  if (!turnId || !cwd) { artDock.job = null; return; }
+  const p = api('/api/git/status?cwd=' + encodeURIComponent(cwd))
+    .then((j) => snapshotGitFiles(j))
+    .catch(() => null);
+  artDock.job = { turnId, cwd, p };
+}
+
+/** 回合结束：用 S1 差分出产物，写坞 + 持久化。没有本回合的 S0 就跳过 git 来源。 */
+async function finishArtifactTurn(turnId) {
+  const job = artDock.job;
+  if (!turnId || !job || job.turnId !== turnId || job.cwd !== state.cwd) return;
+  artDock.job = null;
+  const before = await job.p;
+  if (!before) return;
+  let after = null;
+  try {
+    after = snapshotGitFiles(await api('/api/git/status?cwd=' + encodeURIComponent(state.cwd)));
+  } catch { after = null; }
+  if (!after) return;
+  const produced = diffGitArtifacts(before, after, state.cwd);
+  if (!produced.length) return; // 本轮没有新产物：坞保持上一轮内容（规格 §3.1）
+  artDock.turns = pushArtifactTurn(artDock.turns, {
+    turnId, at: Date.now(), paths: produced.map((a) => a.abs),
+  });
+  rebuildArtifactIndex();
+  if (state.threadId) LS.set(artStorageKey(state.threadId), artDock.turns);
+  artifactVersion++; // 该回合的候选集变了，缓存失效并按需重挂正文链接
+  scheduleRelinkTurnArtifacts(turnId);
+  paintArtifactDock();
+  paintArtifactDialog();
+}
+
+/** 会话内的回合顺序（1-based 轮次只在能对上时显示）。 */
+function turnOrdinals() {
+  const ids = [];
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (!it || !it._turnId) continue;
+    if (!ids.includes(it._turnId)) ids.push(it._turnId);
+  }
+  return ids;
+}
+
+function artifactTurnLabel(turnId, at, ordinals) {
+  const i = ordinals.indexOf(turnId);
+  const round = i >= 0 ? `第 ${i + 1} 轮` : '历史回合';
+  if (!at) return round;
+  const d = new Date(at);
+  if (!Number.isFinite(d.getTime())) return round;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${round} · ${hh}:${mm}`;
+}
+
+/** 有产物的回合，新在前：先按持久化顺序，再补当前窗口里未持久化的回合。 */
+function artifactTurnsView() {
+  const ordinals = turnOrdinals();
+  const out = [];
+  const seen = new Set();
+  for (const t of artDock.turns) {
+    const list = artifactsForTurn(t.turnId).list;
+    if (!list.length) continue;
+    seen.add(t.turnId);
+    out.push({ turnId: t.turnId, at: t.at, label: artifactTurnLabel(t.turnId, t.at, ordinals), list });
+  }
+  for (let i = ordinals.length - 1; i >= 0; i--) {
+    const tid = ordinals[i];
+    if (seen.has(tid)) continue;
+    const list = artifactsForTurn(tid).list;
+    if (!list.length) continue;
+    out.push({ turnId: tid, at: 0, label: artifactTurnLabel(tid, 0, ordinals), list });
+  }
+  return out;
+}
+
+function artifactGlyph(kind) {
+  if (kind === 'markdown') return '⧉';
+  if (kind === 'image') return '◧';
+  return '⌘';
+}
+
+function artifactChipHtml(a) {
+  const kind = previewKindOf(a.abs);
+  const name = a.base || a.rel || a.abs;
+  return `<button type="button" class="artifact-chip" data-path="${esc(a.abs)}" data-kind="${esc(kind)}"
+    title="${esc(a.rel || a.abs)}"><span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span><span class="artifact-name">${esc(name)}</span></button>`;
+}
+
+function artifactRowHtml(a) {
+  const kind = previewKindOf(a.abs);
+  const name = a.base || a.rel || a.abs;
+  return `<button type="button" class="ad-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}" title="${esc(a.abs)}">
+    <span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span>
+    <span class="ad-row-name">${esc(name)}</span>
+    <span class="ad-row-rel">${esc(a.rel || '')}</span></button>`;
+}
+
+function dockTotal(turns) {
+  const seen = new Set();
+  for (const t of turns) for (const a of t.list) seen.add(a.abs);
+  return seen.size;
+}
+
+function paintArtifactDock() {
+  const dock = $('#artifact-dock');
+  if (!dock) return;
+  if (!state.cwd) { dock.hidden = true; dock.innerHTML = ''; return; }
+  const turns = artifactTurnsView();
+  const cur = turns[0];
+  if (!cur) { dock.hidden = true; dock.innerHTML = ''; return; }
+  const list = sortArtifactsForDock(cur.list);
+  const total = dockTotal(turns);
+  const over = list.length > ARTIFACT_CHIP_MAX;
+  const show = artDock.expand || !over ? list : list.slice(0, ARTIFACT_CHIP_MAX);
+  const rest = list.length - show.length;
+  let more = '';
+  if (rest > 0) {
+    more = `<button type="button" class="artifact-more" data-act="art-more" aria-expanded="false" title="展开全部 ${list.length} 个">+${rest}</button>`;
+  } else if (over && artDock.expand) {
+    more = '<button type="button" class="artifact-more" data-act="art-more" aria-expanded="true" title="收起">收起</button>';
+  }
+  const all = total > list.length
+    ? `<button type="button" class="artifact-all" data-act="art-all">全部 ${total}</button>`
+    : '';
+  dock.hidden = false;
+  dock.dataset.expanded = artDock.expand ? '1' : '0';
+  dock.innerHTML = `<div class="ad-head">
+      <span class="ad-label">产物 ${list.length}</span>
+      <span class="ad-turn">${esc(cur.label)}</span>
+      <span class="spacer"></span>${all}
+    </div>
+    <div class="ad-chips">${show.map(artifactChipHtml).join('')}${more}</div>`;
+}
+
+function paintArtifactDialog() {
+  const modal = $('#artifact-dialog');
+  if (!modal || modal.hidden) return;
+  const body = $('#artifact-dialog-body');
+  if (!body) return;
+  const turns = artifactTurnsView();
+  const seen = new Set();
+  const groups = [];
+  // 同一路径只出现在最近一次产出它的回合里（规格 §3.3）。
+  for (const t of turns) {
+    const buckets = [[], [], []];
+    for (const a of sortArtifactsForDock(t.list)) {
+      if (seen.has(a.abs)) continue;
+      seen.add(a.abs);
+      buckets[artifactKindRank(a)].push(a);
+    }
+    if (!buckets.some((b) => b.length)) continue;
+    groups.push({ label: t.label, buckets });
+  }
+  const subs = ['文档', '图片', '其它'];
+  body.innerHTML = groups.length
+    ? groups.map((g) => `<div class="ad-group"><div class="ad-group-head">${esc(g.label)}</div>${
+      g.buckets.map((b, i) => (b.length
+        ? `<div class="ad-sub">${subs[i]}</div>${b.map(artifactRowHtml).join('')}`
+        : '')).join('')
+    }</div>`).join('')
+    : '<div class="ad-empty">还没有产物</div>';
+}
+
+let artifactDialogPrevFocus = null;
+
+function openArtifactDialog() {
+  const modal = $('#artifact-dialog');
+  if (!modal || !modal.hidden) return;
+  artifactDialogPrevFocus = document.activeElement;
+  modal.hidden = false;
+  paintArtifactDialog();
+  const first = modal.querySelector('.ad-row');
+  if (first) first.focus();
+  else modal.querySelector('[data-act="art-close"]')?.focus();
+}
+
+function closeArtifactDialog() {
+  const modal = $('#artifact-dialog');
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  const back = artifactDialogPrevFocus;
+  artifactDialogPrevFocus = null;
+  if (back && document.contains(back)) { try { back.focus(); } catch {} }
+  else $('#artifact-dock [data-act="art-all"]')?.focus();
+}
+
+function bindArtifactDock() {
+  const dock = $('#artifact-dock');
+  dock?.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'art-more') { artDock.expand = !artDock.expand; paintArtifactDock(); return; }
+    if (act === 'art-all') { openArtifactDialog(); return; }
+    const chip = e.target.closest('.artifact-chip');
+    if (chip) openArtifact(chip.dataset.path);
+  });
+  dock?.addEventListener('contextmenu', (e) => {
+    const chip = e.target.closest('.artifact-chip');
+    if (!chip) return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, fileMenuItems(chip.dataset.path));
+  });
+
+  const modal = $('#artifact-dialog');
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('[data-act="art-close"]')) { closeArtifactDialog(); return; }
+    const row = e.target.closest('.ad-row');
+    if (!row) return;
+    closeArtifactDialog();
+    openArtifact(row.dataset.path);
+  });
+  modal?.addEventListener('contextmenu', (e) => {
+    const row = e.target.closest('.ad-row');
+    if (!row) return;
+    e.preventDefault();
+    openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const m = $('#artifact-dialog');
+    if (m && !m.hidden) { e.preventDefault(); closeArtifactDialog(); }
+  });
 }
 
 /** 右栏不认识 / 工作区外 / 曾判定不可预览时，链接后就地给出「打开方式」。 */
@@ -6548,6 +6821,7 @@ async function startTurn(msg) {
       const thread = res.thread || {};
       state.threadId = thread.id || null;
       if (!state.threadId) throw new Error('thread/start 没有返回会话 ID');
+      loadArtifactTurns(state.threadId);
       state.title = thread.name || titleFromQuestion(msg.text) || '新对话';
       const now = Date.now();
       upsertThread({
@@ -7191,6 +7465,7 @@ function wireUI() {
   $('#btn-theme')?.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
   });
+  bindArtifactDock();
   $('#team-bar').addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'teambar-toggle') {

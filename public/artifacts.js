@@ -274,3 +274,113 @@ export function findArtifactSpans(text, candidates) {
   }
   return out;
 }
+
+
+/* ------------------------------------------------- Git 候选来源与产物坞（规格 §2/§4） */
+
+/** 每个会话保留的产物回合数上限。 */
+export const ARTIFACT_TURNS_MAX = 60;
+
+/** `/api/git/status` 结果 → Map(path → 指纹)；非 git 仓库或失败返回 null。
+ *  指纹：untracked 记 `?`，否则 `index + worktree`（porcelain v2 的两列）。 */
+export function snapshotGitFiles(payload) {
+  if (!payload || !payload.ok || payload.repo === false) return null;
+  if (!Array.isArray(payload.files)) return null;
+  const out = new Map();
+  for (const f of payload.files) {
+    if (!f || typeof f.path !== 'string' || !f.path) continue;
+    const fp = f.untracked ? '?' : String(f.index ?? '') + String(f.worktree ?? '');
+    out.set(f.path, fp);
+  }
+  return out;
+}
+
+/** 工作区里已经不存在的条目：预览必然 404，不进产物。（.D / D. / DD） */
+function isDeletedFingerprint(fp) {
+  return fp === '.D' || fp === 'D.' || fp === 'DD' || fp === 'D ';
+}
+
+/** 两个快照差分：新增或指纹变化的路径算本轮产物；未变化与删除不算。
+ *  返回与 collectArtifacts 同形的条目（kind='add'），调用方可直接合并。 */
+export function diffGitArtifacts(before, after, cwd) {
+  if (!after || typeof after.entries !== 'function') return [];
+  const prev = before && typeof before.get === 'function' ? before : null;
+  const out = [];
+  for (const [path, fp] of after) {
+    if (isDeletedFingerprint(fp)) continue;
+    if (prev && prev.get(path) === fp) continue;
+    const norm = normalizeArtifactPath(path, cwd);
+    if (!norm) continue;
+    out.push({ ...norm, kind: 'add', src: 'git' });
+  }
+  return out;
+}
+
+/** 合并候选：按绝对路径去重，先到的保留（git 与 fileChange 都算 add）。 */
+export function mergeArtifacts(primary, extra) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [primary, extra]) {
+    if (!Array.isArray(list)) continue;
+    for (const a of list) {
+      if (!a || !a.abs || seen.has(a.abs)) continue;
+      seen.add(a.abs);
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+/** 坞内排序权重：文档 0、图片 1、其它 2。接受字符串或产物对象。 */
+export function artifactKindRank(target) {
+  const path = typeof target === 'string' ? target : (target && (target.abs || target.rel || target.base)) || '';
+  const ext = extOf(path);
+  if (MARKDOWN_EXTS.has(ext)) return 0;
+  if (IMAGE_EXTS.has(ext)) return 1;
+  return 2;
+}
+
+/** 坞内顺序：md 最前，其次图片，最后其它；同权重保持原序（稳定）。 */
+export function sortArtifactsForDock(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((a, i) => ({ a, i, r: artifactKindRank(a) }))
+    .sort((x, y) => x.r - y.r || x.i - y.i)
+    .map((x) => x.a);
+}
+
+/** 把一个回合的产物推进列表：新的在前，同 turnId 覆盖并前移，最多 60 回合。 */
+export function pushArtifactTurn(list, entry) {
+  const src = Array.isArray(list) ? list : [];
+  if (!entry || typeof entry.turnId !== 'string' || !entry.turnId) return src.slice(0, ARTIFACT_TURNS_MAX);
+  const item = {
+    turnId: entry.turnId,
+    at: Number(entry.at) || 0,
+    paths: (Array.isArray(entry.paths) ? entry.paths : []).filter((p) => typeof p === 'string' && p),
+  };
+  return [item, ...src.filter((x) => x && x.turnId !== item.turnId)].slice(0, ARTIFACT_TURNS_MAX);
+}
+
+/** 持久化格式：数组顺序即「新在前」。 */
+export function serializeArtifactTurns(list) {
+  const arr = (Array.isArray(list) ? list : []).slice(0, ARTIFACT_TURNS_MAX);
+  try { return JSON.stringify(arr); } catch { return '[]'; }
+}
+
+/** 读回持久化数据；坏数据一律退化为空数组，不让历史脏值阻塞渲染。 */
+export function parseArtifactTurns(raw) {
+  let data;
+  try { data = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return []; }
+  if (!Array.isArray(data)) return [];
+  const out = [];
+  for (const x of data) {
+    if (!x || typeof x.turnId !== 'string' || !x.turnId) continue;
+    out.push({
+      turnId: x.turnId,
+      at: Number(x.at) || 0,
+      paths: (Array.isArray(x.paths) ? x.paths : []).filter((p) => typeof p === 'string' && p),
+    });
+    if (out.length >= ARTIFACT_TURNS_MAX) break;
+  }
+  return out;
+}

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   normalizeArtifactPath, collectArtifacts, previewKindOf,
   artifactCandidates, findArtifactSpans,
+  snapshotGitFiles, diffGitArtifacts, mergeArtifacts, sortArtifactsForDock,
+  pushArtifactTurn, serializeArtifactTurns, parseArtifactTurns, ARTIFACT_TURNS_MAX,
 } from './artifacts.js';
 
 /* ------------------------------------------------ normalizeArtifactPath */
@@ -238,4 +240,90 @@ test('findArtifactSpans：空输入与纯文本无命中', () => {
   assert.deepEqual(findArtifactSpans('', cands), []);
   assert.deepEqual(findArtifactSpans('nothing here', cands), []);
   assert.deepEqual(findArtifactSpans('spec.md', []), []);
+});
+
+
+/* ------------------------------------------------ Git 候选来源（规格 §2/§4） */
+
+test('snapshotGitFiles：repo 下返回 path→指纹，非 repo/无效输入返回 null', () => {
+  const snap = snapshotGitFiles({
+    ok: true, repo: true,
+    files: [
+      { path: 'a.md', index: '.', worktree: 'M' },
+      { path: 'b.js', index: 'A', worktree: '.', untracked: false },
+      { path: 'new/dir/c.go', index: '', worktree: '', untracked: true },
+    ],
+  });
+  assert.deepEqual([...snap], [['a.md', '.M'], ['b.js', 'A.'], ['new/dir/c.go', '?']]);
+  assert.equal(snapshotGitFiles({ ok: false }), null);
+  assert.equal(snapshotGitFiles({ ok: true, repo: false, files: [] }), null);
+  assert.equal(snapshotGitFiles(null), null);
+  assert.equal(snapshotGitFiles({ ok: true, repo: true }), null);
+  const empty = snapshotGitFiles({ ok: true, repo: true, files: [null, { path: '' }, { worktree: 'M' }] });
+  assert.equal(empty.size, 0);
+});
+
+test('diffGitArtifacts：新增/变化算产物，未变与删除不算', () => {
+  const before = new Map([['a.md', '..'], ['same.txt', 'M.'], ['gone.js', '..']]);
+  const after = new Map([['a.md', '.M'], ['same.txt', 'M.'], ['new/b.js', '?'], ['del.md', 'D.']]);
+  const list = diffGitArtifacts(before, after, '/p');
+  assert.deepEqual(list.map((x) => x.rel).sort(), ['a.md', 'new/b.js']);
+  assert.ok(list.every((x) => x.kind === 'add' && x.abs.startsWith('/p/')));
+  // 无 before：after 里除删除外全部算新增
+  assert.deepEqual(diffGitArtifacts(null, after, '/p').map((x) => x.rel).sort(), ['a.md', 'new/b.js', 'same.txt']);
+  // git 失败（null）：空
+  assert.deepEqual(diffGitArtifacts(before, null, '/p'), []);
+  assert.deepEqual(diffGitArtifacts(null, null, '/p'), []);
+});
+
+test('diffGitArtifacts：删除态三种写法都排除', () => {
+  for (const fp of ['D.', '.D', 'DD']) {
+    const after = new Map([['x.md', fp]]);
+    assert.deepEqual(diffGitArtifacts(null, after, '/p'), [], fp);
+  }
+});
+
+test('sortArtifactsForDock：md → 图片 → 其它，组内保持原序', () => {
+  const list = [
+    { rel: 'a.js' }, { rel: 'b.png' }, { rel: 'c.md' },
+    { rel: 'd.mdx' }, { rel: 'e.txt' }, { rel: 'f.jpeg' },
+  ];
+  assert.deepEqual(sortArtifactsForDock(list).map((x) => x.rel),
+    ['c.md', 'd.mdx', 'b.png', 'f.jpeg', 'a.js', 'e.txt']);
+  assert.deepEqual(sortArtifactsForDock([]), []);
+  assert.deepEqual(sortArtifactsForDock(null), []);
+});
+
+test('mergeArtifacts：按绝对路径去重，先到的保留', () => {
+  const gitA = normalizeArtifactPath('/p/x.md', '/p');
+  const gitB = normalizeArtifactPath('/p/y.js', '/p');
+  const fcX = normalizeArtifactPath('x.md', '/p');
+  const merged = mergeArtifacts([{ ...gitA, kind: 'add', src: 'git' }], [{ ...fcX, kind: 'add', src: 'fc' }, { ...gitB, kind: 'add', src: 'fc' }]);
+  assert.deepEqual(merged.map((x) => x.rel).sort(), ['x.md', 'y.js']);
+  assert.equal(merged.find((x) => x.rel === 'x.md').src, 'git');
+  assert.deepEqual(mergeArtifacts(null, null), []);
+});
+
+test('pushArtifactTurn：新在前、同 turnId 去重、最多 60 回合', () => {
+  let list = [];
+  for (let i = 0; i < 70; i++) list = pushArtifactTurn(list, { turnId: 't' + i, at: i, paths: ['/p/x.md'] });
+  assert.equal(list.length, ARTIFACT_TURNS_MAX);
+  assert.equal(list[0].turnId, 't69');
+  assert.equal(list[59].turnId, 't10');
+  list = pushArtifactTurn(list, { turnId: 't50', at: 999, paths: ['/p/y.js'] });
+  assert.equal(list.length, 60);
+  assert.equal(list[0].turnId, 't50');
+  assert.equal(list[0].paths[0], '/p/y.js');
+  assert.equal(list.filter((x) => x.turnId === 't50').length, 1);
+  assert.deepEqual(pushArtifactTurn(null, { turnId: 'a', paths: [] }), [{ turnId: 'a', at: 0, paths: [] }]);
+});
+
+test('parseArtifactTurns：坏数据退化为空，serialize 可回读', () => {
+  assert.deepEqual(parseArtifactTurns('not json'), []);
+  assert.deepEqual(parseArtifactTurns(null), []);
+  assert.deepEqual(parseArtifactTurns('{}'), []);
+  assert.deepEqual(parseArtifactTurns('[{"turnId":"t1","at":1,"paths":["/a"]},{},null]'),
+    [{ turnId: 't1', at: 1, paths: ['/a'] }]);
+  const list = [{ turnId: 't1', at: 5, paths: ['/a', '/b'] }];
+  assert.deepEqual(parseArtifactTurns(serializeArtifactTurns(list)), list);
 });
