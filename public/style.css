@@ -461,6 +461,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   max-width: 900px;
   margin: 0 auto 18px;
   animation: rise 0.18s ease-out;
+  /* 长会话（30 轮以上、两万节点）里，每次按键的布局都要把整段历史重排一遍，
+     实测 108ms/键。视口外的条目交给浏览器跳过样式/布局/绘制后回到 ~18ms/键。
+     72px 是本项目条目的平均高度，首次进入视口后自动换成真实高度。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 
 .history-more {
@@ -814,6 +819,10 @@ pre.out {
   border: none;
   outline: none;
   background: transparent;
+  /* Chrome 123+ 原生按内容撑高；不再逐键用 JS 读 scrollHeight 强制整页布局，
+     长会话里那是打字卡顿的主因（40 次按键曾累计 9.7 秒 layout）。 */
+  field-sizing: content;
+  overflow-y: auto;
   min-height: 26px;
   max-height: 200px;
   padding: 4px 6px 10px;
@@ -1859,36 +1868,33 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .dd-item-desc { font-size: 11.5px; line-height: 1.4; color: var(--muted-2); }
 .dd-empty { padding: 10px; font-size: 12px; color: var(--muted); }
 
-/* 分支选择：输入框上方右侧，仅当前工作区是 Git 仓库时显示 */
+/* 分支选择：输入框底栏、权限之后，仅当前工作区是 Git 仓库时显示 */
 .branch-bar {
   display: flex;
   justify-content: flex-start;
   align-items: center;
-  min-height: 26px;
-  margin: 0 0 6px 2px;
+  min-width: 0;
+  margin: 0;
 }
 .branch-bar[hidden] { display: none; }
 .branch-dd[hidden] { display: none; }
 .branch-ro[hidden] { display: none; }
-.branch-dd .dd-trigger { height: 26px; padding: 0 6px 0 7px; font-size: 12.5px; }
+.branch-dd .dd-trigger { height: 28px; padding: 0 6px 0 7px; font-size: 12.5px; }
 .branch-dd .dd-label { max-width: 220px; }
 .branch-dd .dd-menu { left: 0; right: auto; }
 .branch-ro {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 4px;
+  min-width: 0;
   max-width: 280px;
-  border: 1px solid var(--border-soft);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
   color: var(--muted-2);
   font-size: 12.5px;
 }
 .branch-ro .branch-ico { width: 13px; height: 13px; flex: none; }
 .branch-ro-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-theme="light"] .branch-ro { background: #fff; border-color: #d9dfe6; }
 
 /* risk confirmation (full access) */
 .risk {

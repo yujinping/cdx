@@ -5000,17 +5000,39 @@ function showRailPreview(index, mark) {
   });
 }
 
+let jumpSeq = 0;
 function jumpToTurn(index) {
   const g = turnGroups()[index];
   const box = $('#messages');
   if (!g || !box) return;
   const el = railNode(g.itemId);
   if (!el) return;
-  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
+  const seq = ++jumpSeq;
+  const targetTop = () => el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  box.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' });
+  box.scrollTo({ top: targetTop(), behavior: reduce ? 'auto' : 'smooth' });
   state.nearBottom = false;
   hideRailPreview();
+  // 条目用了 content-visibility：滚动前，视口外历史按估算高度占位，
+  // 进入视口后才换成真实高度，落点会偏几百像素，且要布局稳定几次。
+  // 滚动落定后连续回测对齐，偏差归零即停。
+  let n = 0;
+  const align = () => {
+    if (seq !== jumpSeq || state.nearBottom) return;
+    const want = targetTop();
+    if (Math.abs(want - box.scrollTop) > 2) box.scrollTop = want;
+    if (++n < 4) setTimeout(align, 120);
+  };
+  let started = false;
+  const settle = () => {
+    if (started) return;
+    started = true;
+    box.removeEventListener('scrollend', settle);
+    if (seq !== jumpSeq) return;
+    align();
+  };
+  box.addEventListener('scrollend', settle, { once: true });
+  setTimeout(settle, reduce ? 100 : 900);
 }
 
 function initTurnRail() {
@@ -5083,11 +5105,25 @@ const saveDraft = debounce(() => {
   else LS.del('draft:' + threadKey());
 }, 250);
 
+// Chrome 123+ 支持 CSS field-sizing: content，输入框高度由浏览器自己维护；
+// 这时 JS 每敲一个字都写 height 再读 scrollHeight，会强制整页同步布局，
+// 长会话（上千条消息）下单次就上百毫秒，表现为“键已按下、字迟迟不出现”。
+const nativeAutosize = (() => {
+  try { return CSS.supports('field-sizing', 'content'); } catch { return false; }
+})();
+
+let autosizeRaf = 0;
 function autosize() {
-  const t = $('#input');
-  if (!t) return;
-  t.style.height = 'auto';
-  t.style.height = Math.min(t.scrollHeight, 200) + 'px';
+  if (nativeAutosize) return;
+  // 旧浏览器兜底：同一帧内多次调用合并成一次布局，而不是每次按键都量一遍。
+  if (autosizeRaf) return;
+  autosizeRaf = requestAnimationFrame(() => {
+    autosizeRaf = 0;
+    const t = $('#input');
+    if (!t) return;
+    t.style.height = 'auto';
+    t.style.height = Math.min(t.scrollHeight, 200) + 'px';
+  });
 }
 
 function paintAttachments() {
