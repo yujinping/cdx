@@ -4356,10 +4356,17 @@ function artifactGlyph(kind) {
 function artifactRowHtml(a) {
   const kind = previewKindOf(a.abs);
   const name = a.base || a.rel || a.abs;
-  return `<button type="button" class="ap-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}" title="${esc(a.abs)}">
-    <span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span>
-    <span class="ap-row-name">${esc(name)}</span>
-    <span class="ap-row-rel">${esc(a.rel || '')}</span></button>`;
+  // 工作区内复制相对路径，工作区外没有相对路径可给，退回绝对路径
+  const copy = a.outside ? a.abs : (a.rel || a.abs);
+  return `<div class="ap-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}">
+    <button type="button" class="ap-open" data-path="${esc(a.abs)}" title="${esc('在右栏打开 ' + (a.rel || a.abs))}">
+      <span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span>
+      <span class="ap-row-name">${esc(name)}</span>
+    </button>
+    <button type="button" class="ap-copy" data-copy="${esc(copy)}" title="${esc('点击复制路径 ' + copy)}">
+      <span class="ap-row-rel">${esc(a.outside ? a.abs : (a.rel || a.abs))}</span>
+    </button>
+  </div>`;
 }
 
 /** 会话内去重后的产物总数：tab 上的数字与是否出现 tab 都用它。 */
@@ -4411,8 +4418,15 @@ function bindArtifactView() {
   const box = $('#artifact-view');
   if (!box) return;
   box.addEventListener('click', (e) => {
-    const row = e.target.closest('.ap-row');
-    if (row && row.dataset.path) openArtifact(row.dataset.path);
+    const copy = e.target.closest('.ap-copy');
+    if (copy) {
+      const text = copy.dataset.copy || '';
+      if (!text) return;
+      copyText(text).then(() => toast(`已复制路径：${text}`)).catch(() => toast('复制失败', 4000));
+      return;
+    }
+    const open = e.target.closest('.ap-open');
+    if (open && open.dataset.path) openArtifact(open.dataset.path);
   });
   box.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('.ap-row');

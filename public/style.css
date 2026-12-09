@@ -2463,41 +2463,53 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
   padding: 18px 20px 24px calc(20px + var(--turn-rail-w));
 }
 .artifact-view[hidden] { display: none; }
-.artifact-view > .ap-group { max-width: 900px; margin: 0 auto 18px; }
+.artifact-view > .ap-group { max-width: 900px; margin: 0 auto 22px; }
+.artifact-view > .ap-group + .ap-group { margin-top: 6px; }
 .ap-group-head {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font: 11.5px var(--mono);
   font-weight: 500;
   color: var(--muted-2);
 }
 .ap-sub { margin: 8px 0 2px; font-size: 11px; color: var(--muted-2); }
+/* 一行两段：上面文件名（点开预览），下面相对路径（点击复制） */
 .ap-row {
+  width: 100%;
+  padding: 6px 8px 7px;
+  border-radius: 8px;
+}
+.ap-row + .ap-row { margin-top: 2px; }
+.ap-row:hover { background: var(--panel-2); }
+.ap-open {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 0;
   border: none;
-  border-radius: 8px;
   background: transparent;
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
-.ap-row:hover { background: var(--panel-2); }
-.ap-row:focus-visible { outline: none; box-shadow: var(--ring); }
-.ap-row-name { font-family: var(--mono); white-space: nowrap; }
-.ap-row-rel {
-  flex: 1;
-  min-width: 0;
-  text-align: right;
-  font: 11px var(--mono);
+.ap-open:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 4px; }
+.ap-row-name { font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-copy {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 0 0 0 20px;
+  border: none;
+  background: transparent;
   color: var(--muted-2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font: 11px/1.5 var(--mono);
+  text-align: left;
+  cursor: copy;
 }
+.ap-copy:hover { color: var(--text); text-decoration: underline; }
+.ap-copy:focus-visible { outline: none; box-shadow: var(--ring); border-radius: 4px; }
+.ap-row-rel { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ap-empty { color: var(--muted-2); font-size: 12.5px; padding: 10px 2px; }
 .ap-hint { max-width: 900px; margin: 0 auto; font-size: 11px; color: var(--muted-2); }
 
