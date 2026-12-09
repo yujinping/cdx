@@ -268,13 +268,8 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 }
 
 .ws-row:hover { background: var(--panel-2); }
-.ws-row.active {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.07);
-  color: var(--text);
-}
-
-.ws-row.active .ws-name { color: var(--text); font-weight: 600; }
+/* 工作区分组行不做常驻高亮：只保留「当前会话」那一行，
+   否则一进会话就有两块高亮互相争。分组行靠 hover 给反馈。 */
 
 .ws-caret {
   flex: none;
@@ -2606,8 +2601,7 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
 :root[data-theme="light"] .add-btn { background: #f0f3f6; color: #5f6873; }
 :root[data-theme="light"] .add-btn:hover { background: #e6eaef; color: #1b2027; }
 :root[data-theme="light"] .sopt select { color: #3b444f; }
-:root[data-theme="light"] .thread-item.active,
-:root[data-theme="light"] .ws-row.active { background: #eceff3; border-color: #d5dbe2; }
+:root[data-theme="light"] .thread-item.active { background: #eceff3; border-color: #d5dbe2; }
 :root[data-theme="light"] .badge { background: #fff; }
 :root[data-theme="light"] .modal,
 :root[data-theme="light"] .risk { background: #fff; }
