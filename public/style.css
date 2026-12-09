@@ -2361,7 +2361,8 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   gap: 6px;
   min-width: 0;
   max-width: 900px;
-  margin: 0 auto 6px;
+  /* 收一行行高就够：上 6px、下 2px（原来上 10 下 6，手机上像多出一条空白带） */
+  margin: -4px auto 2px;
 }
 .branch-bar[hidden] { display: none; }
 .branch-dd[hidden] { display: none; }
