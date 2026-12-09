@@ -201,6 +201,60 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 	return out, hidden
 }
 
+// ---------------------------------------------------------------- settings
+
+// AppSettings holds the switches cdx owns itself. They live in the state dir
+// instead of localStorage so every tab, browser and the server-side listing
+// helpers agree on one value for the whole workspace.
+type AppSettings struct {
+	GitIgnoreFilter bool `json:"gitIgnoreFilter"`
+}
+
+func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settings.json") }
+
+// LoadSettings reads settings.json. A missing file, an unparsable one or a
+// missing key all mean "defaults", and the default is gitignore filtering on.
+func (s *Store) LoadSettings() AppSettings {
+	st := AppSettings{GitIgnoreFilter: true}
+	raw, err := os.ReadFile(s.settingsFile())
+	if err != nil {
+		return st
+	}
+	var parsed struct {
+		GitIgnoreFilter *bool `json:"gitIgnoreFilter"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return st
+	}
+	if parsed.GitIgnoreFilter != nil {
+		st.GitIgnoreFilter = *parsed.GitIgnoreFilter
+	}
+	return st
+}
+
+func (s *Store) SaveSettings(st AppSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureDir()
+	payload, err := json.MarshalIndent(map[string]any{
+		"version":         1,
+		"gitIgnoreFilter": st.GitIgnoreFilter,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", s.settingsFile(), os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, s.settingsFile()); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------- audit
 
 func (s *Store) Audit(kind string, fields map[string]any) {
@@ -297,8 +351,10 @@ type DirEntry struct {
 }
 
 // ListDirs returns the directory/file entries of one directory for the picker
-// and the right-hand file tree.
-func (s *Store) ListDirs(raw string, withFiles bool) (map[string]any, error) {
+// and the right-hand file tree. hideIgnored drops entries git would ignore; it
+// only applies to the tree (which lists files) so the picker can still walk
+// into any folder.
+func (s *Store) ListDirs(raw string, withFiles, hideIgnored bool) (map[string]any, error) {
 	p := NormalizePath(raw, s.Home)
 	st, err := os.Stat(p)
 	if err != nil {
@@ -338,6 +394,9 @@ func (s *Store) ListDirs(raw string, withFiles bool) (map[string]any, error) {
 			Name: name, Path: filepath.Join(p, name),
 			Hidden: strings.HasPrefix(name, "."), Type: typ,
 		})
+	}
+	if hideIgnored {
+		all = dropIgnored(p, all)
 	}
 	sort.SliceStable(all, func(i, j int) bool {
 		a, b := all[i], all[j]

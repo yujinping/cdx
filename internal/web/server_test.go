@@ -875,3 +875,110 @@ func TestCostConfigAndApply(t *testing.T) {
 	}
 	res.Body.Close()
 }
+
+func entryNames(t *testing.T, res *http.Response) []string {
+	t.Helper()
+	j := decode(t, res)
+	raw, _ := j["entries"].([]any)
+	names := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if m, ok := item.(map[string]any); ok {
+			names = append(names, fmt.Sprint(m["name"]))
+		}
+	}
+	return names
+}
+
+func hasName(names []string, want string) bool {
+	for _, n := range names {
+		if n == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestGitIgnoreFilter(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	_, ts, state := newServer(t)
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("secret/\n*.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"secret", "src"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"secret/a.txt", "src/main.go", "debug.log", "README.md"} {
+		if err := os.WriteFile(filepath.Join(repo, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fsPath := "/api/fs?files=1&path=" + url.QueryEscape(repo)
+
+	// 默认开启：被忽略的文件夹和文件都不出现。
+	names := entryNames(t, request(t, ts, "GET", fsPath, nil, nil))
+	if hasName(names, "secret") || hasName(names, "debug.log") {
+		t.Fatalf("默认应隐藏被忽略项，实际 %v", names)
+	}
+	if !hasName(names, "src") || !hasName(names, "README.md") {
+		t.Fatalf("未忽略项应保留，实际 %v", names)
+	}
+
+	// 默认值也要能从 /api/settings 读到。
+	j := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ := j["settings"].(map[string]any)
+	if settings["gitIgnoreFilter"] != true {
+		t.Fatalf("默认 gitIgnoreFilter = %v", settings["gitIgnoreFilter"])
+	}
+
+	// 目录选择器（不带 files=1）不过滤，否则选不到被忽略的目录。
+	pick := decode(t, request(t, ts, "GET", "/api/fs?path="+url.QueryEscape(repo), nil, nil))
+	dirs, _ := pick["dirs"].([]any)
+	found := false
+	for _, d := range dirs {
+		if m, ok := d.(map[string]any); ok && m["name"] == "secret" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("目录选择器不应过滤，实际 %v", dirs)
+	}
+
+	// 关掉开关后回到不过滤的列表，并且写进状态目录。
+	saved := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"gitIgnoreFilter": false}, nil))
+	if saved["ok"] != true {
+		t.Fatalf("保存失败：%v", saved)
+	}
+	if _, err := os.Stat(filepath.Join(state, "settings.json")); err != nil {
+		t.Fatalf("settings.json 未落盘：%v", err)
+	}
+	names = entryNames(t, request(t, ts, "GET", fsPath, nil, nil))
+	if !hasName(names, "secret") || !hasName(names, "debug.log") {
+		t.Fatalf("关闭后应显示全部，实际 %v", names)
+	}
+
+	// 重新读也应该是关闭状态（服务端持久化，不是 localStorage）。
+	j = decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ = j["settings"].(map[string]any)
+	if settings["gitIgnoreFilter"] != false {
+		t.Fatalf("持久化后 gitIgnoreFilter = %v", settings["gitIgnoreFilter"])
+	}
+
+	// 非 git 目录不受影响。
+	plain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(plain, "app.log"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	names = entryNames(t, request(t, ts, "GET", "/api/fs?files=1&path="+url.QueryEscape(plain), nil, nil))
+	if !hasName(names, "app.log") {
+		t.Fatalf("非 git 目录应显示全部，实际 %v", names)
+	}
+}

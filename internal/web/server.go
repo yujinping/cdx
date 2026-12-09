@@ -270,6 +270,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleCostApply(w, r)
 	case p == "/api/workspaces" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
 		s.handleWorkspaces(w, r)
+	case p == "/api/settings" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.handleSettings(w, r)
 	case r.Method == http.MethodGet && p == "/api/threads":
 		s.handleThreads(w, r)
 	case r.Method == http.MethodGet && p == "/api/thread-usage":
@@ -636,12 +638,47 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = s.store.Home
 	}
-	res, err := s.store.ListDirs(target, r.URL.Query().Get("files") == "1")
+	withFiles := r.URL.Query().Get("files") == "1"
+	// 只过滤右栏文件树；目录选择器要能走进任何文件夹，被忽略的也算。
+	hideIgnored := withFiles && s.store.LoadSettings().GitIgnoreFilter
+	res, err := s.store.ListDirs(target, withFiles, hideIgnored)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "打不开 " + target + "：" + err.Error()}})
 		return
 	}
 	sendJSON(w, 200, mergeOK(res))
+}
+
+// handleSettings 读写 cdx 自己的开关。值存在状态目录里，整个工作区一份，
+// 所以所有标签页、所有浏览器看到的都是同一个值。
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		sendJSON(w, 200, map[string]any{"ok": true, "settings": s.store.LoadSettings()})
+		return
+	}
+	body, err := readJSONBody(r, 8<<10)
+	if err != nil {
+		fail(w, statusOf(err), err.Error())
+		return
+	}
+	raw, ok := body["gitIgnoreFilter"]
+	if !ok {
+		fail(w, 400, "缺少 gitIgnoreFilter")
+		return
+	}
+	var on bool
+	if err := json.Unmarshal(raw, &on); err != nil {
+		fail(w, 400, "gitIgnoreFilter 必须是布尔值")
+		return
+	}
+	st := s.store.LoadSettings()
+	st.GitIgnoreFilter = on
+	if err := s.store.SaveSettings(st); err != nil {
+		fail(w, 500, "保存设置失败："+err.Error())
+		return
+	}
+	s.store.Audit("settings.update", map[string]any{"gitIgnoreFilter": on})
+	sendJSON(w, 200, map[string]any{"ok": true, "settings": st})
 }
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {

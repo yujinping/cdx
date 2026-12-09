@@ -3669,9 +3669,36 @@ function moneyVisible() {
   return LS.get('show-money', false) === true;
 }
 
+// .gitignore 过滤是服务端开关：值存在 cdx 状态目录里，整个工作区只有一份，
+// 所有标签页/浏览器共用，所以不能放 localStorage。默认开启。
+function gitIgnoreFilterOn() {
+  return state.settings?.gitIgnoreFilter !== false;
+}
+
+async function loadSettings() {
+  try {
+    const j = await api('/api/settings');
+    if (j.ok && j.settings) state.settings = j.settings;
+  } catch (err) {
+    // 读取失败就按默认值显示：过滤仍然默认开启。
+  }
+  return state.settings;
+}
+
+async function saveGitIgnoreFilter(on) {
+  const j = await api('/api/settings', { gitIgnoreFilter: !!on });
+  if (!j.ok) throw new Error(j.error?.message || '保存设置失败');
+  state.settings = j.settings || { ...(state.settings || {}), gitIgnoreFilter: !!on };
+  // 过滤在服务端做，缓存里还是旧列表，必须丢掉重拉。
+  await refreshFileTree(state.cwd, { force: true });
+  return state.settings;
+}
+
 function syncSettingsUi() {
   const box = $('#settings-money');
   if (box) box.checked = moneyVisible();
+  const gi = $('#settings-gitignore');
+  if (gi) gi.checked = gitIgnoreFilterOn();
   paintCost();
 }
 
@@ -3712,6 +3739,8 @@ function openSettings(tab = 'general') {
     costPanel.error = '';
   }
   syncSettingsUi();
+  // 服务端开关以服务端为准，打开面板时拉一次，避免多标签页显示过期状态。
+  loadSettings().then(syncSettingsUi).catch(() => {});
   modal.hidden = false;
   switchSettingsTab(tab);
   // Focus the container, not a button: Safari treats script focus as
@@ -6159,6 +6188,13 @@ function wireUI() {
   $('#settings-money')?.addEventListener('change', (e) => {
     LS.set('show-money', !!e.target.checked);
     paintCost();
+  });
+  $('#settings-gitignore')?.addEventListener('change', (e) => {
+    const box = e.target;
+    saveGitIgnoreFilter(box.checked).catch((err) => {
+      box.checked = gitIgnoreFilterOn();
+      toast(err.message || '保存设置失败');
+    });
   });
   // 另一个标签页改了设置，这边同步。
   window.addEventListener('storage', (e) => {
