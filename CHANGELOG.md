@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.2 — 2026-12-10
+
+### 修复
+
+- 手机端会话区不再允许横向滚动：上下滑动时不会再冒出左右滚动条、内容也不会左右晃
+  - `#messages` 只有 `overflow-y: auto` 时，`overflow-x` 会被算成 `auto`，于是整列变成一个可横向滚动的区域；现在显式 `overflow-x: hidden` + `overscroll-behavior-x: none`
+  - `html, body` 加 `overflow-x: hidden`：任何元素溢出都不再能拖动整页
+  - `diff-wrap` / `table-wrap` / `code-block-inner` 加 `overscroll-behavior-x: contain`：这些本来就要横向滚的容器不再把手势传递给会话区（iOS 上「纵向滑动带偏横向」的典型原因）
+- 代码块、diff、表格仍保留各自内部的横向滚动，长行不会被裁掉
+
 ## 0.12.1 — 2026-12-10
 
 ### 修复

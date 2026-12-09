@@ -52,6 +52,8 @@
 html, body {
   margin: 0;
   height: 100%;
+  /* 手机纵向滑动时不要被任何溢出元素带出左右滚动 */
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--text);
   font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue",
@@ -469,6 +471,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  /* 只纵向滚：横向内容各自由 diff / 代码块自己滚，不允许把整列带偏 */
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
   padding: 22px 20px 8px calc(20px + var(--turn-rail-w));
   /* 左侧多留出步骤条的宽度，让消息列的中心与输入框中心重合 */
   /* 不要用 smooth：流式输出时每次贴底都会被动画打断，滚动事件还会把
@@ -1927,13 +1932,14 @@ a:focus-visible {
 .md hr { border: none; border-top: 1px solid var(--border-soft); margin: 12px 0; }
 .md del { color: var(--muted-2); }
 .md .task { display: inline-flex; gap: 6px; align-items: baseline; }
-.md .table-wrap { overflow-x: auto; margin: 8px 0; }
+.md .table-wrap { overflow-x: auto; overscroll-behavior-x: contain; margin: 8px 0; }
 .md table { border-collapse: collapse; font-size: 12.5px; min-width: 50%; }
 .md th, .md td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; vertical-align: top; }
 .md th { background: var(--panel-2); color: var(--text); font-weight: 600; }
 .md code { font-family: var(--mono); }
 
 .code-block-inner {
+  overscroll-behavior-x: contain;
   position: relative;
   margin: 8px 0;
   border: 1px solid var(--border-soft);
@@ -1978,6 +1984,7 @@ pre.out.ansi { white-space: pre-wrap; word-break: break-word; }
 
 /* unified diff */
 .diff-wrap {
+  overscroll-behavior-x: contain;
   font: 12px/1.55 var(--mono);
   overflow-x: auto;
   background: var(--code-bg);
