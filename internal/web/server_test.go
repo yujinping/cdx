@@ -351,6 +351,66 @@ func TestRequireAuthDocument(t *testing.T) {
 	}
 }
 
+func TestThreadUsageFromRollout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	dir := filepath.Join(home, "sessions", "2026", "12", "09")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	threadID := "0199aaaa-bbbb-cccc-dddd-eeeeffff0000"
+	lines := []string{
+		`{"type":"session_meta","payload":{"id":"` + threadID + `"}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":900,"cached_input_tokens":800,"output_tokens":100,"total_tokens":1000},"last_token_usage":{"input_tokens":90,"cached_input_tokens":80,"output_tokens":10,"total_tokens":100},"model_context_window":950000}}}`,
+		`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1800,"cached_input_tokens":1600,"output_tokens":200,"total_tokens":2000},"last_token_usage":{"input_tokens":900,"cached_input_tokens":800,"output_tokens":100,"total_tokens":1000},"model_context_window":950000}}}`,
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"done"}}`,
+	}
+	path := filepath.Join(dir, "rollout-2026-12-09T10-00-00-"+threadID+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ts, _ := newServer(t)
+
+	res, err := http.Get(ts.URL + "/api/thread-usage?threadId=" + threadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 401 {
+		t.Fatalf("usage without auth = %d", res.StatusCode)
+	}
+
+	res = request(t, ts, "GET", "/api/thread-usage?threadId="+threadID, nil, map[string]string{"X-Auth-Token": "tok-123"})
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("usage status = %d", res.StatusCode)
+	}
+	var body struct {
+		OK    bool `json:"ok"`
+		Usage *struct {
+			Total struct {
+				TotalTokens       int64 `json:"totalTokens"`
+				InputTokens       int64 `json:"inputTokens"`
+				CachedInputTokens int64 `json:"cachedInputTokens"`
+			} `json:"total"`
+			ModelContextWindow int64 `json:"modelContextWindow"`
+		} `json:"usage"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.OK || body.Usage == nil {
+		t.Fatalf("usage body = %+v", body)
+	}
+	if body.Usage.Total.TotalTokens != 2000 || body.Usage.Total.CachedInputTokens != 1600 {
+		t.Fatalf("usage total = %+v", body.Usage.Total)
+	}
+	if body.Usage.ModelContextWindow != 950000 {
+		t.Fatalf("context window = %d", body.Usage.ModelContextWindow)
+	}
+}
+
 func TestSkillsList(t *testing.T) {
 	_, ts, _ := newServer(t)
 	res := request(t, ts, "GET", "/api/skills?cwd=/tmp", nil, nil)

@@ -61,6 +61,9 @@ type Server struct {
 
 	skillsMu sync.Mutex
 	skills   map[string]skillsCacheEntry
+
+	usageMu    sync.Mutex
+	usageCache map[string]usageCacheEntry
 }
 
 type skillsCacheEntry struct {
@@ -267,6 +270,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleWorkspaces(w, r)
 	case r.Method == http.MethodGet && p == "/api/threads":
 		s.handleThreads(w, r)
+	case r.Method == http.MethodGet && p == "/api/thread-usage":
+		s.handleThreadUsage(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/threads/"):
 		s.handleThreadAction(w, r)
 	case r.Method == http.MethodPost && p == "/api/rpc":

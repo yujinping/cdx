@@ -113,6 +113,8 @@ function otherTabBusy(threadId) {
   return true;
 }
 
+const HISTORY_PAGE_TURNS = 40;
+
 const state = {
   fatal: false,
   boot: null,
@@ -122,6 +124,9 @@ const state = {
   awaiting: false,
   items: new Map(),
   order: [],
+  historyTurns: [],
+  historyLimit: HISTORY_PAGE_TURNS,
+  historyStart: 0,
   pending: new Map(),
   threads: [],
   nextCursor: null,
@@ -1925,6 +1930,26 @@ async function fetchThreadHistory(threadId) {
   return turns;
 }
 
+// 会话用量平时靠 localStorage 缓存；换端口、换浏览器或清过站点数据后本地是
+// 空的，就会出现「有轮次、没有 token/缓存」。这里回退到服务端从 Codex 的会话
+// rollout 里还原的累计用量，只在比本地更新（token 更多）时覆盖。
+async function restoreUsageFromServer(id) {
+  try {
+    const r = await fetch(withBase('api/thread-usage?threadId=' + encodeURIComponent(id)), { credentials: 'same-origin' });
+    if (!r.ok) return;
+    const j = await r.json();
+    if (!j.ok || !j.usage || state.threadId !== id) return;
+    const cur = Number(state.usage?.total?.totalTokens || 0);
+    const next = Number(j.usage.total?.totalTokens || 0);
+    if (next <= cur) return;
+    state.usage = j.usage;
+    try { LS.set('usage:' + id, j.usage); } catch { /* 配额满时忽略 */ }
+    paintUsage();
+    paintCost();
+    paintStats();
+  } catch { /* 服务端不可用就保持现状 */ }
+}
+
 async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   let res;
   try {
@@ -1961,7 +1986,8 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   paintStats();
   applyResumeSettings(res, thread);
   paintCost();
-  rebuildFromThread(thread);
+  rebuildFromThread(thread, { resetWindow: true });
+  restoreUsageFromServer(id);
 
   const turns = thread.turns || res.turns || [];
   const activeTurn = [...turns].reverse().find((t) => t.status === 'inProgress');
@@ -1995,6 +2021,9 @@ function newThread(clearStorage = true) {
   state.title = '新对话';
   state.items.clear();
   state.order = [];
+  state.historyTurns = [];
+  state.historyLimit = HISTORY_PAGE_TURNS;
+  state.historyStart = 0;
   state.usage = null;
   state.turnCost = null;
   state.images = [];
@@ -2814,8 +2843,22 @@ function setChangeBadge(n) {
   badge.hidden = gitCount === 0;
 }
 
+function collectAllSessionChanges() {
+  const byId = new Map();
+  for (const turn of state.historyTurns || []) {
+    for (const it of turn.items || []) {
+      if (it?.id) byId.set(it.id, it);
+    }
+  }
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (it) byId.set(id, it);
+  }
+  return collectChanges([...byId.keys()], byId);
+}
+
 function renderSessionChanges(box, emptyText = '本会话还没有文件变更') {
-  const list = collectChanges(state.order, state.items);
+  const list = collectAllSessionChanges();
   setChangeBadge(list.length);
   if (!list.length) {
     box.innerHTML = `<div class="fp-empty">${esc(emptyText)}</div>`;
@@ -2861,12 +2904,16 @@ function gitRow(file, side) {
     </div>`;
 }
 
-let sessionSetCache = { order: null, items: null, set: new Set(), at: 0 };
+let sessionSetCache = { history: null, orderLen: -1, lastId: '', set: new Set(), at: 0 };
 function sessionPathSet() {
   const now = Date.now();
-  if (sessionSetCache.items === state.items && now - sessionSetCache.at < 500) return sessionSetCache.set;
-  const set = new Set(collectChanges(state.order, state.items).map((c) => c.path));
-  sessionSetCache = { items: state.items, set, at: now };
+  const lastId = state.order.length ? state.order[state.order.length - 1] : '';
+  if (sessionSetCache.history === state.historyTurns
+    && sessionSetCache.orderLen === state.order.length
+    && sessionSetCache.lastId === lastId
+    && now - sessionSetCache.at < 500) return sessionSetCache.set;
+  const set = new Set(collectAllSessionChanges().map((c) => c.path));
+  sessionSetCache = { history: state.historyTurns, orderLen: state.order.length, lastId, set, at: now };
   return set;
 }
 
@@ -3692,7 +3739,7 @@ async function handleThreadMenu(act) {
   }
   if (act === 'export-json') {
     const thread = id === state.threadId
-      ? { id, name: state.title, cwd: state.cwd, items: state.order.map((x) => state.items.get(x)).filter(Boolean) }
+      ? { id, name: state.title, cwd: state.cwd, items: await fullSessionItems(id) }
       : { id, items: [] };
     const blob = new Blob([JSON.stringify({ ...thread, exportedAt: new Date().toISOString() }, null, 2)], { type: 'application/json;charset=utf-8' });
     const a = document.createElement('a');
@@ -3842,10 +3889,27 @@ async function editAndResend(item) {
   }
 }
 
+// 会话窗口只渲染最近若干轮，导出/统计这类需要全量的能力必须另取完整历史；
+// 再把尚未落库的流式条目补在最后，避免导出时丢掉正在进行的回答。
+async function fullSessionItems(id) {
+  let turns = [];
+  try { turns = await fetchThreadHistory(id); } catch { turns = []; }
+  if (!turns.length) turns = state.historyTurns || [];
+  const items = turns.flatMap((t) => t.items || []);
+  if (id === state.threadId) {
+    const known = new Set(items.map((it) => it.id));
+    for (const itemId of state.order) {
+      const it = state.items.get(itemId);
+      if (it && !known.has(it.id)) items.push(it);
+    }
+  }
+  return items;
+}
+
 async function exportThread(id) {
   let thread;
   if (id === state.threadId) {
-    thread = { id, name: state.title, cwd: state.cwd, turns: [{ items: state.order.map((x) => state.items.get(x)).filter(Boolean) }] };
+    thread = { id, name: state.title, cwd: state.cwd, turns: [{ items: await fullSessionItems(id) }] };
   } else {
     const res = await rpc('thread/read', { threadId: id });
     thread = res.thread || {};
@@ -3912,22 +3976,50 @@ function updateEmpty() {
 function updateTurnCount() {
   const el = $('#stat-turns');
   if (!el) return;
-  const n = turnGroups().length;
+  const n = Math.max((state.historyTurns || []).length, turnGroups().length);
   el.hidden = n < 1;
   const text = el.querySelector('.stat-text');
   if (text) text.textContent = n >= 1 ? `${n} 轮` : '';
 }
 
-function rebuildFromThread(thread) {
+function syncHistoryTurns(turns, { reset = false } = {}) {
+  const next = Array.isArray(turns) ? turns : [];
+  const hadHistory = !!(state.historyTurns && state.historyTurns.length);
+  const prevLen = reset ? 0 : (state.historyTurns || []).length;
+  const grew = next.length - prevLen;
+  state.historyTurns = next;
+  if (reset || !hadHistory || !state.historyLimit) state.historyLimit = HISTORY_PAGE_TURNS;
+  else if (grew > 0) state.historyLimit += grew;
+  state.historyStart = Math.max(0, next.length - state.historyLimit);
+}
+
+function windowedTurns() {
+  const turns = state.historyTurns || [];
+  const start = state.historyStart || 0;
+  const out = [];
+  for (let ti = start; ti < turns.length; ti++) {
+    out.push({ turn: turns[ti], prevTurnId: ti > 0 ? turns[ti - 1].id : null });
+  }
+  return out;
+}
+
+function loadEarlierHtml() {
+  const n = Math.min(HISTORY_PAGE_TURNS, state.historyStart);
+  return `<div class="history-more"><button type="button" class="btn" data-load-earlier>加载更早的 ${n} 轮</button></div>`;
+}
+
+function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false } = {}) {
   state.mergeSig = '';
+  const box = $('#messages');
+  const beforeHeight = preserveScroll && box ? box.scrollHeight : 0;
+  const beforeTop = preserveScroll && box ? box.scrollTop : 0;
+  syncHistoryTurns(thread.turns || [], { reset: resetWindow });
   rebuilding = true;
   state.items.clear();
   state.order = [];
-  $('#messages').innerHTML = '';
-  const turns = thread.turns || [];
-  for (let ti = 0; ti < turns.length; ti++) {
-    const turn = turns[ti];
-    const prevTurnId = ti > 0 ? turns[ti - 1].id : null;
+  if (box) box.innerHTML = '';
+  if (state.historyStart > 0 && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
+  for (const { turn, prevTurnId } of windowedTurns()) {
     for (const item of turn.items || []) {
       upsertItem(item, { final: item.status !== 'inProgress' });
       // Remember where this item sits so "编辑并重发" can fork just before it.
@@ -3938,9 +4030,16 @@ function rebuildFromThread(thread) {
   rebuilding = false;
   updateEmpty();
   updateTurnCount();
-  // 历史消息重建后直接贴底，避免刷新后停在顶部。
-  state.nearBottom = true;
-  scrollToBottom(true);
+  if (preserveScroll && box) {
+    state.nearBottom = false;
+    box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
+    updateLatest();
+  } else {
+    // 历史消息重建后直接贴底，避免刷新后停在顶部。
+    state.nearBottom = true;
+    scrollToBottom(true);
+  }
+  invalidateRailPositions();
   scheduleRailRender();
   if (fp.open) scheduleChangesRefresh();
 }
@@ -3950,11 +4049,9 @@ function rebuildFromThread(thread) {
 // turn: history supplies the missing items, while in-flight streamed items that
 // are not persisted yet stay visible at the end.
 function mergeFromThread(thread) {
-  const turns = thread.turns || [];
+  syncHistoryTurns(thread.turns || []);
   const history = [];
-  for (let ti = 0; ti < turns.length; ti++) {
-    const turn = turns[ti];
-    const prevTurnId = ti > 0 ? turns[ti - 1].id : null;
+  for (const { turn, prevTurnId } of windowedTurns()) {
     for (const item of turn.items || []) history.push({ item, turn, prevTurnId });
   }
   if (!history.length) return;
@@ -3996,6 +4093,7 @@ function mergeFromThread(thread) {
   state.items.clear();
   state.order = [];
   $('#messages').innerHTML = '';
+  if (state.historyStart > 0) $('#messages').insertAdjacentHTML('beforeend', loadEarlierHtml());
   for (const { item, turn, prevTurnId } of history) {
     upsertItem(item, { final: item.status !== 'inProgress' });
     const stored = state.items.get(item.id);
@@ -4022,6 +4120,7 @@ function mergeFromThread(thread) {
   rebuilding = false;
   updateEmpty();
   updateTurnCount();
+  invalidateRailPositions();
   scheduleRailRender();
   if (fp.open) scheduleChangesRefresh();
 }
@@ -4115,6 +4214,28 @@ function schedulePaint(it) {
   paintTimers.set(it.id, t);
 }
 
+function writeStreamingText(el, text) {
+  const prev = el._text || '';
+  if (text === prev) return;
+  if (prev && text.startsWith(prev) && el._streamNode && el._streamNode.parentNode === el) {
+    el._streamNode.appendData(text.slice(prev.length));
+  } else {
+    el.textContent = text;
+    el._streamNode = el.firstChild;
+  }
+  el._text = text;
+}
+
+function fillFileDiff(row) {
+  if (!row || row.dataset.diffRendered === '1') return;
+  const it = state.items.get(row.dataset.item);
+  const c = it?.changes?.[Number(row.dataset.ci)];
+  const wrap = row.querySelector('.diff-wrap');
+  if (!wrap) return;
+  wrap.innerHTML = renderDiff(c?.diff || '');
+  row.dataset.diffRendered = '1';
+}
+
 function paintItem(it, force = false) {
   const node = $(`#messages .item[data-id="${cssEsc(it.id)}"]`);
   if (!node) return;
@@ -4136,14 +4257,18 @@ function paintItem(it, force = false) {
         body = node.querySelector('.msg-body');
       }
       if (it._streaming) {
-        // 流式阶段只换 textContent：不解析 HTML、不重建卡片，长回答也不会 O(n²) 卡顿
+        // 流式阶段只向同一个文本节点追加尾巴，避免整段重写造成 O(n²) 文本布局。
         body.classList.add('streaming');
-        if (body._text !== text) { body.textContent = text; body._text = text; }
-      } else if (body._text !== text || body.classList.contains('streaming')) {
+        writeStreamingText(body, text);
+      } else {
+        const wasStreaming = body.classList.contains('streaming');
         body.classList.remove('streaming');
-        body.innerHTML = renderMarkdown(text);
-        linkifyFileRefs(body);
-        body._text = text;
+        if (body._text !== text || wasStreaming) {
+          body.innerHTML = renderMarkdown(text);
+          linkifyFileRefs(body);
+          body._text = text;
+          body._streamNode = null;
+        }
       }
       break;
     }
@@ -4213,15 +4338,16 @@ function paintItem(it, force = false) {
       const rows = changes.map((c, i) => {
         const kind = typeof c.kind === 'string' ? c.kind : (c.kind?.type || 'update');
         const open = isOpen(it.id + ':' + i, changes.length <= 2);
-        return `<details class="file-row" ${open ? 'open' : ''} data-id="${esc(it.id)}:${i}" data-path="${esc(c.path || '')}">
+        return `<details class="file-row" ${open ? 'open' : ''} data-id="${esc(it.id)}:${i}" data-item="${esc(it.id)}" data-ci="${i}" data-path="${esc(c.path || '')}">
           <summary><span class="pill">${esc(kind)}</span><span class="file-name">${esc(c.path || '')}</span></summary>
-          <div class="diff-wrap">${renderDiff(c.diff || '')}</div>
+          <div class="diff-wrap"></div>
         </details>`;
       }).join('');
       node.innerHTML = `<div class="card">
         <div class="card-head"><span class="pill ${cls}">${esc(st === 'inProgress' ? '写入中' : st === 'completed' ? '已写入' : st)}</span><span class="grow">${changes.length} 个文件改动</span></div>
         ${rows || '<div class="tool-body">没有拿到改动内容</div>'}
       </div>`;
+      for (const row of node.querySelectorAll('details.file-row[open]')) fillFileDiff(row);
       break;
     }
     case 'plan': {
@@ -4708,12 +4834,14 @@ function updateStatus() {
 function scrollToBottom(force = false) {
   const box = $('#messages');
   if (!box) return;
+  let dist = null;
   if (force || state.nearBottom) {
-    // 显式 behavior:auto，避免全局 smooth 让滚动动画追不上流式增量。
-    box.scrollTo({ top: box.scrollHeight, behavior: 'auto' });
+    // 直接赋 scrollTop，配合下面的已知距离，避免读完 scrollHeight 后又读一遍。
+    box.scrollTop = box.scrollHeight;
     state.nearBottom = true;
+    dist = 0;
   }
-  updateLatest();
+  updateLatest(dist);
 }
 
 let lastScrollAt = 0;
@@ -4733,11 +4861,11 @@ function scheduleScroll() {
   }, 160);
 }
 
-function updateLatest() {
+function updateLatest(dist = null) {
   const box = $('#messages');
   const btn = $('#btn-latest');
   if (!box || !btn) return;
-  const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
+  if (dist == null) dist = box.scrollHeight - box.scrollTop - box.clientHeight;
   btn.hidden = dist < 160 || state.order.length === 0;
 }
 
@@ -4748,6 +4876,11 @@ let railSig = '';
 let railActive = -1;
 let railRaf = 0;
 let railActiveRaf = 0;
+let railTops = { sig: '', tops: [] };
+
+function invalidateRailPositions() {
+  railTops = { sig: '', tops: [] };
+}
 
 function turnGroups() {
   const groups = [];
@@ -4785,6 +4918,7 @@ function renderTurnRail() {
     track.innerHTML = '';
     railSig = '';
     railActive = -1;
+    invalidateRailPositions();
     hideRailPreview();
     return;
   }
@@ -4792,6 +4926,7 @@ function renderTurnRail() {
   if (sig !== railSig) {
     railSig = sig;
     railActive = -1;
+    invalidateRailPositions();
     track.innerHTML = groups.map((g, i) => {
       const label = `跳到第 ${i + 1} 轮：${(g.title || '空消息').slice(0, 60)}`;
       return `<button type="button" class="rail-mark" data-i="${i}" aria-label="${esc(label)}" aria-current="false"></button>`;
@@ -4814,15 +4949,24 @@ function updateRailActive() {
   if (!track || !box || !track.children.length) return;
   const groups = turnGroups();
   const st = box.scrollTop;
-  const top = box.getBoundingClientRect().top;
-  let active = 0;
-  for (let i = 0; i < groups.length; i++) {
-    const el = railNode(groups[i].itemId);
-    if (!el) continue;
-    const rel = el.getBoundingClientRect().top - top + st;
-    if (rel <= st + 140) active = i;
+  const sig = groups.map((g) => g.itemId).join('|');
+  if (railTops.sig !== sig) {
+    const base = box.getBoundingClientRect().top - st;
+    railTops = {
+      sig,
+      tops: groups.map((g) => {
+        const el = railNode(g.itemId);
+        return el ? el.getBoundingClientRect().top - base : 0;
+      }),
+    };
   }
-  if (box.scrollHeight - st - box.clientHeight < 60) active = groups.length - 1;
+  let active = 0;
+  const probe = st + 140;
+  for (let i = 0; i < railTops.tops.length; i++) {
+    if (railTops.tops[i] <= probe) active = i;
+    else break;
+  }
+  if (state.nearBottom) active = groups.length - 1;
   if (active === railActive) return;
   railActive = active;
   for (let i = 0; i < track.children.length; i++) {
@@ -4891,7 +5035,7 @@ function initTurnRail() {
     if (m) jumpToTurn(Number(m.dataset.i));
   });
   box.addEventListener('scroll', scheduleRailActive, { passive: true });
-  window.addEventListener('resize', scheduleRailRender);
+  window.addEventListener('resize', () => { invalidateRailPositions(); scheduleRailRender(); });
   if ('ResizeObserver' in window) new ResizeObserver(() => scheduleRailRender()).observe(box);
 }
 
@@ -6079,6 +6223,14 @@ function wireUI() {
   // messages
   const messages = $('#messages');
   messages.addEventListener('click', (e) => {
+    const earlier = e.target.closest('[data-load-earlier]');
+    if (earlier) {
+      if (state.running) { toast('等当前回合结束再加载更早的消息'); return; }
+      state.historyLimit = (state.historyLimit || HISTORY_PAGE_TURNS) + HISTORY_PAGE_TURNS;
+      rebuildFromThread({ turns: state.historyTurns }, { preserveScroll: true });
+      invalidateRailPositions();
+      return;
+    }
     const chip = e.target.closest('[data-prompt]');
     if (chip) {
       $('#input').value = chip.dataset.prompt;
@@ -6090,6 +6242,7 @@ function wireUI() {
     if (toggle) {
       const id = toggle.dataset.id;
       openState.set(id, !isOpen(id, false));
+      invalidateRailPositions();
       const it = state.items.get(id);
       if (it) paintItem(it, true);
       return;
@@ -6098,6 +6251,7 @@ function wireUI() {
     if (cmdToggle) {
       const id = cmdToggle.dataset.id;
       openState.set(id, !isOpen(id, false));
+      invalidateRailPositions();
       const it = state.items.get(cmdToggle.dataset.itemId);
       if (it) paintItem(it, true);
       return;
@@ -6159,13 +6313,18 @@ function wireUI() {
   }, true);
   messages.addEventListener('toggle', (e) => {
     const d = e.target;
-    if (d.classList?.contains('file-row') && d.dataset.id) openState.set(d.dataset.id, d.open);
+    if (d.classList?.contains('file-row') && d.dataset.id) {
+      openState.set(d.dataset.id, d.open);
+      if (d.open) fillFileDiff(d);
+      invalidateRailPositions();
+    }
   }, true);
 
   messages.addEventListener('scroll', () => {
     const box = messages;
-    state.nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-    updateLatest();
+    const dist = box.scrollHeight - box.scrollTop - box.clientHeight;
+    state.nearBottom = dist < 120;
+    updateLatest(dist);
   });
   $('#btn-latest').addEventListener('click', () => { state.nearBottom = true; scrollToBottom(true); });
 
@@ -6349,7 +6508,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
     state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
     paintBranch, refreshBranch,
-    updateSpeed, recordUsageSpeed, statsActivity,
+    updateSpeed, recordUsageSpeed, statsActivity, fullSessionItems,
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
     handleEvent, applySseFrame, syncActiveThread, mergeFromThread, connectSSE, pokeSse,

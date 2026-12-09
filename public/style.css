@@ -463,6 +463,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   animation: rise 0.18s ease-out;
 }
 
+.history-more {
+  max-width: 900px;
+  margin: 0 auto 18px;
+  text-align: center;
+}
+
 @keyframes rise { from { transform: translateY(4px); } }
 
 .msg-role {
@@ -2326,7 +2332,9 @@ body.side-collapsed #topbar { padding-left: 146px; }
 @media (max-width: 820px) {
   #btn-collapse { display: none; }
   .resizer { display: none; }
-  .filepanel { top: 0; width: min(320px, 88vw); min-width: 0; }
+  /* 顶栏高度 51px。右侧栏从顶栏下方开始，避免它的 tab 栏和右上角固定的
+     「设置」「右侧栏」按钮重叠。 */
+  .filepanel { top: 51px; width: min(320px, 88vw); min-width: 0; }
   body.side-collapsed #topbar { padding-left: 20px; }
 }
 
