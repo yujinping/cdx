@@ -55,7 +55,7 @@ Tab 行的好处：常驻、可预期、状态与导航合一，且天然不受�
 
 - 行高 30px，水平内边距与标题行一致（左 20px + 侧栏按钮宽度，右 100px 留给固定图标）。
 - 行的 `border-bottom` 就是顶栏下边框；顶栏总高从约 57px 变成约 84px。
-- 「会话」tab：固定文案，`aria-selected`，active 时 `color: var(--text)` + 左侧 2px `--accent` 竖线 + 3px 圆角底色 `--hover`。
+- 「会话」tab：固定文案，`aria-selected`，active 时 `color: var(--text)` + 底部 3px `--accent` 横线（Material tab 指示器，左右各内缩 8px、上方 3px 圆角、落在顶栏下边框上），不加底色；切换时 0.14s 淡入。
 - 子智能体 tab：`状态点 + 标题（单行省略，最多占 26vw）+ ⌄ + 可选 +N`，样式同「会话」但默认 `--muted`。
 - 标题取 `taskTitleOf(member)`：spawn prompt 首行（去 markdown 标记、28 字截断）→ 昵称 → agentPath 末段 humanize → 线程短 id。
 - `+N` = 其余子智能体数量，`N > 0` 才显示，淡色不可单独点击（点它等于点 tab）。

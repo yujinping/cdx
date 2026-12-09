@@ -787,10 +787,10 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 30px;
   padding: 0 10px;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px 8px 0 0;
   background: transparent;
   color: var(--muted);
   font-size: 12.5px;
@@ -799,17 +799,21 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 }
 .agent-tab:hover { color: var(--text); background: var(--hover); }
 .agent-tab:focus-visible { outline: none; box-shadow: var(--ring); }
-.agent-tab.is-active { color: var(--text); background: var(--hover); }
-.agent-tab.is-active::before {
+/* active：文字提亮 + 底部横线（Material tab 指示器），不加底色 */
+.agent-tab.is-active { color: var(--text); background: transparent; }
+.agent-tab::after {
   content: '';
   position: absolute;
-  left: 0;
-  top: 5px;
-  bottom: 5px;
-  width: 2px;
-  border-radius: 1px;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
   background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.14s ease;
 }
+.agent-tab.is-active::after { opacity: 1; }
 .agent-tab-sub { max-width: min(26vw, 320px); }
 .agent-tab-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-tab-count { font: 10.5px var(--mono); color: var(--muted-2); flex: none; }
@@ -893,6 +897,7 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
 @media (prefers-reduced-motion: reduce) {
   .agent-dot[data-state="running"] { animation: none; }
   .task-menu { animation: none; }
+  .agent-tab::after { transition: none; }
 }
 
 /* 子智能体只读回放 */
