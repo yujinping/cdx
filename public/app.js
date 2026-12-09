@@ -5250,7 +5250,7 @@ function paintAgentTabs() {
   const chatTab = `<button type="button" class="agent-tab${onArt ? '' : ' is-active'}" role="tab" data-act="tab-main"
       aria-selected="${onArt ? 'false' : 'true'}" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
       title="${has ? '切换会话 / 子智能体' : '会话'}">
-      <span class="agent-tab-text">会话</span>${dot}<span class="agent-tab-caret" aria-hidden="true">›</span>
+      <span class="agent-tab-text">会话</span>${dot}${has ? '<span class="agent-tab-caret" aria-hidden="true">›</span>' : ''}
     </button>`;
   const artTab = total
     ? `<button type="button" class="agent-tab${onArt ? ' is-active' : ''}" role="tab" data-act="tab-artifacts"
