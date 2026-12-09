@@ -360,6 +360,11 @@ Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便�
 - 历史一次最多加载 3000 个 turn（30 页 × 100），足够日常使用
 - Linux 下自动打开浏览器依赖 `xdg-open`；Windows 通过 WSL2 使用，见 [docs/wsl.md](docs/wsl.md)
 
+## 设计来源
+
+配色、圆角、阴影与字体栈参考 [microsoft/FreeHand](https://github.com/microsoft/FreeHand) 的 Web 主题
+（MIT License）。只沿用设计语言与 token 取值，未拷贝其前端代码；深色映射写在 `public/style.css` 顶部注释里。
+
 ## 目录
 
 ```

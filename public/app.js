@@ -225,7 +225,7 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = t;
   LS.set(THEME_KEY, t);
   // 安装成 PWA 后窗口边框/标题栏跟随主题。
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f6f7f8' : '#0b0c0e');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f7f7f8' : '#0f0f11');
   const btn = $('#btn-theme');
   if (btn) {
     btn.textContent = t === 'light' ? '☀' : '☾';
