@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.1 — 2026-12-10
+
+### 新增
+
+- `cmd/cdx-gateway`：部署在 dsh-auth 与 cdx 之间的 loopback 反代。改写 `Host`/`Origin`，并从 `<state>/token` 读取本机 cdx 启动令牌注入 `X-Auth-Token`（覆盖客户端同名头）；认证完全交给 dsh-auth，网关不判断 URL 前缀、不读写浏览器 Cookie、不解析 `Sec-Fetch-*`
+- 规格 `docs/superpowers/specs/2026-12-10-cdx-gateway-token-injection.md`；事故复盘 `2026-12-10-cdx-gateway-ios-nav-loop.md` 标记为被取代
+
+### 修复
+
+- iOS Safari 经 dsh-auth 打开 cdx 实例时出现循环重定向：`Sec-Fetch-Dest: empty` 的导航让网关跳过鉴权，页面 200 而 `/api/*` 401，前端 hook 跳登录页、登录页又回实例。令牌注入后整条链路在 cdx 侧均为已登录，不再产生 401
+- 废弃「按实例 URL 前缀收紧 `codex_web_session` Path」的修法：换域名、换 slug、加实例都不会复发
+
 ## 0.15.0 — 2026-12-10
 
 ### 变更
