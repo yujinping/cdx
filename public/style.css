@@ -873,7 +873,9 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   right: 8px;
   bottom: 0;
   height: 3px;
-  border-radius: 3px 3px 0 0;
+  /* 直角：半径不能等于高度，3px 圆角配 3px 高时两端会变成 1/4 圆，
+     DPR 2/3 的手机上看着像一颗胶囊而不是长方形。 */
+  border-radius: 0;
   background: var(--accent);
   opacity: 0;
   transition: opacity 0.14s ease;
