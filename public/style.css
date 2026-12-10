@@ -2245,6 +2245,8 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   #approvals { padding: 0 12px 8px; }
   #composer-wrap { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   .usage-pill { display: none; }
+  /* 手机上轮次/缓存已经在分支行里，底部这排统计不再显示 */
+  .hint { display: none; }
   .thread-item .row-menu { display: inline-flex; }
   .thread-item .when { display: none; }
 }
@@ -2371,6 +2373,9 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   margin: -4px auto 2px;
 }
 .branch-bar[hidden] { display: none; }
+.branch-spacer { flex: 1; min-width: 4px; }
+/* 分支行里的统计胶囊：比输入框下方那排更紧凑 */
+.branch-bar .stat-pill { font-size: 11px; padding: 0 4px; }
 .branch-dd[hidden] { display: none; }
 .branch-ro[hidden] { display: none; }
 .branch-dd .dd-trigger { height: 28px; padding: 0 6px 0 7px; font-size: 12.5px; }

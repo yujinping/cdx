@@ -1041,6 +1041,7 @@ function paintStats() {
     }
     cacheEl.title = titleBits.join('\n');
   }
+  updateMetaRow();
 }
 
 function resetStats(clear = true) {
@@ -3206,12 +3207,27 @@ async function refreshBranch() {
   paintBranch();
 }
 
+/** 分支行同时容纳分支选择与会话统计：任一有内容就显示整行。 */
+function updateMetaRow() {
+  const bar = $('#branch-bar');
+  if (!bar) return;
+  const hasBranch = !!(state.cwd && branchState.repo);
+  const hasStats = !!bar.querySelector('.stat-pill:not([hidden])');
+  bar.hidden = !(hasBranch || hasStats);
+}
+
 function paintBranch() {
   const bar = $('#branch-bar');
   if (!bar) return;
   const show = !!state.cwd && branchState.repo;
-  bar.hidden = !show;
-  if (!show) return;
+  if (!show) {
+    const picker = $('#dd-branch');
+    const ro = $('#branch-ro');
+    if (picker) picker.hidden = true;
+    if (ro) ro.hidden = true;
+    updateMetaRow();
+    return;
+  }
   const canPick = !state.threadId && branchState.branches.length > 0;
   const picker = $('#dd-branch');
   const ro = $('#branch-ro');
@@ -3229,12 +3245,14 @@ function paintBranch() {
       preferred = '';
     }
     state.ddBranch?.setOptions(opts, preferred);
+    updateMetaRow();
     return;
   }
   const name = branchState.current || '未提交';
   const text = $('#branch-ro-name');
   if (text) text.textContent = branchState.detached ? `游离 HEAD · ${name}` : name;
   if (ro) ro.title = branchState.detached ? '当前处于游离 HEAD，不指向任何分支' : `当前分支：${name}`;
+  updateMetaRow();
 }
 
 async function checkoutBranch(name) {
