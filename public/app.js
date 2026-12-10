@@ -22,6 +22,7 @@ import {
 } from './stats.js';
 import { menuHtml, sortThreads } from './sidemenu.js';
 import { tabHtml, tabClosable } from './fptabs.js';
+import { rowCenterCss } from './topbar.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
@@ -5076,11 +5077,19 @@ function taskProgressText(member, state) {
   return dur ? `用时 ${dur}` : '';
 }
 
-/** 顶栏实际高度写进 --topbar-h：文件栏与移动端浮层都靠它对齐。 */
+/**
+ * 顶栏几何写进 CSS 变量，供固定定位的元素对齐：
+ *   --topbar-h            顶栏总高，文件栏与移动端浮层从它下面开始；
+ *   --topbar-row1-center  第一行（标题行）的垂直中心，右上角
+ *                         「设置 / 右侧栏」按钮的 top = 它减半个按钮高。
+ * 行中心量 .title-wrap 而不是减 padding 与行高：副标题有无、字号变化都不失准。
+ */
 function syncTopbarHeight() {
   const h = $('#topbar')?.getBoundingClientRect().height;
   if (!h) return;
   document.documentElement.style.setProperty('--topbar-h', Math.round(h) + 'px');
+  const center = rowCenterCss($('.title-wrap')?.getBoundingClientRect());
+  if (center) document.documentElement.style.setProperty('--topbar-row1-center', center);
 }
 
 function paintAgentTabs() {
