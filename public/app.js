@@ -18,6 +18,11 @@ import {
   clampPan, zoomAt, panBounds, pinchScale, distance, midpoint,
 } from './zoom.js';
 import {
+  usageChoices, resolveStatPick, usageIcon,
+} from './stats.js';
+import { menuHtml, sortThreads } from './sidemenu.js';
+import { tabHtml, tabClosable } from './fptabs.js';
+import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
   sortArtifactsForDock, artifactKindRank, pushArtifactTurn, parseArtifactTurns,
@@ -177,6 +182,10 @@ const state = {
   mergeSig: '',
   ready: false,
   bannerKinds: new Set(),
+  // 分支行「用量」胶囊的环形进度用；paintStats() 每次写入，避免 iconFor 回调再去算。
+  usageCtxPct: 0,
+  // 侧栏会话排序：updated（服务端最近更新优先）/ name（本地按标题）。
+  sort: LS.get('sort', '') === 'name' ? 'name' : 'updated',
 };
 
 const openState = new Map();
@@ -352,6 +361,15 @@ async function boot() {
     icon: BRANCH_SVG,
     onSelect: (v) => checkoutBranch(v),
   });
+  // 分支行右侧的用量胶囊：累计 tok / 缓存命中 / 上下文占比三选一。
+  state.ddUsage = createDropdown($('#stat-usage'), {
+    title: '用量',
+    iconFor: (v) => usageIcon(v, state.usageCtxPct),
+    onSelect: (v) => {
+      LS.set('statPick', v);
+      paintStats();
+    },
+  });
   buildModelSelect(j);
   buildEffortOptions();
 
@@ -399,13 +417,13 @@ const BRANCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden=
  * labelled options. Deliberately not a native <select>, so the menu can carry
  * descriptions, icons and keyboard navigation that match the rest of the UI.
  */
-function createDropdown(host, { title = '', options = [], value = '', icon = '', onSelect } = {}) {
+function createDropdown(host, { title = '', options = [], value = '', icon = '', iconFor, onSelect } = {}) {
   const menuId = `dd-menu-${++ddSeq}`;
   host.classList.add('dd');
   host.innerHTML = `
     <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false"
             aria-controls="${menuId}" ${title ? `title="${esc(title)}"` : ''}>
-      ${icon ? `<span class="dd-ico" aria-hidden="true">${icon}</span>` : ''}
+      <span class="dd-ico" aria-hidden="true">${icon || ''}</span>
       <span class="dd-label"></span>
       <span class="dd-chev" aria-hidden="true">›</span>
     </button>
@@ -425,20 +443,26 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     host.classList.toggle('danger', !!opt?.danger);
     labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
     labelEl.classList.toggle('placeholder', !opt);
-    trigger.title = title ? `${title}：${opt?.desc || opt?.label || ''}` : (opt?.desc || '');
+    if (iconFor) {
+      const ico = $('.dd-ico', host);
+      if (ico) ico.innerHTML = iconFor(current) || '';
+    }
+    const hint = opt ? (opt.tip || opt.desc || opt.label) : '';
+    trigger.title = title && hint ? `${title}：${hint}` : hint;
     // 手机上权限下拉只显示盾牌图标，可见文字被隐藏；显式给按钮一个可读名称，
     // 读屏时仍能听到当前档位（如「权限：完全权限」）。标题里的括号说明只留在
     // tooltip，不进可读名称。
     const name = title.replace(/（[^）]*）/g, '');
     trigger.setAttribute('aria-label', opt
-      ? `${name ? `${name}：` : ''}${opt.label}`
+      ? `${name ? `${name}：` : ''}${opt.menuLabel || opt.label}`
       : (name || host.dataset.placeholder || ''));
     menu.innerHTML = `<div class="dd-list">${opts.length
       ? opts.map((o, i) => `
           <button type="button" class="dd-item${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}"
                   role="option" aria-selected="${o.value === current}" data-i="${i}">
+            <span class="dd-item-ico" aria-hidden="true">${o.icon || ''}</span>
             <span class="dd-main">
-              <span class="dd-item-label">${esc(o.label)}</span>
+              <span class="dd-item-label">${esc(o.menuLabel || o.label)}</span>
               ${o.desc ? `<span class="dd-item-desc">${esc(o.desc)}</span>` : ''}
             </span>
             <span class="dd-check" aria-hidden="true">✓</span>
@@ -464,7 +488,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   }
 
   function openMenu() {
-    if (!opts.length) return;
+    if (!opts.length || trigger.disabled) return;
     open = true;
     const space = trigger.getBoundingClientRect().top - 16;
     const list = $('.dd-list', menu);
@@ -548,9 +572,15 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     if (open && !host.contains(e.target)) close();
   });
 
+  function setDisabled(next) {
+    trigger.disabled = !!next;
+    host.classList.toggle('disabled', !!next);
+    if (next) close();
+  }
+
   setOptions(options, value);
   return {
-    setOptions, setValue, close,
+    setOptions, setValue, setDisabled, close,
     get value() { return current; },
     get label() { return currentOption()?.label || ''; },
     get options() { return opts.slice(); },
@@ -693,23 +723,7 @@ function paintUsage() {
   ].filter(Boolean).join('\n');
 }
 
-/* -------------------------------------------- 上下文占比与生成速度 */
-
-const TOOL_ITEM_TYPES = new Set(['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'imageGeneration', 'collabAgentToolCall']);
-const stats = {
-  start: 0, last: 0, turnStart: 0, chars: 0, est: 0, value: 0, lastPaint: 0, keep: false,
-  tools: [], openTools: new Map(),
-  lastUsageAt: 0,
-  // 本轮累计：只用“模型真正在吐字的时段”做分母（含思维链解码），
-  // 审批、排队、工具执行、模型卡顿等静默期不计入。
-  turnOut: 0, turnActiveMs: 0, activeMs: 0, lastActivityAt: 0,
-};
-
-// 生成速度的显示边界：分母至少 400ms，结果最多 400 tok/s。
-// 正常流式样本远大于 400ms；触到下限说明是整段返回或时序异常，
-// 此时宁可显示保守值，也不要让数字瞬间爆到四位数。
-const MIN_ACTIVE_MS = 400;
-const MAX_TOK_PER_SEC = 400;
+/* -------------------------------------------- 上下文占比与缓存命中 */
 
 function contextStat() {
   const u = state.usage;
@@ -991,204 +1005,33 @@ function paintCost() {
 }
 
 function paintStats() {
-  const ctxEl = $('#stat-ctx');
-  const spEl = $('#stat-speed');
-  const cacheEl = $('#stat-cache');
   paintTeamStat();
-  if (!ctxEl || !spEl) return;
-  const c = contextStat();
-  ctxEl.hidden = !c;
-  if (c) {
-    const text = ctxEl.querySelector('.stat-text');
-    if (text) text.textContent = `上下文 ${c.pct >= 100 ? '100' : c.pct.toFixed(1)}%`;
-    ctxEl.classList.toggle('warn', c.pct >= 75 && c.pct < 92);
-    ctxEl.classList.toggle('bad', c.pct >= 92);
-    ctxEl.title = `本轮请求输入 ${fmtNum(c.used)} / ${fmtNum(c.win)} tokens（不含生成输出）`;
-    const arc = ctxEl.querySelector('.ctx-arc');
-    if (arc) arc.setAttribute('stroke-dasharray', `${c.pct.toFixed(1)} ${(100 - c.pct).toFixed(1)}`);
-  }
-  const show = stats.value > 0 && (state.running || stats.keep);
-  spEl.hidden = !show;
-  if (show) {
-    const text = spEl.querySelector('.stat-text');
-    const v = Math.max(1, Math.min(MAX_TOK_PER_SEC, Math.round(Number(stats.value) || 0)));
-    if (text) text.textContent = `${v} tok/s`;
-    spEl.title = '本轮累计生成速度：累计输出 tokens ÷ 模型真正吐字的累计时间；命令/工具执行、审批等待、模型卡顿不计入，首个真实 usage 后锁定为本轮累计值';
-  }
-  if (cacheEl) {
-    const h = cacheHitStat();
-    const totalTokens = Number(state.usage?.total?.totalTokens || 0);
-    const showTokens = totalTokens > 0;
-    const tokensEl = $('#stat-tokens');
-    const sepEl = $('#stat-sep');
-    const hitEl = $('#stat-cache-hit');
-    if (tokensEl) {
-      tokensEl.hidden = !showTokens;
-      tokensEl.textContent = showTokens ? `${fmtNum(totalTokens)} tok` : '';
-    }
-    if (sepEl) sepEl.hidden = !(showTokens && h);
-    if (hitEl) {
-      hitEl.hidden = !h;
-      hitEl.textContent = h ? `缓存命中 ${h.label}` : '';
-    }
-    cacheEl.hidden = !(showTokens || h);
-    const titleBits = [];
-    if (showTokens) titleBits.push(`本次会话累计 ${fmtNum(totalTokens)} tok`);
-    if (h) {
-      const uncached = Math.max(0, h.input - h.cached);
-      const scope = h.active ? '本轮' : h.turn ? '上轮' : '本次请求';
-      titleBits.push(`${scope}输入 ${fmtNum(h.input)} tokens：缓存 ${fmtNum(h.cached)} / 未缓存 ${fmtNum(uncached)}，命中 ${h.label}；长上下文前缀命中时接近 100% 属正常`);
-    }
-    cacheEl.title = titleBits.join('\n');
-  }
+  const host = $('#stat-usage');
+  if (!host) return;
+  const hit = cacheHitStat();
+  const ctx = contextStat();
+  const choices = usageChoices({
+    tokens: Number(state.usage?.total?.totalTokens || 0),
+    hit: hit ? {
+      label: hit.label,
+      input: hit.input,
+      cached: hit.cached,
+      scope: hit.active ? '本轮' : hit.turn ? '上轮' : '本次请求',
+    } : null,
+    ctx,
+  });
+  // 环形进度由 iconFor 回调读取，先写进 state 再 setOptions 触发重绘。
+  state.usageCtxPct = ctx ? ctx.pct : 0;
+  const pick = resolveStatPick(LS.get('statPick', '') || 'ctx', choices);
+  const available = choices.filter((c) => c.available);
+  host.hidden = !pick;
+  state.ddUsage?.setOptions(available, pick);
+  // 只有一项可用时没有可切的东西，触发器禁用（仍在 Tab 之外）。
+  state.ddUsage?.setDisabled(available.length < 2);
+  const cur = choices.find((c) => c.value === pick);
+  host.classList.toggle('warn', cur?.tone === 'warn');
+  host.classList.toggle('bad', cur?.tone === 'bad');
   updateMetaRow();
-}
-
-function resetStats(clear = true) {
-  stats.start = 0; stats.last = 0; stats.turnStart = 0;
-  stats.chars = 0; stats.est = 0; stats.value = 0;
-  stats.lastPaint = 0; stats.keep = false;
-  stats.tools = []; stats.openTools.clear();
-  stats.lastUsageAt = 0;
-  stats.turnOut = 0; stats.turnActiveMs = 0; stats.activeMs = 0; stats.lastActivityAt = 0;
-  if (clear) paintStats();
-}
-
-function toolMsBetween(start, end) {
-  let toolMs = 0;
-  for (const [s, e] of stats.tools) {
-    const a = Math.max(s, start);
-    const b = Math.min(e, end);
-    if (b > a) toolMs += b - a;
-  }
-  return toolMs;
-}
-
-function updateSpeed() {
-  if (!stats.est || !stats.start) return;
-  // 一旦本轮有了真实 usage 样本，就锁定本轮聚合速度，流式估算不再覆盖它，
-  // 否则每次模型调用开头都会把显示值拽上一次。
-  if (stats.turnActiveMs > 0) return;
-  const span = Math.max(0, stats.last - stats.start);
-  // 短回复或服务端把增量合并成一个 chunk 时，间隔可能只有几十毫秒；
-  // 给分母一个下限，避免速度算不出来或出现离谱的四位数。
-  const sec = Math.max(0.2, (span - toolMsBetween(stats.start, stats.last)) / 1000);
-  const measured = Math.max(1, Math.min(MAX_TOK_PER_SEC, stats.est / sec));
-  // 新一次模型调用先按字符估算，但不硬切到估算值；平滑过渡，避免每轮开头
-  // 从真实 tok/s 突然掉到很低再弹回来。
-  stats.value = stats.value > 0 ? stats.value * 0.7 + measured * 0.3 : measured;
-}
-
-// 模型每吐一段文字（正文、思维链、计划）就记一次活动，相邻两次间隔超过 2s
-// 视为静默（审批、排队、卡顿），不计入生成耗时；间隔内的工具执行时间也扣掉，
-// 否则一串几秒钟的短命令会被当成模型吐字时间。
-function statsActivity() {
-  const now = performance.now();
-  if (stats.lastActivityAt) {
-    const gap = now - stats.lastActivityAt;
-    if (gap > 0 && gap <= 2000) {
-      stats.activeMs += Math.max(0, gap - toolMsBetween(stats.lastActivityAt, now));
-    }
-  }
-  stats.lastActivityAt = now;
-}
-
-// thread/tokenUsage.updated 的 last 是最近一次模型调用的真实 usage。
-// 单次调用的 output 与耗时波动都很大（短回复、思维链、工具参数），所以显示
-// 本轮累计值：累计 outputTokens ÷ 累计“吐字时段”，只会缓慢变化。
-function recordUsageSpeed(last, now) {
-  const output = Number(last?.outputTokens || 0);
-  if (!stats.turnStart) { stats.lastUsageAt = now; return; }
-  let activeMs = stats.activeMs;
-  if (stats.lastActivityAt) {
-    const tail = Math.min(800, Math.max(0, now - stats.lastActivityAt));
-    activeMs += Math.max(0, tail - toolMsBetween(stats.lastActivityAt, stats.lastActivityAt + tail));
-  }
-  if (activeMs < MIN_ACTIVE_MS) {
-    // 没有流式增量（整段返回）或窗口太短时，退回墙钟时间兜底；
-    // 同时给分母一个下限，避免“耗时为 0”时速度爆到四位数。
-    const from = stats.lastUsageAt || stats.turnStart;
-    activeMs = Math.max(MIN_ACTIVE_MS, now - from - toolMsBetween(from, now));
-  }
-  if (output > 0) {
-    stats.turnOut += output;
-    stats.turnActiveMs += activeMs;
-    stats.value = Math.max(1, Math.min(MAX_TOK_PER_SEC, stats.turnOut / (stats.turnActiveMs / 1000)));
-    stats.lastPaint = now;
-    if (!state.running) {
-      stats.keep = true;
-      if (state.threadId) LS.set('speed2:' + state.threadId, Math.round(stats.value));
-    }
-  }
-  // 下一次模型调用重新累计可见文字；否则字符估算会继续拖着整回合的旧数据。
-  stats.start = 0;
-  stats.last = 0;
-  stats.est = 0;
-  stats.chars = 0;
-  stats.activeMs = 0;
-  stats.lastActivityAt = 0;
-  stats.lastUsageAt = now;
-}
-
-function statsToolStart(item) {
-  if (!item || !TOOL_ITEM_TYPES.has(item.type)) return;
-  if (!stats.openTools.has(item.id)) stats.openTools.set(item.id, performance.now());
-}
-
-function statsToolEnd(item) {
-  if (!item || !TOOL_ITEM_TYPES.has(item.type)) return;
-  const end = performance.now();
-  let start = stats.openTools.get(item.id);
-  // 有些工具只发完成事件（没有 item/started），用服务端给的耗时还原区间。
-  if (start == null && Number(item.durationMs) > 0) start = end - Number(item.durationMs);
-  if (start == null) return;
-  stats.openTools.delete(item.id);
-  stats.tools.push([start, end]);
-  if (stats.start) { updateSpeed(); paintStats(); }
-}
-
-function closeOpenTools(now) {
-  for (const start of stats.openTools.values()) stats.tools.push([start, now]);
-  stats.openTools.clear();
-}
-
-// 流式阶段的 token 估算：中日韩字符按 1 token，其余按 3.6 字符/token。
-function estimateTokens(text) {
-  if (!text) return 0;
-  const cjk = (text.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
-  return cjk + (text.length - cjk) / 3.6;
-}
-
-// 非流式路径兜底：有些回合只发 item/completed，没有 agentMessage/delta。
-function statsCompletedItem(item) {
-  if (!item || item.type !== 'agentMessage' || !item.text || stats.start) return;
-  stats.start = stats.turnStart || (performance.now() - 500);
-  bumpStats(item.text);
-}
-
-function bumpStats(text) {
-  const now = performance.now();
-  statsActivity();
-  if (!stats.start) {
-    stats.start = now;
-  }
-  // 模型自己的停顿照常计入；只有工具执行的区间会在 updateSpeed 里扣掉。
-  stats.last = now;
-  stats.chars += (text || '').length;
-  stats.est += estimateTokens(text);
-  if (now - stats.lastPaint < 320) return;
-  stats.lastPaint = now;
-  updateSpeed();
-  paintStats();
-}
-
-function finalizeStats() {
-  closeOpenTools(performance.now());
-  if (stats.start) updateSpeed();
-  stats.start = 0;
-  stats.keep = stats.value > 0;
-  if (stats.keep && state.threadId) LS.set('speed2:' + state.threadId, Math.round(stats.value));
-  paintStats();
 }
 
 /* ------------------------------------------------------------------ SSE */
@@ -1471,9 +1314,6 @@ function onNotification(method, p, tid) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
         startArtifactTurn(state.turnId);
-        resetStats(false);
-        stats.turnStart = performance.now();
-        stats.lastUsageAt = stats.turnStart;
         beginTurnCost();
         paintStats();
         updateStatus();
@@ -1488,12 +1328,11 @@ function onNotification(method, p, tid) {
       meta.running = false;
       meta.awaiting = false;
       if (current) {
-        for (const item of t.items || []) { upsertItem(item, { final: true, turnId: t.id }); statsCompletedItem(item); }
+        for (const item of t.items || []) upsertItem(item, { final: true, turnId: t.id });
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
         finishTurnCost();
-        finalizeStats();
         paintCost();
         finishArtifactTurn(t.id).catch(() => {});
         broadcast({ type: 'idle', threadId: p.threadId });
@@ -1512,28 +1351,24 @@ function onNotification(method, p, tid) {
     }
     case 'item/started':
       if (current) {
-        statsToolStart(p.item);
         upsertItem({ ...p.item, startedAtMs: p.item?.startedAtMs ?? p.startedAtMs }, { final: false, turnId: p.turnId });
       }
       break;
     case 'item/completed':
       if (current) {
         upsertItem(p.item, { final: true, turnId: p.turnId });
-        statsToolEnd(p.item);
-        statsCompletedItem(p.item);
       }
       break;
     case 'item/agentMessage/delta':
       if (current) {
         applyDelta(p.itemId, 'text', p.delta, 'agentMessage');
-        bumpStats(p.delta);
       }
       break;
     case 'item/reasoning/summaryTextDelta':
-      if (current) { applyDelta(p.itemId, 'summaryText', p.delta, 'reasoning'); statsActivity(); }
+      if (current) applyDelta(p.itemId, 'summaryText', p.delta, 'reasoning');
       break;
     case 'item/reasoning/textDelta':
-      if (current) { applyDelta(p.itemId, 'contentText', p.delta, 'reasoning'); statsActivity(); }
+      if (current) applyDelta(p.itemId, 'contentText', p.delta, 'reasoning');
       break;
     case 'item/reasoning/summaryPartAdded':
       // 摘要分段：补一个分隔，避免多段标题被无间隔拼接。
@@ -1543,7 +1378,7 @@ function onNotification(method, p, tid) {
       if (current) applyDelta(p.itemId, 'aggregatedOutput', p.delta, 'commandExecution', true);
       break;
     case 'item/plan/delta':
-      if (current) { applyDelta(p.itemId, 'text', p.delta, 'plan'); statsActivity(); }
+      if (current) applyDelta(p.itemId, 'text', p.delta, 'plan');
       break;
     case 'item/fileChange/patchUpdated': {
       if (!current) break;
@@ -1559,7 +1394,6 @@ function onNotification(method, p, tid) {
     case 'thread/tokenUsage/updated': {
       if (current) {
         state.usage = p.tokenUsage;
-        recordUsageSpeed(p.tokenUsage?.last, performance.now());
         updateTurnCost();
         paintUsage();
         paintCost();
@@ -1793,9 +1627,11 @@ function threadGroups() {
   return paths.map((p) => ({
     path: p,
     exists: workspaceExists(p),
-    threads: state.threads
-      .filter((t) => (t.cwd || '') === p)
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
+    threads: sortThreads(
+      state.threads.filter((t) => (t.cwd || '') === p),
+      state.sort,
+      threadLabel,
+    ),
   }));
 }
 
@@ -1838,7 +1674,7 @@ function paintWorkspaces() {
   if (!box) return;
   const groups = threadGroups();
   if (!groups.length) {
-    box.innerHTML = '<div class="ws-empty">还没有工作区，点「＋ 添加」选一个目录</div>';
+    box.innerHTML = '<div class="ws-empty">还没有工作区，点右上角的目录图标添加</div>';
     $('#btn-more').hidden = true;
     return;
   }
@@ -2037,9 +1873,6 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   state.usage = LS.get('usage:' + id, null) || null;
   loadTurnCost(id);
   paintUsage();
-  resetStats(false);
-  const savedSpeed = Number(LS.get('speed2:' + id, 0)) || 0;
-  if (savedSpeed > 0) { stats.value = savedSpeed; stats.keep = true; }
   paintStats();
   applyResumeSettings(res, thread);
   paintCost();
@@ -2096,7 +1929,6 @@ function newThread(clearStorage = true) {
   state.images = [];
   paintUsage();
   paintCost();
-  resetStats(false);
   paintStats();
   paintAttachments();
   showEmpty();
@@ -2841,27 +2673,22 @@ function fpRefreshTitle() {
 function fpRenderTabs() {
   const strip = $('#fp-tabstrip');
   if (!strip) return;
-  strip.innerHTML = fp.tabs.map((t) => {
-    const active = t.id === fp.active;
-    const badge = t.kind === 'changes'
-      ? `<span id="fp-change-count" class="fp-count"${gitCount ? '' : ' hidden'}>${gitCount}</span>`
-      : '';
-    return `<div class="fp-tab${active ? ' active' : ''}" data-id="${esc(t.id)}" role="tab" aria-selected="${active}">
-      <button type="button" class="fp-tab-label" data-activate="${esc(t.id)}" title="${esc(t.title)}"
-              tabindex="${active ? '0' : '-1'}">${esc(t.title)}${badge}</button>
-      <button type="button" class="fp-tab-x" data-close="${esc(t.id)}"
-              title="关闭 ${esc(t.title)}" aria-label="关闭 ${esc(t.title)}">✕</button>
-    </div>`;
-  }).join('');
+  strip.innerHTML = fp.tabs.map((t) => tabHtml(t, {
+    active: t.id === fp.active,
+    count: t.kind === 'changes' ? (gitCount || 0) : 0,
+  })).join('');
   strip.querySelector('.fp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   fpSyncChrome();
 }
+
+const FP_EXPAND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 4.5h-4a1 1 0 0 0-1 1v4M14.5 4.5h4a1 1 0 0 1 1 1v4M9.5 19.5h-4a1 1 0 0 1-1-1v-4M14.5 19.5h4a1 1 0 0 0 1-1v-4"/></svg>';
+const FP_COMPRESS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 4.5v4a1 1 0 0 1-1 1h-4M14.5 4.5v4a1 1 0 0 0 1 1h4M9.5 19.5v-4a1 1 0 0 0-1-1h-4M14.5 19.5v-4a1 1 0 0 1 1-1h4"/></svg>';
 
 function fpSyncChrome() {
   fpRefreshTitle();
   const btn = $('#fp-full');
   if (!btn) return;
-  btn.textContent = fp.full ? '⤡' : '⤢';
+  btn.innerHTML = fp.full ? FP_COMPRESS_SVG : FP_EXPAND_SVG;
   btn.title = fp.full ? '恢复窗口' : '全屏';
   btn.setAttribute('aria-label', fp.full ? '恢复窗口' : '全屏');
   btn.setAttribute('aria-pressed', fp.full ? 'true' : 'false');
@@ -2946,6 +2773,9 @@ function activateFpTab(id, { persist = true, refresh = false, focus = false } = 
 }
 
 function closeFpTab(id) {
+  const target = fpTabById(id);
+  // 文件树是常驻页：没有关闭按钮，中键/其他入口也一并忽略。
+  if (!target || !tabClosable(target.kind)) return;
   const i = fp.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const removed = fp.tabs.splice(i, 1)[0];
@@ -3212,7 +3042,11 @@ function updateMetaRow() {
   const bar = $('#branch-bar');
   if (!bar) return;
   const hasBranch = !!(state.cwd && branchState.repo);
-  const hasStats = !!bar.querySelector('.stat-pill:not([hidden])');
+  // 用量胶囊是 dd 宿主（不是 .stat-pill），单独判断；轮次仍是 .stat-pill。
+  const hasStats = ['#stat-turns', '#stat-usage'].some((sel) => {
+    const el = bar.querySelector(sel);
+    return !!el && !el.hidden;
+  });
   bar.hidden = !(hasBranch || hasStats);
 }
 
@@ -3726,7 +3560,7 @@ function appPrompt(opts) {
   return openDialog({ ...opts, prompt: opts.value ?? '' }).then((value) => (typeof value === 'string' ? value : null));
 }
 
-/* -------------------------------------------- 省钱面板 */
+/* -------------------------------------------- 优化面板 */
 
 const costPanel = { data: null, loading: false, error: '' };
 
@@ -4766,7 +4600,7 @@ function updateEmpty() {
   if (e) e.hidden = state.order.length > 0;
 }
 
-// 输入框上方的「x 轮」，排在 tok/s 前面；新会话没有轮次时不显示。
+// 分支行右侧的「x 轮」，排在用量胶囊前面；新会话没有轮次时不显示。
 function updateTurnCount() {
   const el = $('#stat-turns');
   if (!el) return;
@@ -6947,7 +6781,7 @@ async function handleSlash(text) {
     return true;
   }
   if (cmd === '/help') {
-    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /cost 省钱与缓存 · /export 导出 Markdown · / 或 $ 触发技能');
+    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /cost 优化 · /export 导出 Markdown · / 或 $ 触发技能');
     return true;
   }
   return true;
@@ -7252,7 +7086,7 @@ const BUILTIN_COMMANDS = [
   { insert: '/compact ', label: '/compact', desc: '压缩上下文', kind: '命令' },
   { insert: '/model ', label: '/model', desc: '查看或切换模型（可跟名称）', kind: '命令' },
   { insert: '/status ', label: '/status', desc: '查看当前状态', kind: '命令' },
-  { insert: '/cost ', label: '/cost', desc: '省钱与缓存配置体检', kind: '命令' },
+  { insert: '/cost ', label: '/cost', desc: '优化配置体检', kind: '命令' },
   { insert: '/export ', label: '/export', desc: '导出为 Markdown', kind: '命令' },
   { insert: '/help ', label: '/help', desc: '查看内置命令', kind: '命令' },
 ];
@@ -7662,6 +7496,87 @@ function bindAgentTabs() {
   });
 }
 
+/* 侧栏「视图选项」菜单：排序 / 归档筛选 / 添加目录 / 刷新。 */
+function initViewMenu() {
+  const btn = $('#btn-view');
+  const menu = $('#ws-menu');
+  if (!btn || !menu) return;
+  const items = () => [...menu.querySelectorAll('.ws-menu-item')];
+  const paintTrigger = () => btn.classList.toggle('active', !!state.archivedView);
+  const close = ({ focus = false } = {}) => {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    if (focus) btn.focus();
+  };
+  const open = () => {
+    menu.innerHTML = menuHtml({ sort: state.sort, archived: state.archivedView });
+    menu.hidden = false;
+    btn.classList.add('open');
+    btn.setAttribute('aria-expanded', 'true');
+    const cur = menu.querySelector('[aria-checked="true"]') || items()[0];
+    cur?.focus();
+  };
+
+  paintTrigger();
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) open(); else close();
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (menu.hidden) open();
+      items()[0]?.focus();
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const item = e.target.closest('.ws-menu-item');
+    if (!item) return;
+    const act = item.dataset.act;
+    if (act === 'sort') {
+      state.sort = item.dataset.value === 'name' ? 'name' : 'updated';
+      LS.set('sort', state.sort);
+      close({ focus: true });
+      paintWorkspaces();
+      return;
+    }
+    if (act === 'filter') {
+      state.archivedView = item.dataset.value === 'only';
+      paintTrigger();
+      close({ focus: true });
+      loadThreads({ reset: true });
+      return;
+    }
+    close({ focus: true });
+    if (act === 'add-ws') openPicker(state.cwd);
+    else if (act === 'refresh') loadThreads({ reset: true });
+  });
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ focus: true });
+      return;
+    }
+    if (e.key === 'Tab') { close(); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const list = items();
+    if (!list.length) return;
+    const at = list.indexOf(document.activeElement);
+    let next = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : at + (e.key === 'ArrowDown' ? 1 : -1);
+    next = Math.max(0, Math.min(list.length - 1, next));
+    list[next].focus();
+  });
+  document.addEventListener('click', (e) => {
+    if (menu.hidden) return;
+    if (menu.contains(e.target) || btn.contains(e.target)) return;
+    close();
+  });
+}
+
 function wireUI() {
   const input = $('#input');
   const quotePop = $('#quote-pop');
@@ -7800,7 +7715,6 @@ function wireUI() {
   });
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
-  $('#btn-refresh').addEventListener('click', () => loadThreads({ reset: true }));
   $('#btn-more').addEventListener('click', () => loadThreads());
   initAttachPicker();
 
@@ -7853,9 +7767,8 @@ function wireUI() {
 
   function openSearch(show) {
     $('#search-box').hidden = !show;
-    $('#btn-search').hidden = show;
-    $('#btn-archived').hidden = show;
     $('#btn-search').setAttribute('aria-expanded', String(show));
+    $('#btn-search').classList.toggle('active', show);
     if (show) {
       const input = $('#thread-search');
       input.focus();
@@ -7881,14 +7794,9 @@ function wireUI() {
   search.addEventListener('input', doSearch);
   $('#btn-search').addEventListener('click', () => openSearch(true));
   $('#search-close').addEventListener('click', () => closeSearch());
+  initViewMenu();
   search.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); closeSearch(); }
-  });
-  $('#btn-archived').addEventListener('click', () => {
-    state.archivedView = !state.archivedView;
-    $('#btn-archived').setAttribute('aria-pressed', String(state.archivedView));
-    $('#btn-archived').classList.toggle('active', state.archivedView);
-    loadThreads({ reset: true });
   });
 
   const tree = $('#ws-tree');
@@ -8378,9 +8286,9 @@ function wireUI() {
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
-    state, stats, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
+    state, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
     paintBranch, refreshBranch,
-    updateSpeed, recordUsageSpeed, statsActivity, fullSessionItems,
+    fullSessionItems,
     onNotification, addSystemNote, upsertItem, updateTurnCount,
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
     handleEvent, applySseFrame, syncActiveThread, mergeFromThread, connectSSE, pokeSse,
