@@ -295,6 +295,19 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 .mini:hover { color: var(--text); background: var(--panel-2); }
 
+/* 品牌行的主题 / 收起图标：26px 方形点击区，字形 17px；行高不变 */
+.brand .mini {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex: none;
+  font-size: 17px;
+  /* 不覆盖 display，`.only-mobile` 的显隐才继续生效 */
+  line-height: 26px;
+  text-align: center;
+  border-radius: 7px;
+}
+
 .ws-tree {
   flex: 1;
   min-height: 0;
@@ -2667,7 +2680,6 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
 :root[data-theme="light"] .ws-menu-item:hover,
 :root[data-theme="light"] .ws-menu-item:focus-visible { background: rgba(20, 30, 40, 0.05); }
 :root[data-theme="light"] .foot { border-top-color: #e9edf1; }
-.theme-btn { padding: 4px 7px; font-size: 13px; line-height: 1; }
 :root[data-theme="light"] .reason-box { background: var(--panel-2); border-color: var(--border-soft); }
 :root[data-theme="light"] .collab-prompt,
 :root[data-theme="light"] .think-block { background: var(--panel-2); }
@@ -3109,7 +3121,6 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 
 /* --------------------------------------------------------- sidebar capsule */
 
-#btn-collapse { font-size: 12px; }
 body.side-collapsed #app { grid-template-columns: 0 1fr; }
 body.side-collapsed #sidebar { visibility: hidden; min-width: 0; padding: 0; border: none; }
 body.side-collapsed #topbar { padding-left: 146px; }
