@@ -59,3 +59,31 @@ test('style.css：抽屉类面板图标统一 1.8 描边', async () => {
   assert.ok(rule, '缺少抽屉类面板图标的统一描边规则');
   assert.match(rule[0], /stroke-width:\s*1\.8/);
 });
+
+test('workspaceIcon：24 viewBox 描边盒子，14×14 与分支图标同规格', async () => {
+  const { workspaceIcon } = await import('./brandicons.js');
+  const svg = workspaceIcon();
+  assert.match(svg, /^<svg viewBox="0 0 24 24"/);
+  assert.match(svg, /width="14"/);
+  assert.match(svg, /height="14"/);
+  assert.match(svg, /fill="none"/);
+  assert.match(svg, /stroke-width="2"/);
+  assert.match(svg, /M21 8a2 2 0 0 0-1-1\.73/);
+  assert.match(svg, /M12 22V12/);
+  assert.doesNotMatch(svg, /<script|onerror=/i);
+});
+
+test('index.html：只读工作区图标为占位，旧实心文件夹已移除', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="ws-ro-ico"/);
+  assert.doesNotMatch(html, /M1\.8 4\.4h4\.2/);
+});
+
+test('style.css：分支行图标统一 14×14', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.branch-dd \.dd-ico svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/);
+  assert.match(css, /\.branch-ro \.branch-ico\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/);
+  assert.match(css, /#ws-ro-ico svg\s*\{[^}]*width:\s*14px[^}]*height:\s*14px/);
+});

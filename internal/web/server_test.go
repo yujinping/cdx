@@ -704,6 +704,149 @@ func TestWorkspacesAndUpload(t *testing.T) {
 	res.Body.Close()
 }
 
+func TestWorkspacePinLimitAndReorder(t *testing.T) {
+	s, ts, _ := newServer(t)
+	dirs := make([]string, 6)
+	for i := range dirs {
+		dirs[i] = filepath.Join(t.TempDir(), fmt.Sprintf("w%d", i+1))
+		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs[i] = NormalizePath(dirs[i], s.store.Home)
+	}
+	post := func(body map[string]any) map[string]any {
+		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))
+	}
+	order := func() []string {
+		w := decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+		items, _ := w["workspaces"].([]any)
+		out := make([]string, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.(map[string]any)["path"].(string))
+		}
+		return out
+	}
+	expect := func(step string, want ...string) {
+		t.Helper()
+		got := order()
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Fatalf("%s: order = %#v, want %#v", step, got, want)
+		}
+	}
+	for _, d := range dirs {
+		if w := post(map[string]any{"op": "add", "path": d}); w["ok"] != true {
+			t.Fatalf("add %s = %#v", d, w)
+		}
+	}
+	expect("initial", dirs...)
+
+	// 置顶放到第一行，并带 pinned/pinnedAt。
+	if w := post(map[string]any{"op": "pin", "path": dirs[3]}); w["ok"] != true {
+		t.Fatalf("pin w4 = %#v", w)
+	}
+	expect("pin w4", dirs[3], dirs[0], dirs[1], dirs[2], dirs[4], dirs[5])
+	list := decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	first := list["workspaces"].([]any)[0].(map[string]any)
+	if first["pinned"] != true || first["pinnedAt"] == nil {
+		t.Fatalf("pinned view = %#v", first)
+	}
+
+	time.Sleep(2 * time.Millisecond)
+	if w := post(map[string]any{"op": "pin", "path": dirs[2]}); w["ok"] != true {
+		t.Fatalf("pin w3 = %#v", w)
+	}
+	expect("pin w3", dirs[2], dirs[3], dirs[0], dirs[1], dirs[4], dirs[5])
+	time.Sleep(2 * time.Millisecond)
+	if w := post(map[string]any{"op": "pin", "path": dirs[4]}); w["ok"] != true {
+		t.Fatalf("pin w5 = %#v", w)
+	}
+	expect("pin w5", dirs[4], dirs[2], dirs[3], dirs[0], dirs[1], dirs[5])
+
+	// 重复置顶幂等，不挤占。
+	w := post(map[string]any{"op": "pin", "path": dirs[4]})
+	if w["ok"] != true || w["evicted"] != float64(0) {
+		t.Fatalf("repin w5 = %#v", w)
+	}
+	expect("repin w5", dirs[4], dirs[2], dirs[3], dirs[0], dirs[1], dirs[5])
+
+	// 满员：新置顶成功，最早置顶 w4 被取消并留在置顶块之后。
+	time.Sleep(2 * time.Millisecond)
+	w = post(map[string]any{"op": "pin", "path": dirs[1]})
+	if w["ok"] != true || w["evicted"] != float64(1) {
+		t.Fatalf("pin w2 at limit = %#v", w)
+	}
+	expect("pin w2 evicts w4", dirs[1], dirs[4], dirs[2], dirs[3], dirs[0], dirs[5])
+	list = decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	for _, it := range list["workspaces"].([]any) {
+		m := it.(map[string]any)
+		if m["path"] == dirs[3] && m["pinned"] == true {
+			t.Fatalf("evicted w4 still pinned: %#v", m)
+		}
+	}
+
+	// 调高上限后可继续置顶。
+	if w := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"pinnedMax": 5}, nil)); w["ok"] != true {
+		t.Fatalf("set pinnedMax = %#v", w)
+	}
+	if w := post(map[string]any{"op": "pin", "path": dirs[0]}); w["ok"] != true {
+		t.Fatalf("pin w1 after raise = %#v", w)
+	}
+	if w := post(map[string]any{"op": "pin", "path": dirs[5]}); w["ok"] != true {
+		t.Fatalf("pin w6 after raise = %#v", w)
+	}
+	expect("five pinned", dirs[5], dirs[0], dirs[1], dirs[4], dirs[2], dirs[3])
+
+	// 取消置顶回到置顶块之后的第一个位置。
+	if w := post(map[string]any{"op": "unpin", "path": dirs[2]}); w["ok"] != true {
+		t.Fatalf("unpin w3 = %#v", w)
+	}
+	expect("unpin w3", dirs[5], dirs[0], dirs[1], dirs[4], dirs[2], dirs[3])
+
+	// reorder 按给定顺序重排，但服务端重新施加「置顶在前」的不变量。
+	if w := post(map[string]any{"op": "reorder", "paths": []string{dirs[3], dirs[2], dirs[5], dirs[0], dirs[1], dirs[4]}}); w["ok"] != true {
+		t.Fatalf("reorder = %#v", w)
+	}
+	expect("reorder", dirs[5], dirs[0], dirs[1], dirs[4], dirs[3], dirs[2])
+
+	// 未覆盖的项按原相对顺序补在对应块末尾；未知路径忽略。
+	if w := post(map[string]any{"op": "reorder", "paths": []string{dirs[2], "/definitely/missing"}}); w["ok"] != true {
+		t.Fatalf("partial reorder = %#v", w)
+	}
+	expect("partial reorder", dirs[5], dirs[0], dirs[1], dirs[4], dirs[2], dirs[3])
+}
+
+func TestSettingsPinnedMaxClamp(t *testing.T) {
+	_, ts, _ := newServer(t)
+	getMax := func() any {
+		w := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+		settings, _ := w["settings"].(map[string]any)
+		return settings["pinnedMax"]
+	}
+	if got := getMax(); got != float64(3) {
+		t.Fatalf("default pinnedMax = %#v", got)
+	}
+	post := func(v any) map[string]any {
+		return decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"pinnedMax": v}, nil))
+	}
+	if w := post(7); w["ok"] != true {
+		t.Fatalf("set 7 = %#v", w)
+	}
+	if got := getMax(); got != float64(7) {
+		t.Fatalf("pinnedMax after 7 = %#v", got)
+	}
+	post(0)
+	if got := getMax(); got != float64(1) {
+		t.Fatalf("pinnedMax after 0 = %#v", got)
+	}
+	post(99)
+	if got := getMax(); got != float64(9) {
+		t.Fatalf("pinnedMax after 99 = %#v", got)
+	}
+	if res := request(t, ts, "POST", "/api/settings", map[string]any{"pinnedMax": "x"}, nil); res.StatusCode != 400 {
+		t.Fatalf("bad pinnedMax status = %d", res.StatusCode)
+	}
+}
+
 func TestShutdownEndpoint(t *testing.T) {
 	s, ts, _ := newServer(t)
 	res := request(t, ts, "POST", "/api/shutdown", map[string]any{}, nil)
@@ -939,6 +1082,175 @@ func TestChangesTabSetting(t *testing.T) {
 		t.Fatalf("空设置 = %d", res.StatusCode)
 	}
 	res.Body.Close()
+}
+
+func TestDefaultPermissionSetting(t *testing.T) {
+	_, ts, state := newServer(t)
+	get := func() any {
+		j := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+		settings, _ := j["settings"].(map[string]any)
+		return settings["defaultPermission"]
+	}
+	if got := get(); got != "workspace-write" {
+		t.Fatalf("默认 defaultPermission = %#v", got)
+	}
+
+	saved := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"defaultPermission": "read-only"}, nil))
+	if saved["ok"] != true {
+		t.Fatalf("保存失败：%v", saved)
+	}
+	st, _ := saved["settings"].(map[string]any)
+	if st["defaultPermission"] != "read-only" {
+		t.Fatalf("保存后 settings = %v", st)
+	}
+	// 只改默认权限时不能顺手改掉其他开关。
+	if st["gitIgnoreFilter"] != true || st["changesTab"] != false {
+		t.Fatalf("保存后其他设置被改动：%v", st)
+	}
+	if got := get(); got != "read-only" {
+		t.Fatalf("GET defaultPermission = %#v", got)
+	}
+
+	// 落盘并且能被新的 Store 读回（服务端重启后仍生效）。
+	raw, err := os.ReadFile(filepath.Join(state, "settings.json"))
+	if err != nil {
+		t.Fatalf("settings.json 未落盘：%v", err)
+	}
+	var disk map[string]any
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("settings.json 解析失败：%v", err)
+	}
+	if disk["defaultPermission"] != "read-only" {
+		t.Fatalf("settings.json defaultPermission = %#v", disk["defaultPermission"])
+	}
+	reloaded := NewStore(state, t.TempDir(), "vi").LoadSettings()
+	if reloaded.DefaultPermission != "read-only" {
+		t.Fatalf("重启后 defaultPermission = %q", reloaded.DefaultPermission)
+	}
+
+	// audit 里能追溯这次变更。
+	auditRaw, err := os.ReadFile(filepath.Join(state, "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("audit.jsonl 未写入：%v", err)
+	}
+	var audited string
+	for _, line := range strings.Split(strings.TrimSpace(string(auditRaw)), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil || row["kind"] != "settings.update" {
+			continue
+		}
+		if v, ok := row["defaultPermission"].(string); ok {
+			audited = v
+		}
+	}
+	if audited != "read-only" {
+		t.Fatalf("audit settings.update defaultPermission = %q", audited)
+	}
+
+	for _, bad := range []any{"yolo", "", 42} {
+		res := request(t, ts, "POST", "/api/settings", map[string]any{"defaultPermission": bad}, nil)
+		if res.StatusCode != 400 {
+			t.Fatalf("非法 defaultPermission %#v = %d", bad, res.StatusCode)
+		}
+		msg := ""
+		if e, ok := decode(t, res)["error"].(map[string]any); ok {
+			msg, _ = e["message"].(string)
+		}
+		if !strings.Contains(msg, "defaultPermission 必须是 read-only、workspace-write 或 full-access") {
+			t.Fatalf("非法 defaultPermission 错误信息 = %q", msg)
+		}
+	}
+	if got := get(); got != "read-only" {
+		t.Fatalf("非法请求后 defaultPermission = %#v", got)
+	}
+}
+
+func TestDefaultPermissionUnknownFallsBack(t *testing.T) {
+	for _, raw := range []string{
+		`{"defaultPermission":"yolo"}`,
+		`{"defaultPermission":""}`,
+		`{}`,
+		`not json`,
+	} {
+		state := t.TempDir()
+		if err := os.WriteFile(filepath.Join(state, "settings.json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := NewStore(state, t.TempDir(), "vi").LoadSettings().DefaultPermission; got != "workspace-write" {
+			t.Fatalf("%s 的 defaultPermission = %q", raw, got)
+		}
+	}
+}
+
+func TestSettingsLowerPinnedMaxTrimsOldest(t *testing.T) {
+	s, ts, _ := newServer(t)
+	dirs := make([]string, 5)
+	for i := range dirs {
+		dirs[i] = filepath.Join(t.TempDir(), fmt.Sprintf("p%d", i+1))
+		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dirs[i] = NormalizePath(dirs[i], s.store.Home)
+	}
+	post := func(body map[string]any) map[string]any {
+		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))
+	}
+	for _, d := range dirs {
+		if w := post(map[string]any{"op": "add", "path": d}); w["ok"] != true {
+			t.Fatalf("add %s = %#v", d, w)
+		}
+	}
+	// 先调高上限，依次置顶 p1..p4（PinnedAt 递增），再手动把置顶块排成 p2,p4,p3,p1。
+	if w := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"pinnedMax": 9}, nil)); w["ok"] != true {
+		t.Fatalf("raise pinnedMax = %#v", w)
+	}
+	for _, d := range dirs[:4] {
+		if w := post(map[string]any{"op": "pin", "path": d}); w["ok"] != true {
+			t.Fatalf("pin %s = %#v", d, w)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if w := post(map[string]any{"op": "reorder", "paths": []string{dirs[1], dirs[3], dirs[2], dirs[0], dirs[4]}}); w["ok"] != true {
+		t.Fatalf("reorder = %#v", w)
+	}
+
+	w := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"pinnedMax": 2}, nil))
+	if w["ok"] != true {
+		t.Fatalf("lower pinnedMax = %#v", w)
+	}
+	if w["unpinned"] != float64(2) {
+		t.Fatalf("unpinned = %#v", w["unpinned"])
+	}
+	views, _ := w["workspaces"].([]any)
+	if len(views) != 5 {
+		t.Fatalf("response workspaces = %#v", w["workspaces"])
+	}
+
+	// 保留最新置顶 p4、p3；p2、p1 回到置顶块之后，p5 保持最后。
+	list := decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	items, _ := list["workspaces"].([]any)
+	wantOrder := []string{dirs[3], dirs[2], dirs[1], dirs[0], dirs[4]}
+	for i, it := range items {
+		m := it.(map[string]any)
+		if m["path"] != wantOrder[i] {
+			t.Fatalf("order[%d] = %#v, want %s", i, m["path"], wantOrder[i])
+		}
+		wantPinned := i < 2
+		if (m["pinned"] == true) != wantPinned {
+			t.Fatalf("item %d pinned = %#v, want %v", i, m["pinned"], wantPinned)
+		}
+	}
+
+	// 上限已经降低，再置顶仍然成功：挤掉当前较早的置顶。
+	w = post(map[string]any{"op": "pin", "path": dirs[4]})
+	if w["ok"] != true || w["evicted"] != float64(1) {
+		t.Fatalf("pin at lowered limit = %#v", w)
+	}
+	list = decode(t, request(t, ts, "GET", "/api/workspaces", nil, nil))
+	items, _ = list["workspaces"].([]any)
+	if got := items[0].(map[string]any)["path"]; got != dirs[4] {
+		t.Fatalf("newest pin should lead, got %#v", got)
+	}
 }
 
 func TestGitIgnoreFilter(t *testing.T) {

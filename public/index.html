@@ -118,7 +118,7 @@
       <div id="branch-bar" class="branch-bar" hidden>
         <div class="dd branch-dd ws-dd" id="dd-workspace" data-placeholder="工作区"></div>
         <span id="ws-ro" class="branch-ro" hidden>
-          <svg class="branch-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>
+          <span class="branch-ico" id="ws-ro-ico" aria-hidden="true"></span>
           <span id="ws-ro-name" class="branch-ro-name"></span>
         </span>
         <div class="dd branch-dd" id="dd-branch" data-placeholder="分支"></div>
@@ -324,6 +324,30 @@
         <input id="settings-changes" type="checkbox" />
         <span class="settings-label">右侧栏显示「变更」</span>
         <span class="settings-desc">默认关闭，整个工作区生效：开启后右栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起</span>
+      </label>
+      <label class="settings-row">
+        <select id="settings-default-permission" aria-label="新会话默认权限">
+          <option value="read-only">仅可查看</option>
+          <option value="workspace-write" selected>工作区内修改</option>
+          <option value="full-access">完全权限</option>
+        </select>
+        <span class="settings-label">新会话默认权限</span>
+        <span class="settings-desc">仅影响新会话初始权限；会话开始后仍可在输入框上方调整</span>
+      </label>
+      <label class="settings-row">
+        <select id="settings-pinned-max" aria-label="工作区置顶上限">
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="7">7</option>
+          <option value="8">8</option>
+          <option value="9">9</option>
+        </select>
+        <span class="settings-label">工作区置顶上限</span>
+        <span class="settings-desc">默认 3，范围 1–9；满员时自动取消最早的置顶，调低上限会取消较旧的置顶</span>
       </label>
       <div id="settings-install" class="settings-row settings-row-cta" hidden>
         <span class="settings-label">安装为桌面应用</span>

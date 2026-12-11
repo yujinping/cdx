@@ -16,3 +16,11 @@ const PANEL_OPEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5
 export function panelIcon(open) {
   return open ? PANEL_OPEN_SVG : PANEL_CLOSED_SVG;
 }
+
+// 输入框上方的工作区图标：24 viewBox 描边盒子。14px 显示时 2px 描边约
+// 1.17px，与分支图标（16 viewBox、1.3 描边）的视觉粗细一致。
+const WORKSPACE_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
+
+export function workspaceIcon() {
+  return WORKSPACE_SVG;
+}

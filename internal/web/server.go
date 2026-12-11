@@ -681,6 +681,33 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		st.ChangesTab = on
 		changed = true
 	}
+	if raw, ok := body["defaultPermission"]; ok {
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil || !ValidDefaultPermission(v) {
+			fail(w, 400, "defaultPermission 必须是 read-only、workspace-write 或 full-access")
+			return
+		}
+		st.DefaultPermission = v
+		changed = true
+	}
+	unpinned := 0
+	var trimmed WorkspaceState
+	if raw, ok := body["pinnedMax"]; ok {
+		var n int
+		if err := json.Unmarshal(raw, &n); err != nil {
+			fail(w, 400, "pinnedMax 必须是整数")
+			return
+		}
+		st.PinnedMax = ClampPinnedMax(n)
+		changed = true
+		wsState := s.store.LoadWorkspaces()
+		next, n := TrimPinnedToMax(wsState.Workspaces, st.PinnedMax)
+		if n > 0 {
+			wsState.Workspaces = next
+			trimmed = wsState
+			unpinned = n
+		}
+	}
 	if !changed {
 		fail(w, 400, "缺少设置项")
 		return
@@ -689,11 +716,26 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "保存设置失败："+err.Error())
 		return
 	}
+	if unpinned > 0 {
+		if err := s.store.SaveWorkspaces(trimmed); err != nil {
+			fail(w, 500, "保存工作区置顶失败："+err.Error())
+			return
+		}
+		s.store.Audit("workspace.pinmax.trim", map[string]any{"count": unpinned, "pinnedMax": st.PinnedMax})
+	}
 	s.store.Audit("settings.update", map[string]any{
-		"gitIgnoreFilter": st.GitIgnoreFilter,
-		"changesTab":      st.ChangesTab,
+		"gitIgnoreFilter":   st.GitIgnoreFilter,
+		"changesTab":        st.ChangesTab,
+		"pinnedMax":         st.PinnedMax,
+		"defaultPermission": st.DefaultPermission,
 	})
-	sendJSON(w, 200, map[string]any{"ok": true, "settings": st})
+	resp := map[string]any{"ok": true, "settings": st, "unpinned": unpinned}
+	if unpinned > 0 {
+		views, hidden := s.store.WorkspaceViews(trimmed)
+		resp["workspaces"] = views
+		resp["hidden"] = hidden
+	}
+	sendJSON(w, 200, resp)
 }
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
@@ -867,15 +909,32 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := str(body["op"])
-	rawPath := str(body["path"])
-	if rawPath == "" {
-		fail(w, 400, "缺少 path")
-		return
-	}
-	target := NormalizePath(rawPath, s.store.Home)
 	st := s.store.LoadWorkspaces()
+	targetOf := func() (string, bool) {
+		rawPath := str(body["path"])
+		if rawPath == "" {
+			fail(w, 400, "缺少 path")
+			return "", false
+		}
+		return NormalizePath(rawPath, s.store.Home), true
+	}
+	save := func() bool {
+		if err := s.store.SaveWorkspaces(st); err != nil {
+			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：" + err.Error()}})
+			return false
+		}
+		return true
+	}
+	replyPath := func(path string) {
+		views, hiddenOut := s.store.WorkspaceViews(st)
+		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": path})
+	}
 	switch op {
 	case "add":
+		target, ok := targetOf()
+		if !ok {
+			return
+		}
 		if !isDir(target) {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：不是一个存在的目录"}})
 			return
@@ -896,14 +955,16 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		st.Hidden = hidden
-		if err := s.store.SaveWorkspaces(st); err != nil {
-			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：" + err.Error()}})
+		if !save() {
 			return
 		}
 		s.store.Audit("workspace.add", map[string]any{"path": target})
-		views, hiddenOut := s.store.WorkspaceViews(st)
-		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target})
+		replyPath(target)
 	case "remove":
+		target, ok := targetOf()
+		if !ok {
+			return
+		}
 		kept := st.Workspaces[:0]
 		for _, existing := range st.Workspaces {
 			if !sameWorkspace(existing.Path, target, s.store.Home) {
@@ -915,7 +976,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		// sidebar groups sessions by the raw cwd reported by Codex, which can
 		// be /tmp while the picker hands us the canonical /private/tmp (and
 		// vice versa); storing only one form left the row visibly stuck.
-		alias := cleanAbs(rawPath, s.store.Home)
+		alias := cleanAbs(str(body["path"]), s.store.Home)
 		for _, h := range []string{target, alias} {
 			if h == "" {
 				continue
@@ -930,13 +991,161 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 				st.Hidden = append(st.Hidden, h)
 			}
 		}
-		if err := s.store.SaveWorkspaces(st); err != nil {
-			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：" + err.Error()}})
+		if !save() {
 			return
 		}
 		s.store.Audit("workspace.remove", map[string]any{"path": target})
+		replyPath(target)
+	case "pin":
+		target, ok := targetOf()
+		if !ok {
+			return
+		}
+		if !isDir(target) {
+			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：不是一个存在的目录"}})
+			return
+		}
+		max := s.store.LoadSettings().PinnedMax
+		count := 0
+		found := -1
+		var foundWS Workspace
+		for i, existing := range st.Workspaces {
+			if existing.Pinned {
+				count++
+			}
+			if found < 0 && sameWorkspace(existing.Path, target, s.store.Home) {
+				found = i
+				foundWS = existing
+			}
+		}
+		if found >= 0 && foundWS.Pinned {
+			views, hiddenOut := s.store.WorkspaceViews(st)
+			sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target, "evicted": 0})
+			return
+		}
+		evicted := 0
+		victim := -1
+		if count >= max {
+			var oldest int64
+			for i, existing := range st.Workspaces {
+				if !existing.Pinned {
+					continue
+				}
+				if victim < 0 || existing.PinnedAt <= oldest {
+					victim = i
+					oldest = existing.PinnedAt
+				}
+			}
+			if victim >= 0 {
+				evicted = 1
+			}
+		}
+		now := time.Now().UnixMilli()
+		addedAt := foundWS.AddedAt
+		if addedAt == 0 {
+			addedAt = now
+		}
+		pinnedRest := make([]Workspace, 0, len(st.Workspaces))
+		unpinnedRest := make([]Workspace, 0, len(st.Workspaces))
+		var victimWS Workspace
+		for i, existing := range st.Workspaces {
+			if sameWorkspace(existing.Path, target, s.store.Home) {
+				continue
+			}
+			if i == victim && evicted == 1 {
+				victimWS = existing
+				victimWS.Pinned = false
+				victimWS.PinnedAt = 0
+				continue
+			}
+			if existing.Pinned {
+				pinnedRest = append(pinnedRest, existing)
+			} else {
+				unpinnedRest = append(unpinnedRest, existing)
+			}
+		}
+		st.Workspaces = append([]Workspace{{Path: target, AddedAt: addedAt, Pinned: true, PinnedAt: now}}, pinnedRest...)
+		if evicted == 1 {
+			st.Workspaces = append(st.Workspaces, victimWS)
+		}
+		st.Workspaces = append(st.Workspaces, unpinnedRest...)
+		if !save() {
+			return
+		}
+		s.store.Audit("workspace.pin", map[string]any{"path": target, "evicted": evicted})
 		views, hiddenOut := s.store.WorkspaceViews(st)
-		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target})
+		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target, "evicted": evicted})
+	case "unpin":
+		target, ok := targetOf()
+		if !ok {
+			return
+		}
+		idx := -1
+		for i, existing := range st.Workspaces {
+			if sameWorkspace(existing.Path, target, s.store.Home) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 || !st.Workspaces[idx].Pinned {
+			views, hiddenOut := s.store.WorkspaceViews(st)
+			sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target})
+			return
+		}
+		removed := st.Workspaces[idx]
+		removed.Pinned = false
+		removed.PinnedAt = 0
+		rest := append(st.Workspaces[:idx:idx], st.Workspaces[idx+1:]...)
+		pinnedCount := 0
+		for _, existing := range rest {
+			if existing.Pinned {
+				pinnedCount++
+			}
+		}
+		ordered := make([]Workspace, 0, len(st.Workspaces))
+		ordered = append(ordered, rest[:pinnedCount]...)
+		ordered = append(ordered, removed)
+		ordered = append(ordered, rest[pinnedCount:]...)
+		st.Workspaces = ordered
+		if !save() {
+			return
+		}
+		s.store.Audit("workspace.unpin", map[string]any{"path": target})
+		replyPath(target)
+	case "reorder":
+		var paths []string
+		raw, ok := body["paths"]
+		if !ok || json.Unmarshal(raw, &paths) != nil {
+			fail(w, 400, "缺少 paths")
+			return
+		}
+		used := make([]bool, len(st.Workspaces))
+		ordered := make([]Workspace, 0, len(st.Workspaces))
+		for _, p := range paths {
+			if p == "" {
+				continue
+			}
+			for i, existing := range st.Workspaces {
+				if used[i] || !sameWorkspace(existing.Path, p, s.store.Home) {
+					continue
+				}
+				used[i] = true
+				ordered = append(ordered, existing)
+				break
+			}
+		}
+		for i, existing := range st.Workspaces {
+			if !used[i] {
+				ordered = append(ordered, existing)
+			}
+		}
+		st.Workspaces = PartitionPinned(ordered)
+		if !save() {
+			return
+		}
+		s.store.Audit("workspace.reorder", map[string]any{"count": len(st.Workspaces)})
+		views, hiddenOut := s.store.WorkspaceViews(st)
+		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut})
 	default:
 		fail(w, 400, "未知 op: "+op)
 	}

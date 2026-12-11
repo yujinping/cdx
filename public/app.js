@@ -2,7 +2,8 @@
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
 import {
-  DEFAULT_PERMISSION, PERMISSION_PRESETS, permissionPreset, presetFromPolicy, sandboxPolicyFor,
+  DEFAULT_PERMISSION, PERMISSION_PRESETS, defaultPermissionOf, permissionPreset,
+  presetFromPolicy, sandboxPolicyFor,
 } from './permissions.js';
 import { changeKind, collectChanges } from './changes.js';
 import { showCodeView, highlightRenderedCode } from './filecm.js';
@@ -28,8 +29,9 @@ import {
   activityClock, activityStepText,
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
+import { pinnedMaxOf, moveWorkspace } from './wspins.js';
 import { rowCenterCss } from './topbar.js';
-import { themeIcon, panelIcon } from './brandicons.js';
+import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
@@ -375,9 +377,11 @@ async function boot() {
   });
   state.ddWorkspace = createDropdown($('#dd-workspace'), {
     title: '工作区（新会话开始前可切换）',
-    icon: FOLDER_SVG,
+    icon: workspaceIcon(),
     onSelect: (v) => selectComposerWorkspace(v),
   });
+  const wsRoIco = $('#ws-ro-ico');
+  if (wsRoIco) wsRoIco.innerHTML = workspaceIcon();
   // 分支行右侧的用量胶囊：累计 tok / 缓存命中 / 上下文占比三选一。
   state.ddUsage = createDropdown($('#stat-usage'), {
     title: '用量',
@@ -428,7 +432,6 @@ let ddSeq = 0;
 
 const SHIELD_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.7 13.8 3.9v4c0 3.4-2.4 6-5.8 6.8-3.4-.8-5.8-3.4-5.8-6.8v-4L8 1.7Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="m5.5 8 1.7 1.7 3.3-3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BRANCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="4.2" cy="3.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4.2" cy="12.6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11.8" cy="5.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5v6M11.8 7v.4c0 1.7-1.3 3-3 3H6.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
-const FOLDER_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>';
 
 /**
  * A DSH-style composer dropdown: a quiet chip trigger plus a floating list of
@@ -640,15 +643,17 @@ function buildEffortOptions() {
 
 /* --------------------------------------------------------------- permission */
 
+let pendingPerm = null;
+// 最近一次真正生效的权限；完全权限风险弹窗取消时回退到这里。
+let appliedPermission = DEFAULT_PERMISSION;
+
 function buildPermissionOptions() {
-  const saved = LS.get('perm', DEFAULT_PERMISSION);
-  const value = PERMISSION_PRESETS.some((p) => p.value === saved) ? saved : DEFAULT_PERMISSION;
+  const value = defaultPermissionOf(state.settings);
   state.ddPerm.setOptions(PERMISSION_PRESETS.map((p) => ({
     value: p.value, label: p.label, desc: p.desc, danger: p.danger,
   })), value);
+  appliedPermission = value;
 }
-
-let pendingPerm = null;
 
 function requestPermission(value) {
   if (value !== 'full-access') {
@@ -670,7 +675,7 @@ function closeRisk() {
 }
 
 function applyPermission(value) {
-  LS.set('perm', value);
+  appliedPermission = value;
   renderBanner();
   autoApprovePending();
   const preset = permissionPreset(value);
@@ -1636,7 +1641,9 @@ function workspaceExists(p) {
 }
 
 function threadGroups() {
-  const saved = (state.workspaces || []).map((w) => w.path);
+  const savedList = state.workspaces || [];
+  const saved = savedList.map((w) => w.path);
+  const savedByPath = new Map(savedList.map((w) => [w.path, w]));
   const hidden = new Set(state.hidden || []);
   const seen = new Set();
   const paths = [];
@@ -1653,6 +1660,7 @@ function threadGroups() {
 
   return paths.map((p) => ({
     path: p,
+    pinned: savedByPath.get(p)?.pinned === true,
     exists: workspaceExists(p),
     threads: sortThreads(
       state.threads.filter((t) => (t.cwd || '') === p),
@@ -1709,6 +1717,10 @@ function paintWorkspaces() {
     const expanded = state.expanded[g.path] ?? (g.path === state.cwd);
     const active = g.path === state.cwd ? ' active' : '';
     const missing = g.exists ? '' : ' missing';
+    const savedRow = (state.workspaces || []).some((w) => w.path === g.path);
+    const pin = g.pinned
+      ? `<span class="ws-pin" title="已置顶" aria-label="已置顶">${WS_PIN_SVG}</span>`
+      : '';
     const items = g.threads.map((t) => {
       const meta = state.threadMeta[t.id] || {};
       const unread = meta.unread && t.id !== state.threadId;
@@ -1722,9 +1734,10 @@ function paintWorkspaces() {
         <button class="mini row-menu" data-act="thread-menu" data-id="${esc(t.id)}" aria-label="会话操作" aria-haspopup="menu">⋯</button>
       </div>`;
     }).join('');
-    return `<div class="ws${expanded ? '' : ' collapsed'}${missing}" data-path="${esc(g.path)}">
-      <div class="ws-row${active}" data-path="${esc(g.path)}" aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(g.path)}">
+    return `<div class="ws${expanded ? '' : ' collapsed'}${missing}${g.pinned ? ' pinned' : ''}" data-path="${esc(g.path)}">
+      <div class="ws-row${active}${g.pinned ? ' pinned' : ''}" data-path="${esc(g.path)}"${savedRow ? ' draggable="true"' : ''} aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(g.path)}">
         <span class="ws-caret" data-act="toggle" data-path="${esc(g.path)}">›</span>
+        ${pin}
         <span class="ws-name">${esc(baseName(g.path))}</span>
         <span class="ws-meta">${g.threads.length}</span>
         <span class="ws-acts">
@@ -1820,10 +1833,13 @@ function applyResumeSettings(res, thread) {
     state.ddModel.setOptions(options, res.model);
   }
   const sandbox = typeof res?.sandbox === 'string' ? res.sandbox : res?.sandbox?.type;
-  if (sandbox || res?.approvalPolicy) {
-    // Show the thread's own policy; switching modes persists on explicit pick.
-    state.ddPerm.setValue(presetFromPolicy(sandbox, res?.approvalPolicy));
-  }
+  // Show the thread's own policy; switching modes persists on explicit pick.
+  // Threads without a recorded policy fall back to the global new-session default.
+  const preset = (sandbox || res?.approvalPolicy)
+    ? presetFromPolicy(sandbox, res?.approvalPolicy)
+    : defaultPermissionOf(state.settings);
+  state.ddPerm.setValue(preset);
+  appliedPermission = preset;
   buildEffortOptions();
   if (res?.reasoningEffort) state.ddEffort.setValue(res.reasoningEffort);
 }
@@ -1968,7 +1984,9 @@ function newThread(clearStorage = true) {
   refreshBranch();
   // A new conversation starts from the saved default mode, not the previous
   // thread's override (a resumed thread may carry full access).
-  state.ddPerm?.setValue(LS.get('perm', DEFAULT_PERMISSION));
+  const value = defaultPermissionOf(state.settings);
+  state.ddPerm?.setValue(value);
+  appliedPermission = value;
   loadDraft();
   $('#input')?.focus();
 }
@@ -2229,8 +2247,55 @@ function fileMenuItems(file) {
   ];
 }
 
-function dirMenuItems(dir) {
-  return [revealMenuItem(dir)];
+const WS_PIN_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+
+function dirMenuItems(dir, withPin = false) {
+  if (!withPin) return [revealMenuItem(dir)];
+  const entry = (state.workspaces || []).find((w) => w.path === dir);
+  const pinItem = entry?.pinned
+    ? { label: '取消置顶', action: () => setWorkspacePinned(dir, false) }
+    : { label: '置顶', action: () => setWorkspacePinned(dir, true) };
+  return [pinItem, revealMenuItem(dir)];
+}
+
+async function setWorkspacePinned(p, pinned) {
+  try {
+    const j = await api('/api/workspaces', { op: pinned ? 'pin' : 'unpin', path: p });
+    if (!j.ok) {
+      toast(j.error?.message || (pinned ? '置顶失败' : '取消置顶失败'));
+      return;
+    }
+    state.workspaces = j.workspaces || [];
+    state.hidden = j.hidden || state.hidden;
+    paintWorkspaces();
+    if (j.evicted > 0) toast('已置顶，自动取消 1 个较早的置顶');
+  } catch (err) {
+    toast(err.message || '操作失败');
+  }
+}
+
+function wsRowIndex(path) {
+  return (state.workspaces || []).findIndex((w) => w.path === path);
+}
+
+function clearWsDropMarks(tree) {
+  tree.querySelectorAll('.ws-row.drop-before, .ws-row.drop-after, .ws-row.drop-blocked')
+    .forEach((el) => el.classList.remove('drop-before', 'drop-after', 'drop-blocked'));
+}
+
+async function persistWorkspaceOrder(prevList) {
+  try {
+    const paths = (state.workspaces || []).map((w) => w.path);
+    const j = await api('/api/workspaces', { op: 'reorder', paths });
+    if (!j.ok) throw new Error(j.error?.message || '排序保存失败');
+    state.workspaces = j.workspaces || [];
+    state.hidden = j.hidden || state.hidden;
+    paintWorkspaces();
+  } catch (err) {
+    state.workspaces = prevList;
+    paintWorkspaces();
+    toast(err.message || '排序保存失败');
+  }
 }
 
 async function fpLoad(dir) {
@@ -3830,6 +3895,28 @@ async function saveChangesTab(on) {
   return st;
 }
 
+async function savePinnedMax(n) {
+  const j = await api('/api/settings', { pinnedMax: n });
+  if (!j.ok) throw new Error(j.error?.message || '保存设置失败');
+  state.settings = j.settings || { ...(state.settings || {}), pinnedMax: n };
+  if (Array.isArray(j.workspaces)) state.workspaces = j.workspaces;
+  if (Array.isArray(j.hidden)) state.hidden = j.hidden;
+  paintWorkspaces();
+  if (j.unpinned > 0) toast(`已取消 ${j.unpinned} 个较早的置顶`);
+  return state.settings;
+}
+
+async function saveDefaultPermission(value) {
+  const st = await saveSetting({ defaultPermission: value });
+  const saved = defaultPermissionOf(st);
+  // 新会话界面（尚未创建 thread、未在运行）立即跟着变；已有会话不动。
+  if (!state.threadId && !state.running) {
+    state.ddPerm?.setValue(saved);
+    appliedPermission = saved;
+  }
+  return st;
+}
+
 function syncSettingsUi() {
   const box = $('#settings-money');
   if (box) box.checked = moneyVisible();
@@ -3839,6 +3926,10 @@ function syncSettingsUi() {
   if (gi) gi.checked = gitIgnoreFilterOn();
   const ct = $('#settings-changes');
   if (ct) ct.checked = changesTabEnabled();
+  const pm = $('#settings-pinned-max');
+  if (pm) pm.value = String(pinnedMaxOf(state.settings));
+  const dp = $('#settings-default-permission');
+  if (dp) dp.value = defaultPermissionOf(state.settings);
   paintCost();
 }
 
@@ -7957,6 +8048,20 @@ function wireUI() {
       toast(err.message || '保存设置失败');
     });
   });
+  $('#settings-pinned-max')?.addEventListener('change', (e) => {
+    const sel = e.target;
+    savePinnedMax(Number(sel.value)).catch((err) => {
+      sel.value = String(pinnedMaxOf(state.settings));
+      toast(err.message || '保存设置失败');
+    });
+  });
+  $('#settings-default-permission')?.addEventListener('change', (e) => {
+    const sel = e.target;
+    saveDefaultPermission(sel.value).catch((err) => {
+      sel.value = defaultPermissionOf(state.settings);
+      toast(err.message || '保存设置失败');
+    });
+  });
   // 另一个标签页改了设置，这边同步。
   window.addEventListener('storage', (e) => {
     if (e.key === 'codex-web:show-money') syncSettingsUi();
@@ -8087,7 +8192,7 @@ function wireUI() {
   $('#risk-ack').addEventListener('change', (e) => { $('#risk-ok').disabled = !e.target.checked; });
   $('#risk-cancel').addEventListener('click', () => {
     closeRisk();
-    state.ddPerm.setValue(LS.get('perm', DEFAULT_PERMISSION));
+    state.ddPerm.setValue(appliedPermission);
   });
   $('#risk-ok').addEventListener('click', () => {
     if ($('#risk-ok').disabled) return;
@@ -8099,7 +8204,7 @@ function wireUI() {
     if (e.key === 'Escape') {
       e.stopPropagation();
       closeRisk();
-      state.ddPerm.setValue(LS.get('perm', DEFAULT_PERMISSION));
+      state.ddPerm.setValue(appliedPermission);
     }
   });
 
@@ -8165,11 +8270,78 @@ function wireUI() {
   });
 
   const tree = $('#ws-tree');
+  let wsDrag = null;
+  let wsPressAct = false;
   tree.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('.ws-row[data-path]');
     if (!row) return;
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, dirMenuItems(row.dataset.path));
+    openCtxMenu(e.clientX, e.clientY, dirMenuItems(row.dataset.path, true));
+  });
+  tree.addEventListener('pointerdown', (e) => {
+    wsPressAct = Boolean(e.target.closest('[data-act], .ws-caret'));
+  });
+  tree.addEventListener('dragstart', (e) => {
+    const row = e.target.closest('.ws-row[data-path]');
+    const from = row ? wsRowIndex(row.dataset.path) : -1;
+    if (!row || wsPressAct || from < 0 || window.matchMedia('(max-width: 820px)').matches) {
+      e.preventDefault();
+      return;
+    }
+    wsDrag = { from, path: row.dataset.path, pinned: Boolean(state.workspaces[from].pinned) };
+    row.classList.add('dragging');
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', row.dataset.path); } catch { /* ignore */ }
+    }
+  });
+  tree.addEventListener('dragover', (e) => {
+    if (!wsDrag) return;
+    const row = e.target.closest('.ws-row[data-path]');
+    clearWsDropMarks(tree);
+    if (!row) return;
+    const to = wsRowIndex(row.dataset.path);
+    if (to < 0) return;
+    const targetPinned = Boolean(state.workspaces[to].pinned);
+    if (to === wsDrag.from || targetPinned !== wsDrag.pinned) {
+      row.classList.add('drop-blocked');
+      return;
+    }
+    const rect = row.getBoundingClientRect();
+    const after = e.clientY > rect.top + rect.height / 2;
+    row.classList.add(after ? 'drop-after' : 'drop-before');
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+  });
+  tree.addEventListener('drop', (e) => {
+    if (!wsDrag) return;
+    e.preventDefault();
+    const drag = wsDrag;
+    wsDrag = null;
+    tree.querySelector('.ws-row.dragging')?.classList.remove('dragging');
+    const row = e.target.closest('.ws-row[data-path]');
+    clearWsDropMarks(tree);
+    if (!row) return;
+    const to = wsRowIndex(row.dataset.path);
+    if (to < 0) return;
+    const rect = row.getBoundingClientRect();
+    const after = e.clientY > rect.top + rect.height / 2;
+    const res = moveWorkspace(state.workspaces, drag.from, to, after);
+    if (!res.ok) {
+      if (res.error) toast(res.error);
+      return;
+    }
+    const unchanged = res.list.every((w, i) => w === state.workspaces[i]);
+    if (unchanged) return;
+    const prev = state.workspaces;
+    state.workspaces = res.list;
+    paintWorkspaces();
+    persistWorkspaceOrder(prev);
+  });
+  tree.addEventListener('dragend', () => {
+    wsDrag = null;
+    tree.querySelector('.ws-row.dragging')?.classList.remove('dragging');
+    clearWsDropMarks(tree);
   });
   tree.addEventListener('click', (e) => {
     const menuBtn = e.target.closest('[data-act="thread-menu"]');

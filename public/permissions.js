@@ -34,6 +34,12 @@ export const PERMISSION_PRESETS = Object.freeze([
   },
 ]);
 
+/** Global default for new sessions, falling back when unset or unknown. */
+export function defaultPermissionOf(settings) {
+  const value = settings?.defaultPermission;
+  return PERMISSION_PRESETS.some((p) => p.value === value) ? value : DEFAULT_PERMISSION;
+}
+
 /** Resolve a preset by machine value, falling back to the default mode. */
 export function permissionPreset(value) {
   return PERMISSION_PRESETS.find((p) => p.value === value)

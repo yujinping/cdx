@@ -104,8 +104,10 @@ func isDir(p string) bool {
 // ---------------------------------------------------------------- workspaces
 
 type Workspace struct {
-	Path    string `json:"path"`
-	AddedAt int64  `json:"addedAt"`
+	Path     string `json:"path"`
+	AddedAt  int64  `json:"addedAt"`
+	Pinned   bool   `json:"pinned,omitempty"`
+	PinnedAt int64  `json:"pinnedAt,omitempty"`
 }
 
 type WorkspaceState struct {
@@ -115,9 +117,11 @@ type WorkspaceState struct {
 }
 
 type WorkspaceView struct {
-	Path    string `json:"path"`
-	AddedAt int64  `json:"addedAt"`
-	Exists  bool   `json:"exists"`
+	Path     string `json:"path"`
+	AddedAt  int64  `json:"addedAt"`
+	Exists   bool   `json:"exists"`
+	Pinned   bool   `json:"pinned,omitempty"`
+	PinnedAt int64  `json:"pinnedAt,omitempty"`
 }
 
 func (s *Store) workspaceFile() string { return filepath.Join(s.StateDir, "workspaces.json") }
@@ -145,7 +149,64 @@ func (s *Store) LoadWorkspaces() WorkspaceState {
 			st.Hidden = append(st.Hidden, h)
 		}
 	}
+	st.Workspaces = PartitionPinned(st.Workspaces)
 	return st
+}
+
+// TrimPinnedToMax keeps the newest max pinned entries (by PinnedAt) and
+// unpins the rest. It reports how many pins were removed.
+func TrimPinnedToMax(ws []Workspace, max int) ([]Workspace, int) {
+	pinned := make([]int, 0, len(ws))
+	for i, w := range ws {
+		if w.Pinned {
+			pinned = append(pinned, i)
+		}
+	}
+	if len(pinned) <= max {
+		return ws, 0
+	}
+	sort.SliceStable(pinned, func(a, b int) bool {
+		return ws[pinned[a]].PinnedAt > ws[pinned[b]].PinnedAt
+	})
+	keep := make(map[int]bool, max)
+	for i := 0; i < max; i++ {
+		keep[pinned[i]] = true
+	}
+	out := make([]Workspace, 0, len(ws))
+	for i, w := range ws {
+		if w.Pinned && keep[i] {
+			out = append(out, w)
+		}
+	}
+	for i, w := range ws {
+		if w.Pinned && keep[i] {
+			continue
+		}
+		if w.Pinned {
+			w.Pinned = false
+			w.PinnedAt = 0
+		}
+		out = append(out, w)
+	}
+	return out, len(pinned) - max
+}
+
+// PartitionPinned re-applies the ordering invariant: pinned entries form the
+// leading block (keeping their relative order), unpinned entries follow in
+// their original order.
+func PartitionPinned(ws []Workspace) []Workspace {
+	out := make([]Workspace, 0, len(ws))
+	for _, w := range ws {
+		if w.Pinned {
+			out = append(out, w)
+		}
+	}
+	for _, w := range ws {
+		if !w.Pinned {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func (s *Store) SaveWorkspaces(st WorkspaceState) error {
@@ -187,7 +248,13 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 			continue
 		}
 		seen[key] = true
-		out = append(out, WorkspaceView{Path: w.Path, AddedAt: w.AddedAt, Exists: isDir(w.Path)})
+		out = append(out, WorkspaceView{
+			Path:     w.Path,
+			AddedAt:  w.AddedAt,
+			Exists:   isDir(w.Path),
+			Pinned:   w.Pinned,
+			PinnedAt: w.PinnedAt,
+		})
 	}
 	hidden := make([]string, 0, len(st.Hidden))
 	hiddenSeen := map[string]bool{}
@@ -209,6 +276,34 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 type AppSettings struct {
 	GitIgnoreFilter bool `json:"gitIgnoreFilter"`
 	ChangesTab      bool `json:"changesTab"`
+	PinnedMax       int  `json:"pinnedMax"`
+	// DefaultPermission is the initial composer permission for new sessions:
+	// read-only, workspace-write or full-access.
+	DefaultPermission string `json:"defaultPermission"`
+}
+
+const DefaultPermissionFallback = "workspace-write"
+
+// ValidDefaultPermission reports whether v is one of the three composer
+// presets. Anything else is treated as "not configured".
+func ValidDefaultPermission(v string) bool {
+	switch v {
+	case "read-only", "workspace-write", "full-access":
+		return true
+	}
+	return false
+}
+
+// ClampPinnedMax keeps the configurable pin limit in 1..9. Lowering the limit
+// never unpins anything; it only blocks new pins.
+func ClampPinnedMax(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 9 {
+		return 9
+	}
+	return n
 }
 
 func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settings.json") }
@@ -216,14 +311,16 @@ func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settin
 // LoadSettings reads settings.json. A missing file, an unparsable one or a
 // missing key all mean "defaults": gitignore filtering on, changes tab off.
 func (s *Store) LoadSettings() AppSettings {
-	st := AppSettings{GitIgnoreFilter: true}
+	st := AppSettings{GitIgnoreFilter: true, PinnedMax: 3, DefaultPermission: DefaultPermissionFallback}
 	raw, err := os.ReadFile(s.settingsFile())
 	if err != nil {
 		return st
 	}
 	var parsed struct {
-		GitIgnoreFilter *bool `json:"gitIgnoreFilter"`
-		ChangesTab      *bool `json:"changesTab"`
+		GitIgnoreFilter   *bool   `json:"gitIgnoreFilter"`
+		ChangesTab        *bool   `json:"changesTab"`
+		PinnedMax         *int    `json:"pinnedMax"`
+		DefaultPermission *string `json:"defaultPermission"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		return st
@@ -234,6 +331,12 @@ func (s *Store) LoadSettings() AppSettings {
 	if parsed.ChangesTab != nil {
 		st.ChangesTab = *parsed.ChangesTab
 	}
+	if parsed.PinnedMax != nil {
+		st.PinnedMax = ClampPinnedMax(*parsed.PinnedMax)
+	}
+	if parsed.DefaultPermission != nil && ValidDefaultPermission(*parsed.DefaultPermission) {
+		st.DefaultPermission = *parsed.DefaultPermission
+	}
 	return st
 }
 
@@ -241,11 +344,17 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureDir()
-	payload, err := json.MarshalIndent(map[string]any{
+	fields := map[string]any{
 		"version":         1,
 		"gitIgnoreFilter": st.GitIgnoreFilter,
 		"changesTab":      st.ChangesTab,
-	}, "", "  ")
+		"pinnedMax":       ClampPinnedMax(st.PinnedMax),
+	}
+	// Invalid values are not persisted; LoadSettings falls back to the default.
+	if ValidDefaultPermission(st.DefaultPermission) {
+		fields["defaultPermission"] = st.DefaultPermission
+	}
+	payload, err := json.MarshalIndent(fields, "", "  ")
 	if err != nil {
 		return err
 	}
