@@ -636,6 +636,46 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 /* 思考 */
 .item.reason { max-width: 900px; }
+
+/* 过程分组：一轮里的思考/命令/文件/工具收成一行，运行中显示活动条 */
+.item.activity { margin: 0 auto 10px; content-visibility: visible; contain-intrinsic-size: none; }
+.item[data-act-off="1"] { display: none !important; }
+.activity-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  background: transparent;
+  border: 1px dashed var(--border-soft);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.activity-head:hover { color: var(--text); border-color: var(--border); background: rgba(255, 255, 255, 0.03); }
+.activity-caret { flex: none; color: var(--muted-2); transition: transform 0.15s; }
+.activity-head[aria-expanded="true"] .activity-caret { transform: rotate(90deg); }
+.activity-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-2); }
+.activity-dot[data-live="1"] { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.activity-label { flex: none; max-width: 55%; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity-time { flex: none; font: 11px var(--mono); color: var(--muted-2); }
+.activity-live { flex: 1; min-width: 0; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.activity-fail { flex: none; color: var(--danger); font-size: 11px; white-space: nowrap; }
+.activity-act { flex: none; color: var(--muted-2); font-size: 11.5px; white-space: nowrap; }
+.tool-brief { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 620px) {
+  .activity-head { gap: 6px; padding: 6px 8px; }
+  .activity-label { max-width: 38%; }
+  .activity-act { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .activity-dot[data-live="1"] { animation: none; }
+  .activity-caret { transition: none; }
+}
+
 .reason-box {
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);

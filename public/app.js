@@ -23,6 +23,10 @@ import {
 import { menuHtml, sortThreads } from './sidemenu.js';
 import { tabHtml, tabClosable } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
+import {
+  itemRole, activityGroups, activitySummary, activeItem, elapsedMs,
+  activityClock, activityStepText,
+} from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { rowCenterCss } from './topbar.js';
 import {
@@ -147,6 +151,8 @@ const state = {
   threadId: null,
   turnId: null,
   running: false,
+  // 本回合开始时间：活动条在条目缺少 startedAtMs 时用它兜底计时。
+  turnStartedAt: 0,
   awaiting: false,
   items: new Map(),
   order: [],
@@ -193,6 +199,8 @@ const state = {
 
 const openState = new Map();
 const paintTimers = new Map();
+// 「过程」组的展开状态：auto（运行中跟随活动条、结束后收起）/ expanded / collapsed。
+const activityMode = new Map();
 
 /* 回复正文产物链接：按 turn 缓存产物集合，fileChange/imageGeneration 更新才失效。 */
 const artifactCache = new Map();     // turnId -> { version, value: { list, candidates } }
@@ -1257,6 +1265,7 @@ function handleEvent(ev) {
       state.running = false;
       state.awaiting = false;
       state.pending.clear();
+      scheduleActivityLayout();
       paintApprovals();
       updateStatus();
       toast('codex app-server 退出了，正在自动重启…', 7000);
@@ -1305,11 +1314,16 @@ function onNotification(method, p, tid) {
       if (st.type === 'active') {
         meta.running = true;
         meta.awaiting = (st.activeFlags || []).some((f) => f === 'waitingOnApproval' || f === 'waitingOnUserInput');
-        if (current) { state.running = true; state.awaiting = meta.awaiting; }
+        if (current) {
+          if (!state.running) state.turnStartedAt = Date.now();
+          state.running = true;
+          state.awaiting = meta.awaiting;
+          scheduleActivityLayout();
+        }
       } else if (st.type === 'idle' || st.type === 'systemError' || st.type === 'notLoaded') {
         meta.running = false;
         meta.awaiting = false;
-        if (current) { state.running = false; state.awaiting = false; }
+        if (current) { state.running = false; state.awaiting = false; scheduleActivityLayout(); }
       }
       if (current) updateStatus();
       paintWorkspaces();
@@ -1322,6 +1336,8 @@ function onNotification(method, p, tid) {
       if (current) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
+        state.turnStartedAt = Date.now();
+        scheduleActivityLayout();
         startArtifactTurn(state.turnId);
         beginTurnCost();
         paintStats();
@@ -1341,6 +1357,7 @@ function onNotification(method, p, tid) {
         state.running = false;
         state.turnId = null;
         state.awaiting = false;
+        scheduleActivityLayout();
         finishTurnCost();
         paintCost();
         finishArtifactTurn(t.id).catch(() => {});
@@ -3809,6 +3826,8 @@ async function saveChangesTab(on) {
 function syncSettingsUi() {
   const box = $('#settings-money');
   if (box) box.checked = moneyVisible();
+  const activity = $('#settings-activity');
+  if (activity) activity.checked = activityEnabled();
   const gi = $('#settings-gitignore');
   if (gi) gi.checked = gitIgnoreFilterOn();
   const ct = $('#settings-changes');
@@ -4765,6 +4784,7 @@ function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false
   }
   invalidateRailPositions();
   scheduleRailRender();
+  scheduleActivityLayout();
   paintAgentTabs();
   if (fp.open) scheduleChangesRefresh();
 }
@@ -4856,6 +4876,7 @@ function mergeFromThread(thread) {
   updateTurnCount();
   invalidateRailPositions();
   scheduleRailRender();
+  scheduleActivityLayout();
   paintAgentTabs();
   if (fp.open) scheduleChangesRefresh();
 }
@@ -4934,6 +4955,7 @@ function absorbTeamItem(item, { final = false, turnId = null } = {}) {
     else block.cards.push({ ...item, _final: final });
   }
   scheduleTeamPaint(block);
+  scheduleActivityLayout();
   if (!rebuilding) scheduleScroll();
 }
 
@@ -5541,6 +5563,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
     $('#messages').appendChild(node);
     updateEmpty();
     paintItem(merged, true);
+    scheduleActivityLayout();
     if (!rebuilding && merged.type === 'userMessage') {
       scheduleRailRender();
       updateTurnCount();
@@ -5548,6 +5571,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
     }
   } else {
     schedulePaint(merged);
+    if (merged.status !== prev?.status || merged._streaming !== prev?._streaming) scheduleActivityLayout();
   }
   if (!rebuilding) scheduleScroll();
   if (!rebuilding && merged.type === 'fileChange') {
@@ -5558,6 +5582,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
 
 function applyDelta(itemId, field, delta, type, tail = false) {
   let it = state.items.get(itemId);
+  const roleBefore = it ? itemRole(it) : 'skip';
   if (!it) {
     it = { id: itemId, type };
     state.items.set(itemId, it);
@@ -5571,6 +5596,7 @@ function applyDelta(itemId, field, delta, type, tail = false) {
   it[field] = (it[field] || '') + (delta || '');
   it._streaming = true;
   schedulePaint(it);
+  if (roleBefore === 'skip' && itemRole(it) === 'process') scheduleActivityLayout();
   if (tail) {
     const node = $(`#messages [data-id="${cssEsc(itemId)}"] pre.out`);
     if (node) node.scrollTop = node.scrollHeight;
@@ -5738,17 +5764,22 @@ function paintItem(it, force = false) {
       const name = it.tool || it.name || '工具';
       const server = it.server ? `${it.server} · ` : '';
       const body = JSON.stringify(it.result ?? it.arguments ?? it.error ?? {}, null, 2);
-      node.innerHTML = `<div class="card">
-        <div class="card-head"><span class="pill ${ok ? 'ok' : ''}">${esc(it.status || (ok ? 'ok' : '…'))}</span><span class="grow">${esc(server + name)}</span><button type="button" class="mini copy-card" data-copy-card title="复制">复制</button></div>
-        <div class="tool-body">${esc(body.slice(0, 6000))}</div>
+      const canFold = activityEnabled();
+      const open = !canFold || isOpen('tool:' + it.id, false);
+      const brief = body.replace(/\s+/g, ' ').slice(0, 80);
+      node.innerHTML = `<div class="card" data-for="${esc(it.id)}">
+        <div class="card-head"><span class="pill ${ok ? 'ok' : ''}">${esc(it.status || (ok ? 'ok' : '…'))}</span><span class="grow">${esc(server + name)}</span><span class="meta tool-brief" title="${esc(brief)}">${esc(brief)}</span><button type="button" class="mini copy-card" data-copy-card title="复制">复制</button>${canFold ? `<button type="button" class="cmd-toggle" data-act="tool-toggle" data-id="${esc(it.id)}" aria-expanded="${open}" title="${open ? '收起' : '展开工具结果'}"><span class="cmd-caret" aria-hidden="true">›</span></button>` : ''}</div>
+        ${open ? `<div class="tool-body">${esc(body.slice(0, 6000))}</div>` : ''}
       </div>`;
       break;
     }
     case 'webSearch': {
       node.className = 'item tool';
       const results = Array.isArray(it.results) ? it.results.slice(0, 8) : [];
-      node.innerHTML = `<div class="card"><div class="card-head"><span class="grow">联网搜索：${esc(it.query || '')}</span></div>
-        ${results.map((r) => `<div class="search-hit"><a href="${esc(r.url || '#')}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url || '')}</a></div>`).join('')}
+      const canFold = activityEnabled();
+      const open = !canFold || isOpen('search:' + it.id, false);
+      node.innerHTML = `<div class="card"><div class="card-head"><span class="grow">联网搜索：${esc(it.query || '')}</span><span class="meta">${results.length} 条结果</span>${canFold ? `<button type="button" class="cmd-toggle" data-act="search-toggle" data-id="${esc(it.id)}" aria-expanded="${open}" title="${open ? '收起结果' : '展开搜索结果'}"><span class="cmd-caret" aria-hidden="true">›</span></button>` : ''}</div>
+        ${open ? results.map((r) => `<div class="search-hit"><a href="${esc(r.url || '#')}" target="_blank" rel="noopener noreferrer">${esc(r.title || r.url || '')}</a></div>`).join('') : ''}
       </div>`;
       break;
     }
@@ -5930,6 +5961,199 @@ function paintReasoning(it, node) {
   node.dataset.shape = shape;
   node.dataset.sig = sig;
 }
+
+/* ------------------------------------------------------------ 「过程」分组 */
+
+let activitySig = '';
+let activityRaf = 0;
+let activityTimer = 0;
+
+function activityEnabled() {
+  return LS.get('collapse-activity', true) !== false;
+}
+
+function captureActivityAnchor(box) {
+  const top = box.getBoundingClientRect().top;
+  for (const el of box.children) {
+    if (!el.classList?.contains('item') && !el.classList?.contains('history-more')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > top + 1) return { el, top: r.top };
+  }
+  return null;
+}
+
+function restoreActivityAnchor(box, anchor) {
+  if (!anchor?.el?.isConnected) return;
+  const delta = anchor.el.getBoundingClientRect().top - anchor.top;
+  if (delta) box.scrollTop += delta;
+}
+
+function scheduleActivityLayout() {
+  if (activityRaf) return;
+  activityRaf = requestAnimationFrame(() => {
+    activityRaf = 0;
+    layoutActivity();
+  });
+}
+
+function stopActivityTicker() {
+  if (!activityTimer) return;
+  clearInterval(activityTimer);
+  activityTimer = 0;
+}
+
+function startActivityTicker() {
+  if (activityTimer) return;
+  activityTimer = setInterval(() => {
+    if (!document.hidden) paintActivityLive();
+  }, 1000);
+}
+
+function layoutActivity() {
+  const box = $('#messages');
+  if (!box) return;
+  const heads = Array.from(box.querySelectorAll('.item.activity'));
+  if (!activityEnabled()) {
+    for (const h of heads) h.remove();
+    for (const n of box.querySelectorAll('.item[data-act-off]')) delete n.dataset.actOff;
+    activitySig = '';
+    stopActivityTicker();
+    return;
+  }
+  const groups = activityGroups(state.order, state.items);
+  const tail = state.items.get(state.order[state.order.length - 1]);
+  const liveTail = !!state.running && itemRole(tail) !== 'focus';
+  const sig = groups.map((g) => `${g.key}:${g.itemIds.length}:${g.itemIds.map((id) => state.items.get(id)?.status || '').join(',')}`).join('|')
+    + `|${state.running ? 1 : 0}|${state.order.length}|${liveTail ? 1 : 0}|`
+    + Array.from(activityMode, ([k, v]) => `${k}=${v}`).join(',');
+  if (sig === activitySig && heads.length === groups.length) {
+    paintActivityLive();
+    return;
+  }
+  activitySig = sig;
+
+  const anchor = state.nearBottom ? null : captureActivityAnchor(box);
+  const keep = new Set(groups.map((g) => g.key));
+  for (const h of heads) {
+    if (!keep.has(h.dataset.actGroup)) h.remove();
+  }
+  const headMap = new Map(
+    Array.from(box.querySelectorAll('.item.activity')).map((h) => [h.dataset.actGroup, h]),
+  );
+  let runningAny = false;
+
+  groups.forEach((g, idx) => {
+    const first = $(`#messages .item[data-id="${cssEsc(g.itemIds[0])}"]`);
+    if (!first) return;
+    let head = headMap.get(g.key);
+    if (!head) {
+      head = document.createElement('div');
+      head.className = 'item activity';
+      head.dataset.actGroup = g.key;
+      head.innerHTML = `<button type="button" class="activity-head" data-act="activity-toggle" data-key="${esc(g.key)}" aria-expanded="false">
+        <span class="activity-caret" aria-hidden="true">›</span>
+        <span class="activity-dot" data-live="0" aria-hidden="true"></span>
+        <span class="activity-label"></span>
+        <span class="activity-time" hidden></span>
+        <span class="activity-live" hidden></span>
+        <span class="activity-fail" hidden></span>
+        <span class="spacer"></span>
+        <span class="activity-act">展开</span>
+      </button>`;
+      headMap.set(g.key, head);
+    }
+    if (head.nextElementSibling !== first) first.parentNode.insertBefore(head, first);
+
+    const items = g.itemIds.map((id) => state.items.get(id)).filter(Boolean);
+    const sum = activitySummary(items);
+    const mode = activityMode.get(g.key) || 'auto';
+    const lastLive = state.running && idx === groups.length - 1 && liveTail;
+    const expanded = mode === 'expanded';
+    const runningGroup = lastLive && !expanded;
+    const active = runningGroup ? activeItem(items) : null;
+    const show = expanded
+      ? null
+      : (runningGroup && mode === 'auto' && active ? new Set([active.id]) : new Set());
+    for (const id of g.itemIds) {
+      const n = $(`#messages .item[data-id="${cssEsc(id)}"]`);
+      if (!n) continue;
+      if (show && !show.has(id)) n.dataset.actOff = '1';
+      else delete n.dataset.actOff;
+    }
+    if (runningGroup) runningAny = true;
+
+    const label = head.querySelector('.activity-label');
+    if (label) label.textContent = sum.label;
+    const timeEl = head.querySelector('.activity-time');
+    const liveEl = head.querySelector('.activity-live');
+    if (timeEl) timeEl.hidden = !runningGroup;
+    if (liveEl) liveEl.hidden = !runningGroup;
+    const failEl = head.querySelector('.activity-fail');
+    if (failEl) {
+      failEl.hidden = !sum.failed;
+      failEl.textContent = sum.failed ? `失败 ${sum.failed}` : '';
+    }
+    const btn = head.querySelector('.activity-head');
+    if (btn) btn.setAttribute('aria-expanded', String(expanded));
+    const act = head.querySelector('.activity-act');
+    if (act) act.textContent = expanded ? '收起' : '展开';
+    const dot = head.querySelector('.activity-dot');
+    if (dot) dot.dataset.live = runningGroup ? '1' : '0';
+    head.dataset.live = runningGroup ? '1' : '0';
+  });
+
+  paintActivityLive();
+  if (runningAny) startActivityTicker(); else stopActivityTicker();
+  if (anchor) restoreActivityAnchor(box, anchor);
+  else if (state.nearBottom) scrollToBottom();
+}
+
+function paintActivityLive() {
+  if (document.hidden) return;
+  const box = $('#messages');
+  if (!box) return;
+  const groups = activityGroups(state.order, state.items);
+  for (const g of groups) {
+    const head = box.querySelector(`.item.activity[data-act-group="${cssEsc(g.key)}"]`);
+    if (!head || head.dataset.live !== '1') continue;
+    const items = g.itemIds.map((id) => state.items.get(id)).filter(Boolean);
+    const active = activeItem(items);
+    const started = Number(active?.startedAtMs || 0);
+    const ms = started > 0 ? Math.max(0, Date.now() - started) : elapsedMs(items, Date.now(), state.turnStartedAt);
+    const timeEl = head.querySelector('.activity-time');
+    const liveEl = head.querySelector('.activity-live');
+    if (timeEl) timeEl.textContent = activityClock(ms);
+    if (liveEl) {
+      liveEl.textContent = activityStepText({
+        running: true,
+        active,
+        elapsedMs: ms,
+        hasOutput: !!(active?.aggregatedOutput || ''),
+      });
+    }
+  }
+}
+
+function toggleActivity(key) {
+  if (!key) return;
+  const cur = activityMode.get(key) || 'auto';
+  activityMode.set(key, cur === 'expanded' ? 'collapsed' : 'expanded');
+  invalidateRailPositions();
+  layoutActivity();
+}
+
+function repaintActivityCards() {
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (it && (it.type === 'mcpToolCall' || it.type === 'dynamicToolCall' || it.type === 'webSearch')) {
+      paintItem(it, true);
+    }
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) paintActivityLive();
+});
 
 function commandText(it) {
   if (Array.isArray(it.command)) return it.command.join(' ');
@@ -6940,6 +7164,8 @@ async function send() {
 
 async function startTurn(msg) {
   state.running = true;
+  state.turnStartedAt = Date.now();
+  scheduleActivityLayout();
   beginTurnCost();
   // 首条消息发出后工作区就定下来了，立刻把下拉换成只读项。
   paintBranch();
@@ -7020,6 +7246,8 @@ async function startTurn(msg) {
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
     state.running = false;
+    state.turnStartedAt = 0;
+    scheduleActivityLayout();
     paintBranch();
     if (state.threadId) {
       const meta = metaOf(state.threadId);
@@ -7702,6 +7930,12 @@ function wireUI() {
     LS.set('show-money', !!e.target.checked);
     paintCost();
   });
+  $('#settings-activity')?.addEventListener('change', (e) => {
+    LS.set('collapse-activity', !!e.target.checked);
+    activitySig = '';
+    repaintActivityCards();
+    layoutActivity();
+  });
   $('#settings-gitignore')?.addEventListener('change', (e) => {
     const box = e.target;
     saveGitIgnoreFilter(box.checked).catch((err) => {
@@ -7719,6 +7953,12 @@ function wireUI() {
   // 另一个标签页改了设置，这边同步。
   window.addEventListener('storage', (e) => {
     if (e.key === 'codex-web:show-money') syncSettingsUi();
+    if (e.key === 'codex-web:collapse-activity') {
+      syncSettingsUi();
+      activitySig = '';
+      repaintActivityCards();
+      layoutActivity();
+    }
   });
   $('#cost-refresh')?.addEventListener('click', () => {
     loadCostPanel().catch((err) => toast(err.message || '读取失败'));
@@ -8023,6 +8263,29 @@ function wireUI() {
       $('#input').focus();
       return;
     }
+    const activityToggle = e.target.closest('[data-act="activity-toggle"]');
+    if (activityToggle) {
+      toggleActivity(activityToggle.dataset.key);
+      return;
+    }
+    const toolToggle = e.target.closest('[data-act="tool-toggle"]');
+    if (toolToggle) {
+      const id = 'tool:' + toolToggle.dataset.id;
+      openState.set(id, !isOpen(id, false));
+      invalidateRailPositions();
+      const it = state.items.get(toolToggle.dataset.id);
+      if (it) paintItem(it, true);
+      return;
+    }
+    const searchToggle = e.target.closest('[data-act="search-toggle"]');
+    if (searchToggle) {
+      const id = 'search:' + searchToggle.dataset.id;
+      openState.set(id, !isOpen(id, false));
+      invalidateRailPositions();
+      const it = state.items.get(searchToggle.dataset.id);
+      if (it) paintItem(it, true);
+      return;
+    }
     const agentOpen = e.target.closest('[data-act="agent-open"]');
     if (agentOpen) {
       openAgentView(agentOpen.dataset.thread, agentOpen.dataset.name);
@@ -8120,6 +8383,10 @@ function wireUI() {
       const card = copyCard.closest('.card');
       const id = card?.dataset.for;
       const it = id ? state.items.get(id) : null;
+      if (it && (it.type === 'mcpToolCall' || it.type === 'dynamicToolCall')) {
+        copyText(JSON.stringify(it.result ?? it.arguments ?? it.error ?? {}, null, 2)).then(() => toast('已复制'));
+        return;
+      }
       // 输出可能被折叠/截断，优先从状态里拿完整文本
       const cmd = it ? commandText(it) : (card?.querySelector('.cmd-inline')?.textContent || '');
       const out = it ? (it.aggregatedOutput || '') : (card?.querySelector('.out')?.textContent || '');
