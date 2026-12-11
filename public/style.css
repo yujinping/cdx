@@ -2458,7 +2458,13 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .branch-ro[hidden] { display: none; }
 .branch-dd .dd-trigger { height: 28px; padding: 0 6px 0 7px; font-size: 12.5px; }
 .branch-dd .dd-label { max-width: 220px; }
+.ws-dd .dd-label { max-width: 160px; }
 .branch-dd .dd-menu { left: 0; right: auto; }
+@media (max-width: 620px) {
+  /* 工作区 + 分支两个控件同排：390px 宽也不能顶出输入框 */
+  .ws-dd .dd-label { max-width: 96px; }
+  .branch-dd:not(.ws-dd) .dd-label { max-width: 150px; }
+}
 .branch-ro {
   display: inline-flex;
   align-items: center;

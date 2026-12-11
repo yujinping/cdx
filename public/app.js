@@ -23,6 +23,7 @@ import {
 import { menuHtml, sortThreads } from './sidemenu.js';
 import { tabHtml, tabClosable } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
+import { workspaceChoices } from './workspaces.js';
 import { rowCenterCss } from './topbar.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
@@ -363,6 +364,11 @@ async function boot() {
     icon: BRANCH_SVG,
     onSelect: (v) => checkoutBranch(v),
   });
+  state.ddWorkspace = createDropdown($('#dd-workspace'), {
+    title: '工作区（新会话开始前可切换）',
+    icon: FOLDER_SVG,
+    onSelect: (v) => selectComposerWorkspace(v),
+  });
   // 分支行右侧的用量胶囊：累计 tok / 缓存命中 / 上下文占比三选一。
   state.ddUsage = createDropdown($('#stat-usage'), {
     title: '用量',
@@ -413,6 +419,7 @@ let ddSeq = 0;
 
 const SHIELD_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.7 13.8 3.9v4c0 3.4-2.4 6-5.8 6.8-3.4-.8-5.8-3.4-5.8-6.8v-4L8 1.7Z" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/><path d="m5.5 8 1.7 1.7 3.3-3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BRANCH_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="4.2" cy="3.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="4.2" cy="12.6" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11.8" cy="5.4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5v6M11.8 7v.4c0 1.7-1.3 3-3 3H6.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
+const FOLDER_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>';
 
 /**
  * A DSH-style composer dropdown: a quiet chip trigger plus a floating list of
@@ -1751,6 +1758,7 @@ async function addWorkspace(p) {
   state.expanded[state.cwd] = true;
   LS.set('ws-expanded', state.expanded);
   paintWorkspaces();
+  paintBranch();
   return true;
 }
 
@@ -1767,6 +1775,7 @@ async function removeWorkspace(p) {
     setCwd(next);
   }
   paintWorkspaces();
+  paintBranch();
   toast('已从工作区移除，不会删除文件夹；会话仍在历史里');
 }
 
@@ -3091,17 +3100,44 @@ function updateMetaRow() {
   const bar = $('#branch-bar');
   if (!bar) return;
   const hasBranch = !!(state.cwd && branchState.repo);
+  const hasWorkspace = ['#dd-workspace', '#ws-ro'].some((sel) => {
+    const el = bar.querySelector(sel);
+    return !!el && !el.hidden;
+  });
   // 用量胶囊是 dd 宿主（不是 .stat-pill），单独判断；轮次仍是 .stat-pill。
   const hasStats = ['#stat-turns', '#stat-usage'].some((sel) => {
     const el = bar.querySelector(sel);
     return !!el && !el.hidden;
   });
-  bar.hidden = !(hasBranch || hasStats);
+  bar.hidden = !(hasBranch || hasWorkspace || hasStats);
+}
+
+/* 新会话的分支行最左侧：工作区下拉；会话开始（或首条消息发送中）后只读。 */
+function paintWorkspacePick() {
+  const picker = $('#dd-workspace');
+  const ro = $('#ws-ro');
+  if (!picker || !ro) return;
+  const canPick = !state.threadId && !state.running;
+  const show = !!state.cwd && (canPick || branchState.repo);
+  picker.hidden = !(show && canPick);
+  ro.hidden = !(show && !canPick);
+  if (!show) return;
+  if (canPick) {
+    state.ddWorkspace?.setOptions(
+      workspaceChoices(state.workspaces, state.cwd, state.hidden),
+      state.cwd,
+    );
+    return;
+  }
+  const name = $('#ws-ro-name');
+  if (name) name.textContent = baseName(state.cwd);
+  ro.title = '当前工作区：' + state.cwd;
 }
 
 function paintBranch() {
   const bar = $('#branch-bar');
   if (!bar) return;
+  paintWorkspacePick();
   const show = !!state.cwd && branchState.repo;
   if (!show) {
     const picker = $('#dd-branch');
@@ -3136,6 +3172,15 @@ function paintBranch() {
   if (text) text.textContent = branchState.detached ? `游离 HEAD · ${name}` : name;
   if (ro) ro.title = branchState.detached ? '当前处于游离 HEAD，不指向任何分支' : `当前分支：${name}`;
   updateMetaRow();
+}
+
+function selectComposerWorkspace(p) {
+  if (!p || p === state.cwd || state.threadId || state.running) return;
+  setCwd(p);
+  state.expanded[p] = true;
+  LS.set('ws-expanded', state.expanded);
+  paintWorkspaces();
+  paintBranch();
 }
 
 async function checkoutBranch(name) {
@@ -6896,6 +6941,8 @@ async function send() {
 async function startTurn(msg) {
   state.running = true;
   beginTurnCost();
+  // 首条消息发出后工作区就定下来了，立刻把下拉换成只读项。
+  paintBranch();
   // 发送即视为“跟随最新”，即使用户之前往上翻过也回到会话底部。
   state.nearBottom = true;
   scrollToBottom(true);
@@ -6973,6 +7020,7 @@ async function startTurn(msg) {
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
     state.running = false;
+    paintBranch();
     if (state.threadId) {
       const meta = metaOf(state.threadId);
       meta.running = false;
