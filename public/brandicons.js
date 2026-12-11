@@ -7,3 +7,12 @@ const SUN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy=
 export function themeIcon(theme) {
   return theme === 'light' ? SUN_SVG : MOON_SVG;
 }
+
+// 右栏开关：关闭时窄条在右（面板在右），打开时换成左栏那款窄条在左的镜像图标。
+const PANEL_CLOSED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M15.5 4.5v15"/></svg>';
+const PANEL_OPEN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8.5 4.5v15"/></svg>';
+
+/** 右栏开关图标：打开时用左栏同款镜像面板。 */
+export function panelIcon(open) {
+  return open ? PANEL_OPEN_SVG : PANEL_CLOSED_SVG;
+}

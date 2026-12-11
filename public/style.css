@@ -315,6 +315,13 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   stroke-linecap: round; stroke-linejoin: round;
 }
 
+/* 五组图标同色：左栏品牌行、右栏操作按钮与顶栏设置 / 右栏开关一致（--muted），
+   hover 同样升到 --text；底色块来自 .mini:hover / .icon-btn:hover。 */
+.brand .mini,
+.fp-actions .mini { color: var(--muted); }
+.brand .mini:hover,
+.fp-actions .mini:hover { color: var(--text); }
+
 /* 图标组：相邻图标边缘间距 16px（26px 盒内留白 5px + 盒间距 6px）；
    右移 2px 让图标到侧栏外缘也是 16px。 */
 .brand-acts { display: flex; align-items: center; gap: 6px; flex: none; margin-right: -2px; }
@@ -2088,7 +2095,8 @@ a:focus-visible {
   background: rgba(255, 255, 255, 0.02);
 }
 .code-lang { font: 10.5px var(--mono); color: var(--muted-2); text-transform: lowercase; }
-.copy-btn, .copy-card, .copy-msg {
+/* 消息行小按钮（复制 / 编辑）用同一套外观：10.5px、透明底、hover 才出底色和边框。 */
+.copy-btn, .copy-card, .copy-msg, .edit-msg {
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -2096,9 +2104,10 @@ a:focus-visible {
   font-size: 10.5px;
   padding: 1px 6px;
 }
-.copy-btn:hover, .copy-card:hover, .copy-msg:hover { color: var(--text); border-color: var(--border); background: var(--panel-2); }
-.msg-role .copy-msg { opacity: 0; margin-left: 6px; }
-.item:hover .msg-role .copy-msg, .msg-role .copy-msg:focus-visible { opacity: 1; }
+.copy-btn:hover, .copy-card:hover, .copy-msg:hover, .edit-msg:hover { color: var(--text); border-color: var(--border); background: var(--panel-2); }
+.msg-role .copy-msg, .msg-role .edit-msg { opacity: 0; margin-left: 6px; }
+.item:hover .msg-role .copy-msg, .item:hover .msg-role .edit-msg,
+.msg-role .copy-msg:focus-visible, .msg-role .edit-msg:focus-visible { opacity: 1; }
 .code-block-inner pre.code {
   margin: 0;
   padding: 9px 11px;
@@ -2344,6 +2353,8 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
   /* 进度指示不算装饰性动效：全局 animation:none 会让「运行中」的 9px
      转圈变成一个静止的坏点。这里放行，并放慢到 1.2s 以降低视觉刺激。 */
   .spin { animation: spin 1.2s linear infinite !important; }
+  /* 刷新按钮同理：点了没有任何反馈等于没响应。 */
+  #fp-refresh.spinning svg { animation: fpSpin 1.2s linear infinite !important; }
 }
 
 @media (max-width: 820px) {
@@ -2548,9 +2559,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .btn.danger:hover:not(:disabled) { background: #8f3232; }
 .btn.danger:disabled { opacity: 0.45; cursor: not-allowed; }
 
-/* user message edit + file:line references */
-.edit-msg { opacity: 0; transition: opacity 0.12s; }
-.item.user:hover .edit-msg, .edit-msg:focus-visible { opacity: 1; }
+/* user message file:line references */
 a.fileref {
   color: #9fc8f0; text-decoration: none;
   border-bottom: 1px dashed rgba(159, 200, 240, 0.4);
@@ -2842,16 +2851,16 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
 
 /* ------------------------------------------------------------ file panel */
 
-/* 右侧栏只是一个图标开关，不要外框；active 只靠颜色表达。hover 与左栏一致给底色块。 */
+/* 右侧栏开关：开合用图标表达状态（不再换色）；hover 与左栏一致给底色块。 */
 #btn-files,
 #btn-files.active,
 #btn-files[aria-pressed="true"] {
   border-color: transparent;
   background: transparent;
 }
-#btn-files:hover { border-color: transparent; background: var(--panel-2); }
 #btn-files.active,
-#btn-files[aria-pressed="true"] { color: var(--accent); }
+#btn-files[aria-pressed="true"] { color: var(--muted); }
+#btn-files:hover { border-color: transparent; background: var(--panel-2); color: var(--text); }
 
 /* ------------------------------------------------------ 可拖拽的栏宽 */
 
@@ -2919,6 +2928,11 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 .fp-tab.active .fp-count { color: var(--text); }
 .fp-count[hidden] { display: none; }
 .fp-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+/* 刷新进行中旋转图标；短请求至少转半秒，避免「点了没反应」 */
+@keyframes fpSpin { to { transform: rotate(360deg); } }
+/* 刷新是必要反馈，系统「减少动态效果」下也保留旋转。 */
+#fp-refresh.spinning svg { animation: fpSpin 0.7s linear infinite; }
+
 /* 和左栏品牌行 / 工作区行同规格：26×26 点击区、16px 图标、无边框。 */
 .fp-actions .mini {
   display: inline-flex; align-items: center; justify-content: center;
@@ -3188,28 +3202,32 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 :root[data-theme="light"] .fp-count { background: #eef1f4; }
 :root[data-theme="light"] .fp-tab.active { background: #eef1f4; }
 :root[data-theme="light"] .fp-tab:hover { background: #f4f7fa; }
-:root[data-theme="light"] #btn-files.active,
-:root[data-theme="light"] #btn-files[aria-pressed="true"] { background: transparent; }
 
 /* --------------------------------------------------------- sidebar capsule */
 
 body.side-collapsed #app { grid-template-columns: 0 1fr; }
 body.side-collapsed #sidebar { visibility: hidden; min-width: 0; padding: 0; border: none; }
-body.side-collapsed #topbar { padding-left: 146px; }
+/* 收起后只留一个 30×30 的抽屉图标（与顶栏图标按钮同规格），
+   顶栏左内边距 = 12 + 30 + 12 */
+body.side-collapsed #topbar { padding-left: 54px; }
 .capsule {
-  position: fixed; top: 12px; left: 12px; z-index: 60;
-  display: flex; align-items: center; gap: 8px; height: 33px; padding: 0 13px;
-  border-radius: 999px; border: 1px solid var(--border);
-  background: var(--panel); color: var(--text); font-size: 12.5px; font-weight: 600;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.22);
+  position: fixed; top: calc(var(--topbar-row1-center) - 15px); left: 12px; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted);
 }
 .capsule[hidden] { display: none; }
-.capsule:hover { border-color: var(--muted-2); }
-.capsule .dot {
-  width: 8px; height: 8px; border-radius: 3px; background: var(--accent);
-  box-shadow: 0 0 12px rgba(79, 140, 255, 0.5);
+.capsule:hover { background: var(--panel-2); color: var(--text); }
+.capsule svg {
+  width: 16px; height: 16px; display: block;
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
 }
-:root[data-theme="light"] .capsule { background: #fff; box-shadow: 0 6px 20px rgba(20, 30, 40, 0.12); }
+/* 抽屉类图标（面板轮廓 + 竖线）笔画少，1.7 比齿轮 / 太阳显细；统提到 1.8。 */
+.capsule svg,
+#btn-collapse svg,
+#btn-files svg { stroke-width: 1.8; }
 
 @media (min-width: 821px) {
   body.fp-open #app { grid-template-columns: var(--side-w, 288px) minmax(0, 1fr) var(--fp-w, 300px); }

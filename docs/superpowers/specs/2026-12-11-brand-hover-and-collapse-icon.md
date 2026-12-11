@@ -63,3 +63,7 @@
 - 修正记录（二）：15px 反而比其余图标小 1px，撤销该覆盖；`#btn-settings svg` 回到与 `.icon-btn svg` 相同的 16×16。
 
 - 修正记录（三）：按用户要求 `#btn-settings svg` 设为 14×14，观察齿轮与抽屉面板图标的视觉平衡。`node --test` 129/129、`go build` + `install` 通过。
+
+- 修正记录（四）：五组图标原来用了两个色阶——左栏品牌行、右栏操作按钮是 `--muted-2`，顶栏设置 / 右栏开关是 `--muted`（暗色 #737b88 vs #9b9ba4，浅色 #a1a1aa vs #71717a）。现统一为 `--muted`，hover 统一升到 `--text`；右栏开关打开时的强调色仍保留。`node --test` 129/129、`go build` + `install` 通过。
+
+- 修正记录（五）：右栏开关不再用强调色表达打开状态。新增 `panelIcon(open)`（关闭窄条在右 `M15.5`，打开窄条在左 `M8.5`，即左栏那款镜像）；`openFilePanel` / `setFilePanel` / `restoreUiShell` 统一走 `fpSyncFilesBtn()` 换图标并同步 `aria-pressed`。`#btn-files` 的 active 色由 `--accent` 改 `--muted`，hover 仍是 `--text` + `--panel-2`。`node --test` 130/130、`go build` + `install` 通过。

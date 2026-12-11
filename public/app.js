@@ -29,7 +29,7 @@ import {
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { rowCenterCss } from './topbar.js';
-import { themeIcon } from './brandicons.js';
+import { themeIcon, panelIcon } from './brandicons.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
@@ -1723,7 +1723,7 @@ function paintWorkspaces() {
       </div>`;
     }).join('');
     return `<div class="ws${expanded ? '' : ' collapsed'}${missing}" data-path="${esc(g.path)}">
-      <div class="ws-row${active}" data-path="${esc(g.path)}" title="${esc(g.path)}">
+      <div class="ws-row${active}" data-path="${esc(g.path)}" aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(g.path)}">
         <span class="ws-caret" data-act="toggle" data-path="${esc(g.path)}">›</span>
         <span class="ws-name">${esc(baseName(g.path))}</span>
         <span class="ws-meta">${g.threads.length}</span>
@@ -2366,8 +2366,7 @@ function openFilePanel() {
   fp.open = true;
   document.body.classList.add('fp-open');
   LS.set('fp-open', true);
-  $('#btn-files').setAttribute('aria-pressed', 'true');
-  $('#btn-files').classList.add('active');
+  fpSyncFilesBtn();
   const tab = fpTabById(fp.active) || fp.tabs[0];
   if (tab) activateFpTab(tab.id, { persist: false });
   return true;
@@ -2381,8 +2380,16 @@ function setFilePanel(show) {
   document.body.classList.remove('fp-open');
   LS.set('fp-open', false);
   if (fp.full) setFpFull(false);
-  $('#btn-files').setAttribute('aria-pressed', 'false');
-  $('#btn-files').classList.remove('active');
+  fpSyncFilesBtn();
+}
+
+/* 右栏开关：开合换图标（关闭窄条在右，打开用左栏镜像），不再靠换色表达。 */
+function fpSyncFilesBtn() {
+  const btn = $('#btn-files');
+  if (!btn) return;
+  btn.innerHTML = panelIcon(fp.open);
+  btn.setAttribute('aria-pressed', fp.open ? 'true' : 'false');
+  btn.classList.toggle('active', fp.open);
 }
 
 function initFileTree() {
@@ -2821,8 +2828,7 @@ function restoreUiShell() {
     $('#filepanel').hidden = false;
     fp.open = true;
     document.body.classList.add('fp-open');
-    $('#btn-files').setAttribute('aria-pressed', 'true');
-    $('#btn-files').classList.add('active');
+    fpSyncFilesBtn();
   }
   restoreResizerWidths();
   fpRenderTabs();
@@ -5650,7 +5656,7 @@ function paintItem(it, force = false) {
       const content = it.content || [];
       const text = content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
       const media = content.filter((c) => c.type !== 'text').map(userMediaHtml).join('');
-      node.innerHTML = `<div class="msg-role">你 <button type="button" class="mini edit-msg" data-edit-msg title="回到这条消息之前并重新发送">编辑</button></div><div class="msg-body">${esc(text).replace(/\n/g, '<br>')}${media}</div>`;
+      node.innerHTML = `<div class="msg-role">You <button type="button" class="mini edit-msg" data-edit-msg title="回到这条消息之前并重新发送">编辑</button></div><div class="msg-body">${esc(text).replace(/\n/g, '<br>')}${media}</div>`;
       break;
     }
     case 'agentMessage': {
@@ -7643,7 +7649,7 @@ function checkQuoteSelection() {
   const below = rect.top < 58;
   let x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, rect.left + rect.width / 2));
   const y = below ? Math.min(window.innerHeight - 8, rect.bottom + 8) : Math.max(8, rect.top - 8);
-  // 选中消息第一行时，气泡默认会压住上方的「你 / CODEX」标签，向右让开。
+  // 选中消息第一行时，气泡默认会压住上方的「YOU / CODEX」标签，向右让开。
   const role = startEl?.closest('.item')?.querySelector('.msg-role');
   if (role) {
     const labelRange = document.createRange();
@@ -8010,8 +8016,21 @@ function wireUI() {
 
   $('#btn-files')?.addEventListener('click', () => { toggleFilePanel().catch(() => {}); });
   $('#fp-close')?.addEventListener('click', () => setFilePanel(false));
-  $('#fp-refresh')?.addEventListener('click', () => {
-    refreshActiveFpTab().catch((err) => toast(err.message || '刷新失败'));
+  $('#fp-refresh')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (btn.classList.contains('spinning')) return;
+    btn.classList.add('spinning');
+    const started = Date.now();
+    try {
+      await refreshActiveFpTab();
+    } catch (err) {
+      toast(err.message || '刷新失败');
+    } finally {
+      // 本地很快返回时也保证图标转够 0.5s，给出可见反馈。
+      const left = 500 - (Date.now() - started);
+      if (left > 0) await new Promise((r) => setTimeout(r, left));
+      btn.classList.remove('spinning');
+    }
   });
   $('#fp-view-mode')?.addEventListener('click', () => {
     const tab = fpActiveTab();
@@ -8181,18 +8200,9 @@ function wireUI() {
       }
       return;
     }
+    // 标题栏整行就是展开/收起开关；切工作区走会话条目或新会话的工作区下拉。
     const row = e.target.closest('.ws-row');
-    if (row) {
-      const p = row.dataset.path;
-      setCwd(p);
-      state.expanded[p] = true;
-      LS.set('ws-expanded', state.expanded);
-      const last = lastThreadFor(p);
-      if (last) resumeThread(last).catch(() => newThread());
-      else newThread();
-      paintWorkspaces();
-      showSidebar(false);
-    }
+    if (row) toggleWorkspace(row.dataset.path);
   });
 
   $('#thread-menu').addEventListener('click', (e) => {
