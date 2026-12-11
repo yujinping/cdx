@@ -22,6 +22,7 @@ import {
 } from './stats.js';
 import { menuHtml, sortThreads } from './sidemenu.js';
 import { tabHtml, tabClosable } from './fptabs.js';
+import { treeRows, treeKey } from './filetree.js';
 import { rowCenterCss } from './topbar.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
@@ -1949,6 +1950,13 @@ function newThread(clearStorage = true) {
 
 const fp = { open: false, root: '', tabs: [], active: '', full: false, cache: new Map(), expanded: new Set(), busy: new Set() };
 
+/* 文件树刷新：单飞（同一时间最多一个在途请求）、结果序号、上次成功时间。
+ * fpTreeKey 记录当前 DOM 对应的可见行签名，内容没变就不重绘。 */
+let fpRefreshing = null;
+let fpRefreshSeq = 0;
+let fpLastLoadAt = 0;
+let fpTreeKey = '';
+
 function relToRoot(p) {
   // 文件树未初始化时（如刚加载、右栏没开），退回当前工作区，保证「添加到会话」仍写相对路径。
   const root = fp.root || state.cwd;
@@ -2215,6 +2223,7 @@ function fpRow(entry, depth) {
   row.className = 'fp-row';
   row.dataset.path = entry.path;
   row.dataset.type = entry.type;
+  row.dataset.depth = String(depth);
   row.style.paddingLeft = `${8 + depth * 14}px`;
   row.setAttribute('role', 'treeitem');
   if (entry.type === 'dir') {
@@ -2246,40 +2255,35 @@ function fpRow(entry, depth) {
   return row;
 }
 
-function fpRenderInto(box, dir, depth) {
-  const entries = fp.cache.get(dir);
-  if (!entries) {
-    if (fp.busy.has(dir)) {
-      const wait = document.createElement('div');
-      wait.className = 'fp-loading';
-      wait.style.paddingLeft = `${20 + depth * 14}px`;
-      wait.textContent = '载入中…';
-      box.appendChild(wait);
-    }
-    return;
-  }
-  for (const entry of entries) {
-    const row = fpRow(entry, depth);
-    box.appendChild(row);
-    if (entry.type === 'dir' && fp.expanded.has(entry.path)) {
-      const kids = document.createElement('div');
-      kids.className = 'fp-kids';
-      box.appendChild(kids);
-      fpRenderInto(kids, entry.path, depth + 1);
-    }
-  }
-}
-
 function fpRenderAll() {
   const tree = $('#fp-tree');
   if (!tree) return;
-  tree.innerHTML = '';
-  if (!fp.root) return;
-  fpRenderInto(tree, fp.root, 0);
+  const rows = fp.root ? treeRows(fp.cache, fp.root, fp.expanded) : [];
+  const key = treeKey(rows);
+  // 只有文件内容变了、目录项没变：保持现有 DOM，避免刷新时整树闪动。
+  if (key === fpTreeKey) return;
+  fpTreeKey = key;
+  const frag = document.createDocumentFragment();
+  for (const { entry, depth } of rows) frag.appendChild(fpRow(entry, depth));
+  tree.replaceChildren(frag);
 }
 
-async function refreshFileTree(root = state.cwd, { force = false } = {}) {
-  if (!root) return;
+function refreshFileTree(root = state.cwd, opts = {}) {
+  if (!root) return Promise.resolve();
+  if (fpRefreshing) {
+    // 同一目录复用在途请求；换工作区则排队等它结束，避免两次刷新同时清缓存。
+    if (root === fp.root) return fpRefreshing;
+    return fpRefreshing.catch(() => {}).then(() => refreshFileTree(root, opts));
+  }
+  const p = fpRefreshTree(root, opts).finally(() => {
+    if (fpRefreshing === p) fpRefreshing = null;
+  });
+  fpRefreshing = p;
+  return p;
+}
+
+async function fpRefreshTree(root, { force = false } = {}) {
+  const seq = ++fpRefreshSeq;
   const changed = root !== fp.root;
   fp.root = root;
   if (changed) {
@@ -2291,13 +2295,34 @@ async function refreshFileTree(root = state.cwd, { force = false } = {}) {
   }
   $('#fp-root').textContent = shortPath(root);
   $('#fp-root').title = '复制完整路径：' + root;
-  await fpLoad(root);
-  // 已展开的子目录同样要重取，否则刷新后它们会变成空节点。
-  if (force) await Promise.all([...fp.expanded].map((d) => fpLoad(d).catch(() => {})));
+  // 先清脏再拉：拉取期间又来的变更会重新置脏，下次触发还会再刷。
+  const wasDirty = fpTreeDirty;
+  fpTreeDirty = false;
+  try {
+    await fpLoad(root);
+    // 已展开的子目录同样要重取，否则刷新后它们会变成空节点。
+    if (force) await Promise.all([...fp.expanded].map((d) => fpLoad(d).catch(() => {})));
+  } catch (err) {
+    fpTreeDirty = fpTreeDirty || wasDirty;
+    throw err;
+  }
+  if (seq !== fpRefreshSeq) return;
   const tree = $('#fp-tree');
   const top = tree ? tree.scrollTop : 0;
   fpRenderAll();
   if (tree) tree.scrollTop = top;
+  fpLastLoadAt = Date.now();
+}
+
+/* 切回文件页 / 窗口重新聚焦时调用：先出缓存，再按需在后台刷新。
+ * 调用方不 await，pane 与 tab 高亮当帧就能画出来。 */
+const FP_REVALIDATE_MS = 10000;
+function revalidateFileTree() {
+  if (!state.cwd) return Promise.resolve();
+  const rootChanged = fp.root !== state.cwd;
+  const stale = Date.now() - fpLastLoadAt > FP_REVALIDATE_MS;
+  if (!rootChanged && !fpTreeDirty && !stale) return Promise.resolve();
+  return refreshFileTree(state.cwd, { force: true }).catch(() => {});
 }
 
 async function toggleFilePanel() {
@@ -2339,12 +2364,37 @@ function initFileTree() {
     if (!row) return;
     const p = row.dataset.path;
     if (row.dataset.type === 'dir') {
-      if (fp.expanded.has(p)) fp.expanded.delete(p);
-      else fp.expanded.add(p);
-      row.setAttribute('aria-expanded', fp.expanded.has(p) ? 'true' : 'false');
-      row.querySelector('.fp-caret')?.classList.toggle('open', fp.expanded.has(p));
-      try { await fpLoad(p); } catch (err) { toast(err.message || '读取目录失败'); }
-      fpRenderAll();
+      const depth = Number(row.dataset.depth) || 0;
+      const open = !fp.expanded.has(p);
+      if (open) fp.expanded.add(p);
+      else fp.expanded.delete(p);
+      row.setAttribute('aria-expanded', open ? 'true' : 'false');
+      row.querySelector('.fp-caret')?.classList.toggle('open', open);
+      if (!open) {
+        // 收起只移除这段子树（连续兄弟节点），不重建其它行。
+        let el = row.nextElementSibling;
+        while (el && Number(el.dataset.depth) > depth) {
+          const next = el.nextElementSibling;
+          el.remove();
+          el = next;
+        }
+        fpTreeKey = treeKey(treeRows(fp.cache, fp.root, fp.expanded));
+        return;
+      }
+      try {
+        await fpLoad(p);
+      } catch (err) {
+        toast(err.message || '读取目录失败');
+        return;
+      }
+      // 等待期间又收起、或整树已被刷新换成新行：放弃插入。
+      if (!fp.expanded.has(p) || !row.isConnected) return;
+      const frag = document.createDocumentFragment();
+      for (const { entry, depth: d } of treeRows(fp.cache, p, fp.expanded, depth + 1)) {
+        frag.appendChild(fpRow(entry, d));
+      }
+      row.after(frag);
+      fpTreeKey = treeKey(treeRows(fp.cache, fp.root, fp.expanded));
       return;
     }
     // 单击文本文件直接在右栏查看；Shift+单击保留原来的「插入 @ 提及」。
@@ -2386,7 +2436,7 @@ function initFileTree() {
     const label = e.target.closest('[data-activate]');
     if (!label) return;
     const tab = fpTabById(label.dataset.activate);
-    activateFpTab(label.dataset.activate, { refresh: tab?.kind === 'files', focus: true });
+    activateFpTab(label.dataset.activate, { focus: true });
   });
   strip?.addEventListener('auxclick', (e) => {
     if (e.button !== 1) return;
@@ -2452,7 +2502,8 @@ function initFileTree() {
   window.addEventListener('focus', () => {
     if (!fp.open) return;
     const kind = fpActiveTab()?.kind;
-    if (kind === 'changes' || kind === 'diff') refreshActiveFpTab().catch(() => {});
+    if (kind === 'files') revalidateFileTree();
+    else if (kind === 'changes' || kind === 'diff') refreshActiveFpTab().catch(() => {});
   });
 
   $('#messages').addEventListener('toggle', (e) => {
@@ -2750,7 +2801,7 @@ function restoreUiShell() {
   fpRenderTabs();
 }
 
-function activateFpTab(id, { persist = true, refresh = false, focus = false } = {}) {
+function activateFpTab(id, { persist = true, focus = false } = {}) {
   const tab = fpTabById(id);
   if (!tab) return;
   fp.active = tab.id;
@@ -2760,9 +2811,8 @@ function activateFpTab(id, { persist = true, refresh = false, focus = false } = 
   if (focus) $('#fp-tabstrip .fp-tab.active .fp-tab-label')?.focus?.();
   let work;
   if (tab.kind === 'files') {
-    const force = refresh || fpTreeDirty;
-    fpTreeDirty = false;
-    work = force || fp.root !== state.cwd ? refreshFileTree(state.cwd, { force }) : Promise.resolve();
+    // 缓存树当帧就画，取数放到后台（脏 / 根变化 / 超过 10s 才真正刷新）。
+    work = revalidateFileTree();
   } else if (tab.kind === 'changes') {
     work = refreshChanges();
   } else if (tab.kind === 'view') {
@@ -3003,11 +3053,9 @@ const scheduleChangesRefresh = debounce(async () => {
 // 面板开着且正看文件页时即时重取；否则先记脏，等切回文件页再拉。
 let fpTreeDirty = false;
 const scheduleFilesRefresh = debounce(() => {
-  if (!fp.open || fpActiveTab()?.kind !== 'files') {
-    fpTreeDirty = true;
-    return;
-  }
-  fpTreeDirty = false;
+  // 有变更要拉：先记脏（刷新成功才清），切页时若撞上在途请求也不会丢这次更新。
+  fpTreeDirty = true;
+  if (!fp.open || fpActiveTab()?.kind !== 'files') return;
   refreshFileTree(state.cwd, { force: true }).catch(() => {});
 }, 800);
 
