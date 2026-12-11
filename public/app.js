@@ -29,6 +29,7 @@ import {
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { rowCenterCss } from './topbar.js';
+import { themeIcon } from './brandicons.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
@@ -279,7 +280,7 @@ function applyTheme(theme) {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f7f7f8' : '#0f0f11');
   const btn = $('#btn-theme');
   if (btn) {
-    btn.textContent = t === 'light' ? '☀' : '☾';
+    btn.innerHTML = themeIcon(t);
     btn.title = t === 'light' ? '切换到深色' : '切换到浅色';
   }
 }

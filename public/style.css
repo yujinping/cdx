@@ -2,6 +2,8 @@
    近黑底 #0f0f11、抬升面板 #18181c、蓝色强调 #4f8cff、紫色链接 #a48bff。 */
 :root {
   --turn-rail-w: 54px;
+  /* 顶栏第二行（会话 / 产物 tab）总高：30px 按钮 + 上下各 6px。 */
+  --convo-tabs-h: 42px;
   /* 顶栏实际高度，JS 会按 #topbar 实测覆盖；文件栏与浮层靠它对齐。 */
   --topbar-h: 88px;
   /* 顶栏第一行（标题行）的垂直中心，JS 实测写入；右上角固定的「设置 /
@@ -137,7 +139,9 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 6px 14px;
+  /* 右侧不留内边距：图标到侧栏外缘 = 1 边框 + 12 侧栏内边距 + 5 按钮留白 = 18px，
+     再由 .brand-acts 的 -2px 收到 16px（与其他两处一致）。 */
+  padding: 2px 0 14px 6px;
   font-weight: 600;
   letter-spacing: 0.01em;
 }
@@ -295,18 +299,25 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 
 .mini:hover { color: var(--text); background: var(--panel-2); }
 
-/* 品牌行的主题 / 收起图标：26px 方形点击区，字形 17px；行高不变 */
+/* 品牌行的主题 / 收起图标：26px 方形点击区，内容盒 16×16 放 SVG；行高不变 */
 .brand .mini {
   width: 26px;
   height: 26px;
-  padding: 0;
+  padding: 5px;
   flex: none;
-  font-size: 17px;
   /* 不覆盖 display，`.only-mobile` 的显隐才继续生效 */
-  line-height: 26px;
-  text-align: center;
   border-radius: 7px;
 }
+/* 与顶栏 `.icon-btn svg` 同规格：16px、1.7 描边。 */
+.brand .mini svg {
+  width: 16px; height: 16px; display: block;
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* 图标组：相邻图标边缘间距 16px（26px 盒内留白 5px + 盒间距 6px）；
+   右移 2px 让图标到侧栏外缘也是 16px。 */
+.brand-acts { display: flex; align-items: center; gap: 6px; flex: none; margin-right: -2px; }
 
 .ws-tree {
   flex: 1;
@@ -1935,9 +1946,11 @@ a:focus-visible {
   right: 28px;
   bottom: 190px;
   z-index: 15;
-  border-radius: 999px;
-  padding: 6px 12px;
-  font-size: 11.5px;
+  width: 32px; height: 32px;
+  padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  font-size: 13px; line-height: 1;
   background: var(--panel-2);
   border-color: var(--border);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -2736,6 +2749,15 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
 :root[data-theme="light"] .btn.send:hover:not(:disabled),
 :root[data-theme="light"] .btn.primary:hover { background: #3f70f0; }
 
+/* 回到底部：浅色下不要重阴影，用中性灰填充；不和发送按钮抢蓝色 */
+:root[data-theme="light"] .latest-btn {
+  background: #e9edf1;
+  border-color: #d7dde4;
+  color: var(--text-dim);
+  box-shadow: none;
+}
+:root[data-theme="light"] .latest-btn:hover { background: #dfe5ec; border-color: #c9d2dc; }
+
 /* ---------- settings sheet ---------- */
 .set-btn { font-size: 14px; padding: 3px 7px; color: var(--muted); }
 .settings {
@@ -2820,14 +2842,14 @@ button.set-item:hover { background: var(--panel-2); border-color: var(--border);
 
 /* ------------------------------------------------------------ file panel */
 
-/* 右侧栏只是一个图标开关，不要外框；active 只靠颜色表达。 */
+/* 右侧栏只是一个图标开关，不要外框；active 只靠颜色表达。hover 与左栏一致给底色块。 */
 #btn-files,
-#btn-files:hover,
 #btn-files.active,
 #btn-files[aria-pressed="true"] {
   border-color: transparent;
   background: transparent;
 }
+#btn-files:hover { border-color: transparent; background: var(--panel-2); }
 #btn-files.active,
 #btn-files[aria-pressed="true"] { color: var(--accent); }
 
@@ -2856,7 +2878,8 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 /* 右侧栏 tab：可关闭的预览标签页 + 共用工具栏 */
 .fp-tabs {
   display: flex; align-items: center; gap: 6px;
-  padding: 0 8px 0 6px; height: 40px; flex: none; min-width: 0;
+  /* 右侧 11 + 按钮留白 5 = 图标离面板右缘 16px，与左栏品牌行、顶栏右侧一致 */
+  padding: 0 11px 0 6px; height: 40px; flex: none; min-width: 0;
   border-bottom: 1px solid var(--border-soft);
 }
 .fp-tabstrip {
@@ -2895,13 +2918,16 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 }
 .fp-tab.active .fp-count { color: var(--text); }
 .fp-count[hidden] { display: none; }
-.fp-actions { display: flex; align-items: center; flex: none; }
+.fp-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+/* 和左栏品牌行 / 工作区行同规格：26×26 点击区、16px 图标、无边框。 */
 .fp-actions .mini {
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 13px;
+  width: 26px; height: 26px; padding: 0;
+  border-radius: 7px;
+  font-size: 16px;
 }
 .fp-actions .mini svg {
-  width: 14px; height: 14px; display: block;
+  width: 16px; height: 16px; display: block;
   fill: none; stroke: currentColor; stroke-width: 1.7;
   stroke-linecap: round; stroke-linejoin: round;
 }
@@ -3190,6 +3216,8 @@ body.side-collapsed #topbar { padding-left: 146px; }
   body.side-collapsed.fp-open #app { grid-template-columns: 0 minmax(0, 1fr) var(--fp-w, 300px); }
   body.fp-open .filepanel {
     position: relative; width: auto; min-width: 280px; height: 100vh; height: 100dvh;
+    top: calc(var(--topbar-h) - var(--convo-tabs-h));
+    height: calc(100dvh - var(--topbar-h) + var(--convo-tabs-h));
     box-shadow: none;
   }
 }
@@ -3399,12 +3427,18 @@ body.side-collapsed #topbar { padding-left: 146px; }
 
 /* 右侧栏与顶栏对齐，避免页面出现多余的纵向滚动条 */
 @media (min-width: 821px) {
-  body.fp-open .filepanel { height: calc(100dvh - var(--topbar-h)); }
+  body.fp-open .filepanel { height: calc(100dvh - var(--topbar-h) + var(--convo-tabs-h)); }
+  /* 文件 tab 行与「会话 / 产物」同高：中心线与顶栏底边都对齐。
+     顶边线用 inset 阴影画，不占行高，否则 tab 会往下偏 0.5px。 */
+  body.fp-open:not(.fp-full) .fp-tabs {
+    height: var(--convo-tabs-h);
+    box-shadow: inset 0 1px 0 var(--border-soft);
+  }
 }
 
 /* 右侧栏与设置固定在窗口右上角，不随面板开合移动；
    垂直中心对齐顶栏第一行：top = 行中心 - 半个按钮高（30px）。 */
-#btn-files { position: fixed; right: 19px; top: calc(var(--topbar-row1-center) - 15px); z-index: 55; }
+#btn-files { position: fixed; right: 9px; top: calc(var(--topbar-row1-center) - 15px); z-index: 55; }
 
 /* 右栏打开时顶栏在栏左缘断掉，右上角（设置 / 右栏开关）会露出页面底色。
    在栏宽、顶栏高度这块补一条同顶栏的底，边框与阴影和文件栏接上。 */
@@ -3415,13 +3449,13 @@ body.side-collapsed #topbar { padding-left: 146px; }
     top: 0;
     right: 0;
     width: var(--fp-w, 300px);
-    height: var(--topbar-h);
+    /* 只补顶栏第一行；第二行由右栏自己的 tab 行覆盖。
+       不画左边框：这里没有 resizer，留着会与右栏左框错开 1px，像条多余的线。 */
+    height: calc(var(--topbar-h) - var(--convo-tabs-h));
     z-index: 44;
     background: var(--topbar-bg);
     -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
-    border-left: 1px solid var(--border);
-    border-bottom: 1px solid var(--border-soft);
     pointer-events: none;
   }
 }
@@ -3468,13 +3502,16 @@ body.side-collapsed #topbar { padding-left: 146px; }
 /* 设置对话框 */
 .settings-btn {
   position: fixed;
-  right: 55px;
+  /* 与右栏开关 30px 盒间距 2px → 图标边缘间距 16px；右侧 41+7 = 16px 边距 */
+  right: 41px;
   top: calc(var(--topbar-row1-center) - 15px);
   z-index: 55;
   border-color: transparent;
   background: transparent;
 }
-.settings-btn:hover { border-color: transparent; background: transparent; color: var(--text); }
+/* 齿轮路径比面板图标满，缩到 14px 降低视觉重量 */
+#btn-settings svg { width: 14px; height: 14px; }
+.settings-btn:hover { border-color: transparent; background: var(--panel-2); color: var(--text); }
 .settings-dialog {
   width: min(700px, calc(100vw - 32px));
   /* 高度固定：切换「常规 / 优化」时面板不跳；内容多了在各 pane 里滚动。
