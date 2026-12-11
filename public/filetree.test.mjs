@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 
 import { treeRows, treeKey } from './filetree.js';
 
@@ -74,4 +75,32 @@ test('treeKey：同样的行签名相同，路径/类型/深度/顺序变化都�
 
 test('treeKey：空行列表是空串', () => {
   assert.equal(treeKey([]), '');
+});
+
+test('文件树：打开目录使用独立图标，展开箭头更大', async () => {
+  const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+  assert.match(js, /function folderIcon\(open = false\)/);
+  assert.match(js, /fill-opacity="\.62"/);
+  assert.match(js, /caret\.innerHTML = '<svg/);
+
+  const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
+  const caret = css.match(/\.fp-caret \{([^}]*)\}/);
+  assert.ok(caret, '缺少文件树展开箭头样式');
+  assert.match(caret[1], /width: 14px/);
+  assert.match(caret[1], /top: 1px/);
+  assert.match(css, /\.fp-caret svg \{ width: 13px; height: 13px/);
+  assert.match(css, /\.fp-spacer \{ width: 14px/);
+});
+
+test('文件树：常见文件类型有独立形状和主题感知配色', async () => {
+  const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+  for (const marker of ['SVG_CODE', 'SVG_TAG', 'SVG_BRACES', 'SVG_HASH', 'SVG_MD', 'SVG_TERMINAL', 'SVG_DB', 'SVG_SHEET', 'SVG_VIDEO', 'SVG_AUDIO', 'SVG_FONT', 'SVG_HEX']) {
+    assert.match(js, new RegExp(`const ${marker} =`), `缺少 ${marker} 图标`);
+  }
+  assert.match(js, /tsx: \['TSX', '#61dafb'\]/);
+  assert.match(js, /vue: \['V', '#42b883'\]/);
+  assert.match(js, /return `light-dark\(#\$\{ch\(/);
+
+  const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
+  assert.match(css, /:root \{\n  color-scheme: dark;/);
 });

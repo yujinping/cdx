@@ -18,7 +18,7 @@
 <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="./icon-192.png" />
 <link rel="manifest" href="./manifest.webmanifest" />
-<meta name="theme-color" content="#0f0f11" />
+<meta name="theme-color" content="#2d2d34" />
 <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -305,54 +305,42 @@
       <button id="tab-cost" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="pane-cost" tabindex="-1">优化</button>
     </div>
     <div id="pane-general" class="settings-pane" role="tabpanel" aria-labelledby="tab-general">
-      <label class="settings-row">
-        <input id="settings-money" type="checkbox" />
-        <span class="settings-label">显示花费指标</span>
-        <span class="settings-desc">输入框下方的「本轮 ¥」和「累计 ¥」，关闭后两项都隐藏</span>
-      </label>
-      <label class="settings-row">
-        <input id="settings-activity" type="checkbox" />
-        <span class="settings-label">会话区收起过程</span>
-        <span class="settings-desc">默认开启：思考、命令、文件改动、工具调用合并成一行「过程」，只完整显示你的消息与最终答复；运行中跟随当前步骤</span>
-      </label>
-      <label class="settings-row">
-        <input id="settings-gitignore" type="checkbox" />
-        <span class="settings-label">隐藏 .gitignore 忽略的文件</span>
-        <span class="settings-desc">默认开启，整个工作区生效：右栏文件树里不再出现被忽略的文件和文件夹；目录选择器不受影响</span>
-      </label>
-      <label class="settings-row">
-        <input id="settings-changes" type="checkbox" />
-        <span class="settings-label">右侧栏显示「变更」</span>
-        <span class="settings-desc">默认关闭，整个工作区生效：开启后右栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起</span>
-      </label>
-      <label class="settings-row">
-        <select id="settings-default-permission" aria-label="新会话默认权限">
-          <option value="read-only">仅可查看</option>
-          <option value="workspace-write" selected>工作区内修改</option>
-          <option value="full-access">完全权限</option>
-        </select>
-        <span class="settings-label">新会话默认权限</span>
-        <span class="settings-desc">仅影响新会话初始权限；会话开始后仍可在输入框上方调整</span>
-      </label>
-      <label class="settings-row">
-        <select id="settings-pinned-max" aria-label="工作区置顶上限">
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="3" selected>3</option>
-          <option value="4">4</option>
-          <option value="5">5</option>
-          <option value="6">6</option>
-          <option value="7">7</option>
-          <option value="8">8</option>
-          <option value="9">9</option>
-        </select>
-        <span class="settings-label">工作区置顶上限</span>
-        <span class="settings-desc">默认 3，范围 1–9；满员时自动取消最早的置顶，调低上限会取消较旧的置顶</span>
-      </label>
-      <div id="settings-install" class="settings-row settings-row-cta" hidden>
-        <span class="settings-label">安装为桌面应用</span>
-        <span class="settings-desc">装成独立窗口的应用，从启动台 / 应用程序直接打开，不显示地址栏</span>
-        <button id="settings-install-btn" class="btn" type="button">安装</button>
+      <div class="settings-scroll">
+        <label class="settings-row">
+          <input id="settings-money" type="checkbox" />
+          <span class="settings-label">显示花费指标</span>
+          <span class="settings-desc">输入框下方的「本轮 ¥」和「累计 ¥」，关闭后两项都隐藏</span>
+        </label>
+        <label class="settings-row">
+          <input id="settings-activity" type="checkbox" />
+          <span class="settings-label">会话区收起过程</span>
+          <span class="settings-desc">默认开启：思考、命令、文件改动、工具调用合并成一行「过程」，只完整显示你的消息与最终答复；运行中跟随当前步骤</span>
+        </label>
+        <label class="settings-row">
+          <input id="settings-gitignore" type="checkbox" />
+          <span class="settings-label">隐藏 .gitignore 忽略的文件</span>
+          <span class="settings-desc">默认开启，整个工作区生效：右栏文件树里不再出现被忽略的文件和文件夹；目录选择器不受影响</span>
+        </label>
+        <label class="settings-row">
+          <input id="settings-changes" type="checkbox" />
+          <span class="settings-label">右侧栏显示「变更」</span>
+          <span class="settings-desc">默认关闭，整个工作区生效：开启后右栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起</span>
+        </label>
+        <div class="settings-row settings-row-select">
+          <span class="settings-label">新会话默认权限</span>
+          <div id="settings-default-permission" class="settings-select" data-placeholder="选择权限"></div>
+          <span class="settings-desc">仅影响新会话初始权限；会话开始后仍可在输入框上方调整</span>
+        </div>
+        <div class="settings-row settings-row-select">
+          <span class="settings-label">工作区置顶上限</span>
+          <div id="settings-pinned-max" class="settings-select settings-select-compact" data-placeholder="选择上限"></div>
+          <span class="settings-desc">默认 3，范围 1–9；满员时自动取消最早的置顶，调低上限会取消较旧的置顶</span>
+        </div>
+        <div id="settings-install" class="settings-row settings-row-cta" hidden>
+          <span class="settings-label">安装为桌面应用</span>
+          <span class="settings-desc">装成独立窗口的应用，从启动台 / 应用程序直接打开，不显示地址栏</span>
+          <button id="settings-install-btn" class="btn" type="button">安装</button>
+        </div>
       </div>
       <div class="dialog-actions">
         <span class="cost-spacer"></span>

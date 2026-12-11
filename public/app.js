@@ -279,7 +279,7 @@ function applyTheme(theme) {
   document.documentElement.dataset.theme = t;
   LS.set(THEME_KEY, t);
   // 安装成 PWA 后窗口边框/标题栏跟随主题。
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f7f7f8' : '#0f0f11');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'light' ? '#f7f7f8' : '#2d2d34');
   const btn = $('#btn-theme');
   if (btn) {
     btn.innerHTML = themeIcon(t);
@@ -511,9 +511,13 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   function openMenu() {
     if (!opts.length || trigger.disabled) return;
     open = true;
-    const space = trigger.getBoundingClientRect().top - 16;
+    // 设置面板里的下拉在独立的滚动区内，按滚动区顶部算可用高度，
+    // 否则会按视口高度算出一个被裁掉一截的长菜单。
+    const boundary = host.closest('.settings-scroll');
+    const boundaryTop = boundary ? boundary.getBoundingClientRect().top : 0;
+    const space = trigger.getBoundingClientRect().top - boundaryTop - 24;
     const list = $('.dd-list', menu);
-    if (list) list.style.maxHeight = `${Math.max(96, Math.min(space - 16, 420))}px`;
+    if (list) list.style.maxHeight = `${Math.max(96, Math.min(space, 420))}px`;
     menu.hidden = false;
     menu.style.transform = '';
     // 右对齐的下拉在窄屏会顶出左边（模型菜单 330 宽，触发器靠右）；
@@ -2040,59 +2044,133 @@ function hideCtxMenu() {
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
-const SVG_PAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.9 1.8h5.1l3.3 3.4v9H3.9z"/><path d="M8.9 1.8v3.6h3.4"/></svg>';
+function pageSvg(inner = '') {
+  return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.9 1.8h5.1l3.3 3.4v9H3.9z"/><path d="M8.9 1.8v3.6h3.4"/>${inner}</svg>`;
+}
+const SVG_PAGE = pageSvg();
+const SVG_CODE = pageSvg('<path d="M6.1 7.7 4.6 9.3l1.5 1.6M9.9 7.7l1.5 1.6-1.5 1.6M8.7 7.1 7.3 11.5"/>');
+const SVG_TAG = pageSvg('<path d="M6.2 7.8 4.6 9.3l1.6 1.5M9.8 7.8l1.6 1.5-1.6 1.5"/>');
+const SVG_BRACES = pageSvg('<path d="M7.1 7c-.8 0-1.1.3-1.1 1v.6c0 .6-.3.9-.9.9.6 0 .9.3.9.9v.6c0 .7.3 1 1.1 1M8.9 7c.8 0 1.1.3 1.1 1v.6c0 .6.3.9.9.9-.6 0-.9.3-.9.9v.6c0 .7-.3 1-1.1 1"/>');
+const SVG_HASH = pageSvg('<path d="M6.6 7.2 5.9 11.2M10.1 7.2l-.7 4M5.2 8.3h5.6M4.9 9.8h5.6"/>');
+const SVG_MD = pageSvg('<path d="M5.1 11.2V7.3l1.7 2 1.7-2v3.9M9.5 7.3v3.4M8.4 9.5l1.1 1.3 1.1-1.3"/>');
+const SVG_TERMINAL = pageSvg('<path d="M5.2 7.3 7 9.1l-1.8 1.8M8.3 11h3.2"/>');
+const SVG_DOC = pageSvg('<path d="M5.2 7.2h5.6M5.2 9h5.6M5.2 10.8h4"/>');
+const SVG_GEAR = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.5M8 12.6v1.5M1.9 8h1.5M12.6 8h1.5M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M12.3 3.7l-1.1 1.1M4.8 11.2l-1.1 1.1"/></svg>';
+const SVG_DB = '<svg viewBox="0 0 16 16" aria-hidden="true"><ellipse cx="8" cy="4.2" rx="4.3" ry="1.8"/><path d="M3.7 4.2v7.4c0 1 1.9 1.8 4.3 1.8s4.3-.8 4.3-1.8V4.2M3.7 8c0 1 1.9 1.8 4.3 1.8s4.3-.8 4.3-1.8"/></svg>';
+const SVG_FONT = pageSvg('<path d="M5.1 11.4 7.5 6.7h.9l2.5 4.7M6.1 9.8h3.7"/>');
+const SVG_VIDEO = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.6" width="11.6" height="8.8" rx="1.8"/><path d="m6.8 6.4 3.3 1.9-3.3 1.9z"/></svg>';
+const SVG_AUDIO = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.7 3.2v7.1a1.8 1.8 0 1 1-1-1.6M10.7 3.2l2.6-.7v2.3l-2.6.7"/></svg>';
+const SVG_SHEET = pageSvg('<path d="M4.8 7.1h6.4v5.3H4.8zM4.8 9.3h6.4M4.8 11.5h6.4M6.9 7.1v5.3M9.1 7.1v5.3"/>');
+const SVG_SLIDE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="8.2" rx="1.4"/><path d="M5 13.5h6M8 11.4v2.1M5.2 6h5.6M5.2 8h3.6"/></svg>';
+const SVG_HEX = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2.3 4.8 2.8v5.8L8 13.7l-4.8-2.8V5.1z"/><path d="M3.2 5.1 8 7.9l4.8-2.8M8 7.9v5.8"/></svg>';
 const SVG_IMAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.1" y="3" width="11.8" height="10" rx="1.6"/><circle cx="5.6" cy="6.3" r="1.05" fill="currentColor" stroke="none"/><path d="M3.2 11.8 6.3 8.7l2.1 2.1 1.7-1.6 2.6 2.6"/></svg>';
 const SVG_LOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.4" y="6.8" width="9.2" height="6.7" rx="1.3"/><path d="M5.4 6.8V5.1a2.6 2.6 0 0 1 5.2 0v1.7"/></svg>';
 const SVG_GIT = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.4" cy="3.6" r="1.25"/><circle cx="4.4" cy="12.4" r="1.25"/><circle cx="11.6" cy="5.8" r="1.25"/><path d="M4.4 4.9v6.2M11.6 7.1c0 2.5-3.2 2.1-5.1 3.3"/></svg>';
 const SVG_ARCHIVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.9" width="11.2" height="3.7" rx="1"/><path d="M3.4 6.6v6.5h9.2V6.6M6.3 9.2h3.4"/></svg>';
 
-function folderIcon() {
+function folderIcon(open = false) {
+  if (open) {
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h5.3a1 1 0 0 1 1 1v2.2H4.8L2.4 12.8a1 1 0 0 1-.6-.93z" fill="currentColor" stroke="none"/><path d="M4.5 8.4h9.6l-1.55 4.2a1 1 0 0 1-.94.65H3.1a1 1 0 0 1-.94-1.35z" fill="currentColor" fill-opacity=".62" stroke="none"/></svg>';
+  }
   return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>';
 }
 
+// 暗色主题保留鲜明配色；亮色主题自动压深约 18%，避免黄/青等颜色在白底发飘。
+function iconColor(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return hex;
+  const n = parseInt(m[1], 16);
+  const ch = (v) => Math.round(v * 0.82).toString(16).padStart(2, '0');
+  return `light-dark(#${ch((n >> 16) & 255)}${ch((n >> 8) & 255)}${ch(n & 255)}, ${hex})`;
+}
+
 const FILE_BADGES = {
-  js: ['JS', '#e6c84f'], mjs: ['JS', '#e6c84f'], cjs: ['JS', '#e6c84f'], jsx: ['JSX', '#e6c84f'],
-  ts: ['TS', '#5aa7e8'], tsx: ['TSX', '#5aa7e8'],
+  js: ['JS', '#e8c84f'], mjs: ['JS', '#e8c84f'], cjs: ['JS', '#e8c84f'], jsx: ['JSX', '#61dafb'],
+  ts: ['TS', '#5aa7e8'], tsx: ['TSX', '#61dafb'], mts: ['TS', '#5aa7e8'], cts: ['TS', '#5aa7e8'],
   py: ['PY', '#6aa9d8'], pyi: ['PY', '#6aa9d8'],
-  go: ['GO', '#55c2d8'], rs: ['RS', '#d08a5a'], java: ['JV', '#d97b5a'],
-  c: ['C', '#8ea4c8'], h: ['H', '#8ea4c8'], cpp: ['C+', '#6f9ed8'], cc: ['C+', '#6f9ed8'], cxx: ['C+', '#6f9ed8'], hpp: ['H+', '#6f9ed8'],
-  cs: ['C#', '#8fb0d8'], rb: ['RB', '#d46a6a'], php: ['PHP', '#8f8fd0'], swift: ['SW', '#e08a5a'],
-  kt: ['KT', '#b07ae0'], kts: ['KT', '#b07ae0'], sh: ['SH', '#8fbf7a'], bash: ['SH', '#8fbf7a'], zsh: ['SH', '#8fbf7a'], fish: ['SH', '#8fbf7a'],
-  sql: ['SQL', '#d0a26a'], html: ['<>', '#e08a5a'], htm: ['<>', '#e08a5a'],
-  css: ['CSS', '#6aa7d8'], scss: ['CSS', '#6aa7d8'], sass: ['CSS', '#6aa7d8'], less: ['CSS', '#6aa7d8'],
-  json: ['{}', '#d6c06a'], jsonc: ['{}', '#d6c06a'],
-  yml: ['Y', '#a8b0c0'], yaml: ['Y', '#a8b0c0'], toml: ['T', '#a8b0c0'], ini: ['I', '#a8b0c0'], conf: ['C', '#a8b0c0'], env: ['E', '#d0a26a'],
-  md: ['MD', '#8fa8c8'], mdx: ['MD', '#8fa8c8'], txt: ['TXT', '#9aa3ad'], log: ['TXT', '#9aa3ad'],
-  csv: ['CSV', '#7fbf9a'], tsv: ['CSV', '#7fbf9a'], xml: ['XML', '#a0b8d0'],
-  vue: ['V', '#5fbf9a'], svelte: ['S', '#e08a5a'], wasm: ['WA', '#b07ae0'], proto: ['PB', '#8fa8c8'],
-  ipynb: ['IPY', '#d0a26a'], gradle: ['G', '#8fbf7a'], pdf: ['PDF', '#e06a6a'], lock: ['LOCK', '#a0a8b0'],
+  go: ['GO', '#55c2d8'], rs: ['RS', '#e08a5a'], java: ['JV', '#e06a5a'],
+  c: ['C', '#8ea4c8'], h: ['H', '#8ea4c8'], cpp: ['C+', '#6f9ed8'], cc: ['C+', '#6f9ed8'], cxx: ['C+', '#6f9ed8'], hpp: ['H+', '#6f9ed8'], hh: ['H+', '#6f9ed8'],
+  cs: ['C#', '#9a7ae0'], rb: ['RB', '#e05a6a'], php: ['PHP', '#8f8fd0'], swift: ['SW', '#e88a5a'],
+  kt: ['KT', '#b37ae6'], kts: ['KT', '#b37ae6'], scala: ['SC', '#d05a5a'], sc: ['SC', '#d05a5a'],
+  dart: ['DA', '#4aa8c8'], lua: ['LUA', '#6aa7d8'], r: ['R', '#5a9ae0'], clj: ['CLJ', '#7fbf7a'], cljs: ['CLJ', '#7fbf7a'],
+  ex: ['EX', '#a07ae0'], exs: ['EX', '#a07ae0'], erl: ['ERL', '#d06a8a'], hrl: ['ERL', '#d06a8a'],
+  zig: ['ZIG', '#e0a05a'], nim: ['NIM', '#d0b05a'], sol: ['SOL', '#b08ae0'], pl: ['PL', '#5a9ae0'], pm: ['PL', '#5a9ae0'], jl: ['JL', '#a07ae0'],
+  fs: ['F#', '#5aa7e8'], fsx: ['F#', '#5aa7e8'], vb: ['VB', '#8f8fd0'], asm: ['ASM', '#c0a06a'], s: ['S', '#c0a06a'],
+  sh: ['SH', '#7ecb7a'], bash: ['SH', '#7ecb7a'], zsh: ['SH', '#7ecb7a'], fish: ['SH', '#7ecb7a'],
+  ps1: ['PS', '#7aa8d8'], bat: ['BAT', '#8fbf7a'], cmd: ['CMD', '#8fbf7a'], awk: ['AWK', '#7ecb7a'], sed: ['SED', '#7ecb7a'],
+  sql: ['SQL', '#e0b05a'], db: ['DB', '#e0b05a'], sqlite: ['DB', '#e0b05a'], sqlite3: ['DB', '#e0b05a'],
+  html: ['<>', '#e8774a'], htm: ['<>', '#e8774a'], xhtml: ['<>', '#e8774a'],
+  xml: ['XML', '#a0b8d0'], xsd: ['XML', '#a0b8d0'], wsdl: ['XML', '#a0b8d0'],
+  vue: ['V', '#42b883'], svelte: ['S', '#ff6a3d'], astro: ['A', '#ff5d8f'],
+  css: ['CSS', '#5aa7e8'], scss: ['CSS', '#d07aa8'], sass: ['CSS', '#d07aa8'], less: ['CSS', '#6aa7d8'], styl: ['CSS', '#8fbf7a'],
+  json: ['{}', '#d6c06a'], jsonc: ['{}', '#d6c06a'], json5: ['{}', '#d6c06a'],
+  yml: ['Y', '#c08ae0'], yaml: ['Y', '#c08ae0'], toml: ['T', '#c08ae0'], ini: ['I', '#a8b0c0'], conf: ['C', '#a8b0c0'], cfg: ['C', '#a8b0c0'], properties: ['P', '#a8b0c0'], env: ['E', '#d0a26a'],
+  hcl: ['HCL', '#9a7ae6'], tf: ['TF', '#9a7ae6'], tfvars: ['TF', '#9a7ae6'], nix: ['NIX', '#7aa8d8'],
+  md: ['MD', '#7fa8d8'], mdx: ['MD', '#7fa8d8'], markdown: ['MD', '#7fa8d8'], txt: ['TXT', '#9aa3ad'], log: ['TXT', '#9aa3ad'],
+  csv: ['CSV', '#67c78a'], tsv: ['CSV', '#67c78a'], xls: ['XLS', '#67c78a'], xlsx: ['XLS', '#67c78a'], ods: ['ODS', '#67c78a'],
+  pdf: ['PDF', '#e05a5a'], doc: ['DOC', '#5a9ae0'], docx: ['DOC', '#5a9ae0'], rtf: ['RTF', '#5a9ae0'], odt: ['DOC', '#5a9ae0'],
+  ppt: ['PPT', '#e07a5a'], pptx: ['PPT', '#e07a5a'], key: ['KEY', '#e07a5a'], odp: ['PPT', '#e07a5a'],
+  mp4: ['MP4', '#b47ae6'], mov: ['MOV', '#b47ae6'], webm: ['WEB', '#b47ae6'], mkv: ['MKV', '#b47ae6'], avi: ['AVI', '#b47ae6'], m4v: ['MP4', '#b47ae6'],
+  mp3: ['MP3', '#e07ab0'], wav: ['WAV', '#e07ab0'], ogg: ['OGG', '#e07ab0'], flac: ['FL', '#e07ab0'], m4a: ['M4A', '#e07ab0'], aac: ['AAC', '#e07ab0'],
+  woff: ['F', '#e06a6a'], woff2: ['F', '#e06a6a'], ttf: ['F', '#e06a6a'], otf: ['F', '#e06a6a'], eot: ['F', '#e06a6a'],
+  wasm: ['WA', '#9a7ae6'], proto: ['PB', '#8fa8d8'], graphql: ['GQL', '#e05aa0'], gql: ['GQL', '#e05aa0'],
+  ipynb: ['IPY', '#e0a05a'], gradle: ['G', '#7ecb7a'], lock: ['LK', '#c9a45c'],
 };
 
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'avif']);
 const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z']);
+const CODE_EXTS = new Set(['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts', 'py', 'pyi', 'go', 'rs', 'java', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'cs', 'rb', 'php', 'swift', 'kt', 'kts', 'scala', 'sc', 'dart', 'lua', 'r', 'clj', 'cljs', 'ex', 'exs', 'erl', 'hrl', 'zig', 'nim', 'sol', 'pl', 'pm', 'jl', 'fs', 'fsx', 'vb', 'asm', 's']);
+const TAG_EXTS = new Set(['html', 'htm', 'xhtml', 'xml', 'xsd', 'wsdl', 'vue', 'svelte', 'astro']);
+const BRACE_EXTS = new Set(['json', 'jsonc', 'json5', 'yml', 'yaml', 'toml', 'ini', 'conf', 'cfg', 'properties', 'hcl', 'tf', 'tfvars', 'nix']);
+const HASH_EXTS = new Set(['css', 'scss', 'sass', 'less', 'styl']);
+const TERM_EXTS = new Set(['sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd', 'awk', 'sed']);
+const DB_EXTS = new Set(['sql', 'db', 'sqlite', 'sqlite3']);
+const SHEET_EXTS = new Set(['csv', 'tsv', 'xls', 'xlsx', 'ods', 'ipynb']);
+const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v']);
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac']);
+const FONT_EXTS = new Set(['woff', 'woff2', 'ttf', 'otf', 'eot']);
+const DOC_EXTS = new Set(['doc', 'docx', 'rtf', 'odt']);
+const SLIDE_EXTS = new Set(['ppt', 'pptx', 'key', 'odp']);
 
 function fileSpec(name) {
   const base = String(name || '').toLowerCase();
   const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
   if (base === 'dockerfile' || base.startsWith('dockerfile.') || base === 'containerfile') {
-    return { svg: SVG_PAGE, color: '#5aa7e8', badge: 'DK' };
+    return { svg: SVG_GEAR, color: iconColor('#5aa7e8'), badge: 'DK' };
   }
   if (base === 'makefile' || base === 'gnumakefile' || base === 'cmakelists.txt') {
-    return { svg: SVG_PAGE, color: '#c0a06a', badge: 'MK' };
+    return { svg: SVG_GEAR, color: iconColor('#c0a06a'), badge: 'MK' };
   }
   if (base === '.gitignore' || base === '.gitattributes' || base === '.gitmodules' || base === '.gitkeep') {
-    return { svg: SVG_GIT, color: '#e08a5a' };
+    return { svg: SVG_GIT, color: iconColor('#e08a5a') };
   }
-  if (base === '.env' || base.startsWith('.env.')) return { svg: SVG_PAGE, color: '#d0a26a', badge: 'E' };
-  if (base === 'go.mod' || base === 'go.sum') return { svg: SVG_PAGE, color: '#55c2d8', badge: 'GO' };
-  if (base === 'package.json' || base === 'package-lock.json') return { svg: SVG_PAGE, color: '#d6c06a', badge: '{}' };
-  if (base === 'cargo.toml' || base === 'cargo.lock') return { svg: SVG_PAGE, color: '#d08a5a', badge: 'RS' };
-  if (IMAGE_EXTS.has(ext)) return { svg: SVG_IMAGE, color: '#7fbf9a' };
-  if (ARCHIVE_EXTS.has(ext)) return { svg: SVG_ARCHIVE, color: '#c0a06a' };
-  if (ext === 'lock' || base.endsWith('.lock')) return { svg: SVG_LOCK, color: '#a0a8b0' };
+  if (base === '.env' || base.startsWith('.env.')) return { svg: SVG_GEAR, color: iconColor('#d0a26a'), badge: 'E' };
+  if (base === 'go.mod' || base === 'go.sum') return { svg: SVG_PAGE, color: iconColor('#55c2d8'), badge: 'GO' };
+  if (base === 'package.json' || base === 'package-lock.json') return { svg: SVG_BRACES, color: iconColor('#d6c06a'), badge: '{}' };
+  if (base === 'cargo.toml' || base === 'cargo.lock') return { svg: SVG_BRACES, color: iconColor('#e08a5a'), badge: 'RS' };
+  if (IMAGE_EXTS.has(ext)) return { svg: SVG_IMAGE, color: iconColor('#7fbf9a') };
+  if (ARCHIVE_EXTS.has(ext)) return { svg: SVG_ARCHIVE, color: iconColor('#c0a06a') };
+  if (ext === 'lock' || base.endsWith('.lock')) return { svg: SVG_LOCK, color: iconColor('#c9a45c') };
   const badge = FILE_BADGES[ext];
-  if (badge) return { svg: SVG_PAGE, color: badge[1], badge: badge[0] };
-  return { svg: SVG_PAGE, color: '#8a9099' };
+  if (badge) {
+    let svg = SVG_PAGE;
+    if (CODE_EXTS.has(ext)) svg = SVG_CODE;
+    else if (TAG_EXTS.has(ext)) svg = SVG_TAG;
+    else if (BRACE_EXTS.has(ext)) svg = SVG_BRACES;
+    else if (HASH_EXTS.has(ext)) svg = SVG_HASH;
+    else if (TERM_EXTS.has(ext)) svg = SVG_TERMINAL;
+    else if (DB_EXTS.has(ext)) svg = SVG_DB;
+    else if (SHEET_EXTS.has(ext)) svg = SVG_SHEET;
+    else if (VIDEO_EXTS.has(ext)) svg = SVG_VIDEO;
+    else if (AUDIO_EXTS.has(ext)) svg = SVG_AUDIO;
+    else if (FONT_EXTS.has(ext)) svg = SVG_FONT;
+    else if (DOC_EXTS.has(ext)) svg = SVG_DOC;
+    else if (SLIDE_EXTS.has(ext)) svg = SVG_SLIDE;
+    else if (ext === 'md' || ext === 'mdx' || ext === 'markdown') svg = SVG_MD;
+    else if (ext === 'wasm' || ext === 'proto' || ext === 'graphql' || ext === 'gql') svg = SVG_HEX;
+    return { svg, color: iconColor(badge[1]), badge: badge[0] };
+  }
+  return { svg: SVG_PAGE, color: iconColor('#8a9099') };
 }
 
 function openerLabel(id) {
@@ -2323,7 +2401,7 @@ function fpRow(entry, depth) {
     row.setAttribute('aria-expanded', open ? 'true' : 'false');
     const caret = document.createElement('span');
     caret.className = 'fp-caret' + (open ? ' open' : '');
-    caret.textContent = '▸';
+    caret.innerHTML = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3.2 1.4 8.2 5 3.2 8.6Z" fill="currentColor"/></svg>';
     const icon = document.createElement('span');
     icon.className = 'fp-icon fp-icon-dir';
     icon.innerHTML = folderIcon(open);
@@ -3917,6 +3995,42 @@ async function saveDefaultPermission(value) {
   return st;
 }
 
+// 设置里的两个下拉复用输入区的 createDropdown，不再依赖原生 <select>。
+// 选项直接放在触发器右侧，菜单向上展开，和设置面板的圆角/描边保持一致。
+function buildSettingsSelects() {
+  const perm = $('#settings-default-permission');
+  if (perm && !state.ddSettingsPerm) {
+    state.ddSettingsPerm = createDropdown(perm, {
+      title: '新会话默认权限',
+      options: PERMISSION_PRESETS.map((p) => ({
+        value: p.value, label: p.label, desc: p.desc, danger: p.danger,
+      })),
+      value: defaultPermissionOf(state.settings),
+      onSelect: (v) => {
+        saveDefaultPermission(v).catch((err) => {
+          state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
+          toast(err.message || '保存设置失败');
+        });
+      },
+    });
+  }
+
+  const pinned = $('#settings-pinned-max');
+  if (pinned && !state.ddSettingsPinned) {
+    state.ddSettingsPinned = createDropdown(pinned, {
+      title: '工作区置顶上限',
+      options: Array.from({ length: 9 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
+      value: String(pinnedMaxOf(state.settings)),
+      onSelect: (v) => {
+        savePinnedMax(Number(v)).catch((err) => {
+          state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
+          toast(err.message || '保存设置失败');
+        });
+      },
+    });
+  }
+}
+
 function syncSettingsUi() {
   const box = $('#settings-money');
   if (box) box.checked = moneyVisible();
@@ -3926,10 +4040,8 @@ function syncSettingsUi() {
   if (gi) gi.checked = gitIgnoreFilterOn();
   const ct = $('#settings-changes');
   if (ct) ct.checked = changesTabEnabled();
-  const pm = $('#settings-pinned-max');
-  if (pm) pm.value = String(pinnedMaxOf(state.settings));
-  const dp = $('#settings-default-permission');
-  if (dp) dp.value = defaultPermissionOf(state.settings);
+  state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
+  state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
   paintCost();
 }
 
@@ -8014,6 +8126,7 @@ function wireUI() {
   quotePop.addEventListener('mousedown', (e) => e.preventDefault());
   quotePop.addEventListener('click', applyQuote);
   document.addEventListener('selectionchange', scheduleQuoteCheck);
+  buildSettingsSelects();
 
   $('#btn-settings')?.addEventListener('click', () => openSettings('general'));
   $('#tab-general')?.addEventListener('click', () => switchSettingsTab('general'));
@@ -8045,20 +8158,6 @@ function wireUI() {
     const box = e.target;
     saveChangesTab(box.checked).catch((err) => {
       box.checked = changesTabEnabled();
-      toast(err.message || '保存设置失败');
-    });
-  });
-  $('#settings-pinned-max')?.addEventListener('change', (e) => {
-    const sel = e.target;
-    savePinnedMax(Number(sel.value)).catch((err) => {
-      sel.value = String(pinnedMaxOf(state.settings));
-      toast(err.message || '保存设置失败');
-    });
-  });
-  $('#settings-default-permission')?.addEventListener('change', (e) => {
-    const sel = e.target;
-    saveDefaultPermission(sel.value).catch((err) => {
-      sel.value = defaultPermissionOf(state.settings);
       toast(err.message || '保存设置失败');
     });
   });
