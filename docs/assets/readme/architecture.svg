@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="title desc">
+  <title id="title">Codex Web 工作方式</title>
+  <desc id="desc">浏览器通过 HTTP 与 SSE 连接本机 cdx，cdx 通过 JSONL stdio 连接 codex app-server，app-server 再访问模型；会话与状态分别存放在 ~/.codex 和 ~/.codex-web。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#0f1a2b"/>
+    </linearGradient>
+    <linearGradient id="cdx" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#14294a"/>
+      <stop offset="1" stop-color="#10203a"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#4c8dff"/>
+    </marker>
+    <style>
+      .node{fill:#111c2e;stroke:#2b3d57;stroke-width:1.5}
+      .node-hot{fill:url(#cdx);stroke:#3f6fb8;stroke-width:1.5}
+      .t{fill:#e6edf7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+      .m{fill:#93a4bd;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+      .mono{fill:#c9d7ea;font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+      .accent{fill:#4c8dff}
+      .chip{fill:#16233a;stroke:#2b3d57;stroke-width:1}
+      .link{stroke:#4c8dff;stroke-width:1.6;fill:none}
+      .dash{stroke:#35506f;stroke-width:1.4;stroke-dasharray:5 6;fill:none}
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="499" rx="24" fill="url(#bg)" stroke="#223149"/>
+  <text class="m" x="52" y="52" font-size="13" letter-spacing="3">CODEX WEB · 本地工作方式</text>
+
+  <!-- Browser -->
+  <rect class="node" x="50" y="120" width="210" height="158" rx="16"/>
+  <circle cx="72" cy="143" r="3.2" fill="#f26d78"/>
+  <circle cx="84" cy="143" r="3.2" fill="#f4bf4f"/>
+  <circle cx="96" cy="143" r="3.2" fill="#4ecb71"/>
+  <text class="t" x="74" y="187" font-size="20" font-weight="650">浏览器</text>
+  <text class="m" x="74" y="212" font-size="13">桌面 · 手机 · PWA</text>
+  <text class="m" x="74" y="234" font-size="13">聊天 / 审批 / 文件预览</text>
+  <rect class="chip" x="74" y="247" width="113" height="22" rx="11"/>
+  <text class="m" x="88" y="262" font-size="11">HttpOnly Cookie</text>
+
+  <!-- cdx -->
+  <rect class="node-hot" x="340" y="120" width="240" height="158" rx="16"/>
+  <text class="t" x="364" y="187" font-size="20" font-weight="650">cdx</text>
+  <text class="m" x="410" y="187" font-size="12">Go 单二进制</text>
+  <text class="m" x="364" y="212" font-size="13">HTTP + SSE 服务</text>
+  <text class="m" x="364" y="234" font-size="13">内嵌 public/ 静态前端</text>
+  <rect class="chip" x="364" y="247" width="135" height="22" rx="11"/>
+  <text class="mono" x="378" y="262" font-size="11">127.0.0.1:5299</text>
+
+  <!-- app-server -->
+  <rect class="node" x="660" y="120" width="240" height="158" rx="16"/>
+  <text class="t" x="684" y="182" font-size="19" font-weight="650">codex app-server</text>
+  <text class="m" x="684" y="208" font-size="13">官方 JSON-RPC 接口</text>
+  <text class="m" x="684" y="230" font-size="13">流式通知 · 审批 · 用量</text>
+  <rect class="chip" x="684" y="247" width="130" height="22" rx="11"/>
+  <text class="m" x="698" y="262" font-size="11">子进程 · 自动重启</text>
+
+  <!-- model -->
+  <rect class="node" x="980" y="120" width="170" height="158" rx="16"/>
+  <text class="t" x="1004" y="185" font-size="20" font-weight="650">模型</text>
+  <text class="m" x="1004" y="211" font-size="12">OpenAI</text>
+  <text class="m" x="1004" y="231" font-size="12">或自定义 provider</text>
+  <text class="m" x="1004" y="255" font-size="12">API Key / 登录</text>
+
+  <!-- links -->
+  <path class="link" d="M264 199H330" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="t" x="297" y="178" font-size="13" text-anchor="middle">HTTP / SSE</text>
+  <text class="m" x="297" y="225" font-size="11" text-anchor="middle">认证 · 同源</text>
+
+  <path class="link" d="M584 199H650" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="t" x="617" y="178" font-size="13" text-anchor="middle">JSON-RPC</text>
+  <text class="m" x="617" y="225" font-size="11" text-anchor="middle">JSONL · stdio</text>
+
+  <path class="link" d="M904 199H970" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text class="t" x="937" y="178" font-size="13" text-anchor="middle">HTTPS</text>
+  <text class="m" x="937" y="225" font-size="11" text-anchor="middle">唯一出网</text>
+
+  <!-- storage -->
+  <path class="dash" d="M460 278V356"/>
+  <rect class="node" x="340" y="356" width="240" height="82" rx="14"/>
+  <text class="mono" x="362" y="384" font-size="13">~/.codex-web</text>
+  <text class="m" x="362" y="407" font-size="12">状态 · 令牌 · 审计 · 上传</text>
+  <text class="m" x="362" y="425" font-size="11">可删除后重新生成</text>
+
+  <path class="dash" d="M780 278V356"/>
+  <rect class="node" x="660" y="356" width="240" height="82" rx="14"/>
+  <text class="mono" x="682" y="384" font-size="13">~/.codex</text>
+  <text class="m" x="682" y="407" font-size="12">会话 · 配置 · 历史</text>
+  <text class="m" x="682" y="425" font-size="11">与 CLI 共用，可 codex resume</text>
+
+  <text class="m" x="52" y="474" font-size="12">浏览器只访问本机；cdx 负责认证、静态资源与 /api/rpc 白名单，模型请求由 app-server 发出。</text>
+</svg>

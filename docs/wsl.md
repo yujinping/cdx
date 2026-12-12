@@ -1,5 +1,7 @@
 # 在 Windows 上通过 WSL2 使用 Codex Web
 
+[← 返回 README](../README.md)
+
 Codex Web 目前没有原生 Windows 二进制。Windows 10/11 可以先装 WSL2，
 在 WSL 里运行 Linux 版 `cdx` + Codex CLI，再用 Windows 的浏览器访问。
 
