@@ -30,24 +30,16 @@ func (s *Server) handleFileView(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少文件路径")
 		return
 	}
-	abs := raw
-	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(cwd, filepath.FromSlash(raw))
-	}
-	abs = filepath.Clean(abs)
 	// cwd 已被 NormalizePath 解析过符号链接（macOS 的 /var → /private/var），
-	// 目标路径也要解析，否则同一棵树里的文件会被误判为「工作区外」。
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
-		abs = real
-	}
-	rel, err := filepath.Rel(cwd, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	// 目标路径也在 resolveWorkspaceFile 里解析，否则同一棵树里的文件会被误判为
+	// 「工作区外」。
+	abs, rel, st, err := resolveWorkspaceFile(cwd, raw)
+	switch err {
+	case nil:
+	case errPathOutside:
 		fail(w, 400, "只能查看工作区内的文件")
 		return
-	}
-
-	st, err := os.Stat(abs)
-	if err != nil || !st.Mode().IsRegular() {
+	default:
 		fail(w, 404, "文件不存在")
 		return
 	}

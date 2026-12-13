@@ -1,6 +1,7 @@
 'use strict';
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
+import { md2xPreviewURL, md2xLinkTarget, md2xSandbox } from './md2xframes.js';
 import {
   DEFAULT_PERMISSION, PERMISSION_PRESETS, defaultPermissionOf, permissionPreset,
   presetFromPolicy, sandboxPolicyFor,
@@ -285,6 +286,8 @@ function applyTheme(theme) {
     btn.innerHTML = themeIcon(t);
     btn.title = t === 'light' ? '切换到深色' : '切换到浅色';
   }
+  // md2x iframe 不重新渲染，只跟随主题消息。
+  $$('iframe.fp-md2x-frame').forEach((f) => postMd2xTheme(f, t));
 }
 
 function initTheme() {
@@ -3477,7 +3480,7 @@ function renderFileViewBody(tab, text) {
     mode.textContent = md && !tab.raw ? '源码' : '预览';
   }
   if (isImageFile(tab.path)) {
-    body.classList.remove('has-cm', 'has-src');
+    body.classList.remove('has-cm', 'has-src', 'has-md2x');
     body.innerHTML = '';
     const img = document.createElement('img');
     img.className = 'fp-file-img';
@@ -3489,7 +3492,7 @@ function renderFileViewBody(tab, text) {
     img.addEventListener('error', () => {
       // 图片被删除 / 工作区外 / 超限时右栏只会静默破图，这里补错误页与「打开方式」。
       if (seq !== viewRenderSeq) return;
-      body.classList.remove('has-cm', 'has-src');
+      body.classList.remove('has-cm', 'has-src', 'has-md2x');
       body.innerHTML = fileViewErrorHtml('图片无法预览', tab.path);
       markUnpreviewable(tab.path);
     }, { once: true });
@@ -3497,14 +3500,16 @@ function renderFileViewBody(tab, text) {
     return;
   }
   if (md && !tab.raw) {
-    body.classList.remove('has-cm', 'has-src');
+    body.classList.remove('has-cm', 'has-src', 'has-md2x');
     body.innerHTML = `<div class="md fp-file-md">${renderMarkdown(text)}</div>`;
     highlightRenderedCode(body);
+    // 先出基础渲染，md2x 成功再升级 iframe；失败就停在上面这版。
+    upgradeToMd2x(tab, body, seq).catch(() => {});
     return;
   }
   const tooBig = text.length > MAX_HIGHLIGHT_CHARS || text.split('\n').length > MAX_HIGHLIGHT_LINES;
   if (tooBig) {
-    body.classList.remove('has-cm');
+    body.classList.remove('has-cm', 'has-md2x');
     body.classList.add('has-src');
     body.innerHTML = srcFallbackHtml(text);
     return;
@@ -3514,9 +3519,85 @@ function renderFileViewBody(tab, text) {
   body.innerHTML = '<div class="fp-empty">正在高亮源码…</div>';
   showCodeView(body, text, tab.path, () => seq === viewRenderSeq).then((ed) => {
     if (ed || seq !== viewRenderSeq) return;
-    body.classList.remove('has-cm');
+    body.classList.remove('has-cm', 'has-md2x');
     body.classList.add('has-src');
     body.innerHTML = srcFallbackHtml(text);
+  });
+}
+
+/* ------------------------------------------------------ md2x 嵌入预览 */
+/* md2x --embed：预检成功才换 sandbox iframe；任何失败静默停在 renderMarkdown。 */
+const MD2X_TIMEOUT_MS = 8000;
+
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+
+function workspaceRoots() {
+  return [state.boot?.cwd, ...(state.workspaces || []).map((w) => w.path)].filter(Boolean);
+}
+
+function postMd2xTheme(frame, theme) {
+  try { frame.contentWindow?.postMessage({ type: 'md2x:theme', theme }, '*'); } catch { /* ignore */ }
+}
+
+function findMd2xFrame(win) {
+  return $$('iframe.fp-md2x-frame').find((f) => f.contentWindow === win) || null;
+}
+
+async function upgradeToMd2x(tab, body, seq) {
+  const url = withBase(md2xPreviewURL({ cwd: state.cwd, path: tab.path, theme: currentTheme(), nonce: Date.now() }));
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), MD2X_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(url, { credentials: 'same-origin', signal: ctrl.signal });
+  } catch {
+    return; // 超时 / 网络错误：停在回退视图
+  } finally {
+    clearTimeout(timer);
+  }
+  const type = res.headers.get('content-type') || '';
+  try { res.body?.cancel?.(); } catch { /* preflight 不读 body，iframe 再取一次（服务端已缓存） */ }
+  if (!res.ok || !type.includes('text/html')) return;
+  if (seq !== viewRenderSeq || fpActiveTab() !== tab || tab.raw) return;
+  const frame = document.createElement('iframe');
+  frame.className = 'fp-md2x-frame';
+  frame.setAttribute('sandbox', md2xSandbox());
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.title = tab.title || fileBaseName(tab.path);
+  frame.dataset.md2xPath = tab.path;
+  frame.src = url;
+  body.classList.remove('has-cm', 'has-src');
+  body.classList.add('has-md2x');
+  body.innerHTML = '';
+  body.appendChild(frame);
+}
+
+function initMd2xBridge() {
+  window.addEventListener('message', (e) => {
+    const frame = findMd2xFrame(e.source);
+    const msg = e.data;
+    if (!frame || !msg || typeof msg !== 'object') return;
+    // sandbox 后 event.origin 是 "null"，只能靠 event.source 校验。
+    if (msg.type === 'md2x:ready') {
+      frame.dataset.bridge = String(msg.bridge_version || 0);
+      postMd2xTheme(frame, currentTheme());
+      return;
+    }
+    if (msg.type === 'md2x:height') {
+      const h = Math.max(0, Math.min(200000, Number(msg.height) || 0));
+      frame.style.height = h + 'px';
+      return;
+    }
+    if (msg.type === 'md2x:link') {
+      const target = md2xLinkTarget(msg.href, frame.dataset.md2xPath || '', workspaceRoots());
+      if (!target || !cwdAllowed(target.absPath)) {
+        toast('该链接不在工作区，已忽略');
+        return;
+      }
+      openFileViewTab(target.absPath);
+    }
   });
 }
 
@@ -3539,14 +3620,14 @@ async function loadFileViewTab(tab, { force = false } = {}) {
   if (isImageFile(tab.path)) { renderFileViewBody(tab, ''); return; }
   if (!force && tab._text != null) { renderFileViewBody(tab, tab._text); return; }
   const seq = ++viewSeq;
-  body.classList.remove('has-cm', 'has-src');
+  body.classList.remove('has-cm', 'has-src', 'has-md2x');
   body.innerHTML = '<div class="fp-empty">正在读取文件…</div>';
   let j;
   try {
     j = await api('/api/file?cwd=' + encodeURIComponent(state.cwd) + '&path=' + encodeURIComponent(tab.path));
   } catch (err) {
     if (seq === viewSeq) {
-      body.classList.remove('has-cm', 'has-src');
+      body.classList.remove('has-cm', 'has-src', 'has-md2x');
       body.innerHTML = fileViewErrorHtml(err.message || '读取文件失败', tab.path);
       markUnpreviewable(tab.path);
     }
@@ -3554,7 +3635,7 @@ async function loadFileViewTab(tab, { force = false } = {}) {
   }
   if (seq !== viewSeq || fpActiveTab() !== tab) return;
   if (!j || !j.ok) {
-    body.classList.remove('has-cm', 'has-src');
+    body.classList.remove('has-cm', 'has-src', 'has-md2x');
     body.innerHTML = fileViewErrorHtml(j?.error?.message || '读取文件失败', tab.path);
     markUnpreviewable(tab.path);
     return;
@@ -8947,10 +9028,14 @@ if (new URLSearchParams(location.search).has('debug')) {
     upsertThread, threadGroups, paintWorkspaces, loadThreads,
     handleEvent, applySseFrame, syncActiveThread, mergeFromThread, connectSSE, pokeSse,
     paintAgentTabs, artifactTotal, artifactTurnsView, setConvoView, convoView,
+    openFileViewTab, applyTheme, refreshActiveFpTab,
   };
 }
 
 restoreUiShell();
+
+// bridge 监听要在任何 iframe 出现前就位（右栏恢复可能早于 boot 完成）。
+initMd2xBridge();
 
 // 早于 boot() 注册：Chrome 可能在首屏加载完就派发 beforeinstallprompt，
 // 等 bootstrap 跑完再挂监听就收不到这个一次性事件了。

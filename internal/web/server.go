@@ -64,6 +64,14 @@ type Server struct {
 
 	usageMu    sync.Mutex
 	usageCache map[string]usageCacheEntry
+
+	md2xMu         sync.Mutex
+	md2xCache      map[string]md2xCacheEntry
+	md2xCacheBytes int64
+
+	md2xBinMu sync.Mutex
+	md2xBin   string
+	md2xBinAt time.Time
 }
 
 type skillsCacheEntry struct {
@@ -254,6 +262,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFiles(w, r)
 	case r.Method == http.MethodGet && p == "/api/file":
 		s.handleFileView(w, r)
+	case r.Method == http.MethodGet && p == "/api/md2x/preview":
+		s.handleMd2xPreview(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/status":
 		s.handleGitStatus(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/diff":

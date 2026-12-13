@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.15.10 — 2026-12-14
+
+### 新增
+
+- 右栏 Markdown 预览接入 md2x v1.8.11 嵌入式渲染（`--embed` + sandbox iframe）：补齐脚注、自动标题 id、Mermaid / D2 静态图、表格、任务列表等能力；主题切换走 `postMessage` 不重渲染，高度随内容自动贴合，文档内相对 `.md` 链接切 cdx 右栏 tab，外链新窗口打开
+- 新接口 `GET /api/md2x/preview`：工作区边界校验、8s 超时、16MiB 产物上限、按 mtime + size + 主题的 LRU 缓存（16 条 / 64MiB），元数据 sha256 作 ETag
+- 浏览器调试入口（`?debug=1`）补充 `openFileViewTab` / `applyTheme` / `refreshActiveFpTab`
+
+### 优化
+
+- 预览先出内置轻量渲染，再异步升级 iframe；md2x 缺失、超时、渲染失败、产物超限、元数据非法任一情况都静默回退，不阻断阅读、不弹错
+- `fileview.go` 抽出 `resolveWorkspaceFile`，`/api/file` 与 `/api/md2x/preview` 共用同一套符号链接与越界校验
+
+### 安全
+
+- iframe 使用 `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`（不含 `allow-same-origin`），响应自带 CSP：`connect-src 'none'`、`frame-src 'none'`、`frame-ancestors 'self'`；`X-Frame-Options` 仅对该端点放宽为 `SAMEORIGIN`
+- 文档内链接在工作区根内硬拦截（`../`、绝对路径、符号链接逃逸），越界只提示不打开
+
 ## 0.15.9 — 2026-12-11
 
 ### 新增

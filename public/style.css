@@ -3123,6 +3123,8 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 .fp-pane-view .diff-sub { margin-top: 1px; font-size: 11px; }
 .fp-pane-view .diff-head .mini { font-size: 12px; }
 .fp-view-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 28px; }
+.fp-view-body.has-md2x { padding: 0; }
+.fp-md2x-frame { display: block; width: 100%; height: 0; border: 0; background: transparent; }
 .fp-file-md { font-size: 13px; line-height: 1.65; color: var(--text-dim); }
 .fp-file-md p { margin: 0 0 10px; }
 .fp-file-img { display: block; max-width: 100%; border-radius: 8px; cursor: zoom-in; }
