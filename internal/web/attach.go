@@ -13,12 +13,19 @@ import (
 // never has to open the OS file chooser. The picker only browses this subtree.
 const maxWorkspaceImage = 20 << 20 // 20 MB
 
+// imageContentTypes must stay in sync with IMAGE_EXTS in public/app.js: any
+// extension the file tree treats as an image has to be servable here, or the
+// right pane shows "图片无法预览" on a 415.
 var imageContentTypes = map[string]string{
 	".png":  "image/png",
 	".jpg":  "image/jpeg",
 	".jpeg": "image/jpeg",
 	".gif":  "image/gif",
 	".webp": "image/webp",
+	".svg":  "image/svg+xml",
+	".ico":  "image/x-icon",
+	".bmp":  "image/bmp",
+	".avif": "image/avif",
 }
 
 func imageContentType(name string) (string, bool) {
@@ -183,6 +190,11 @@ func serveImageFile(w http.ResponseWriter, r *http.Request, p string) {
 	defer f.Close()
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// SVG is an executable document. In <img> the browser never runs its
+	// scripts, but a direct visit to /api/image?path=x.svg would execute them
+	// on the cdx origin; sandbox (no allow-scripts) closes that path without
+	// affecting image rendering.
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	http.ServeContent(w, r, filepath.Base(p), st.ModTime(), f)
 }

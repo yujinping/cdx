@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.11 — 2026-12-14
+
+### 修复
+
+- 文件树点击 SVG / AVIF / ICO / BMP 图片显示「图片无法预览」：`/api/image` 的 MIME 白名单补齐这四种格式，与前端 `IMAGE_EXTS` 一一对应；工作区图片选择器同步能列出它们
+- 图片响应统一加 `Content-Security-Policy: sandbox`：SVG 是可执行文档，直接访问 `/api/image?path=x.svg` 时脚本不会在 cdx 源上运行；`<img>` 渲染与 lightbox 缩放不受影响
+
 ## 0.15.10 — 2026-12-14
 
 ### 新增

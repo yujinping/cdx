@@ -870,6 +870,9 @@ func TestWorkspaceImages(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cwd, "a.png"), png, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(cwd, "icon.svg"), []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(cwd, "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -882,15 +885,30 @@ func TestWorkspaceImages(t *testing.T) {
 	}
 	dirs, _ := data["dirs"].([]any)
 	images, _ := data["images"].([]any)
-	if len(dirs) != 1 || len(images) != 1 {
+	if len(dirs) != 1 || len(images) != 2 {
 		t.Fatalf("dirs=%d images=%d", len(dirs), len(images))
 	}
-	imgURL, _ := images[0].(map[string]any)["url"].(string)
-	res = request(t, ts, "GET", imgURL, nil, nil)
-	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
-		t.Fatalf("image = %d %q", res.StatusCode, res.Header.Get("Content-Type"))
+	names := map[string]bool{}
+	for _, it := range images {
+		m := it.(map[string]any)
+		names[m["name"].(string)] = true
+		imgURL, _ := m["url"].(string)
+		res := request(t, ts, "GET", imgURL, nil, nil)
+		if res.StatusCode != 200 {
+			t.Fatalf("image %v = %d", m["name"], res.StatusCode)
+		}
+		wantCT := "image/png"
+		if m["name"] == "icon.svg" {
+			wantCT = "image/svg+xml"
+		}
+		if ct := res.Header.Get("Content-Type"); ct != wantCT {
+			t.Fatalf("image %v content-type = %q", m["name"], ct)
+		}
+		res.Body.Close()
 	}
-	res.Body.Close()
+	if !names["icon.svg"] || !names["a.png"] {
+		t.Fatalf("names = %#v", names)
+	}
 
 	// A path outside the configured workspace must not be browsable.
 	res = request(t, ts, "GET", "/api/workspace-images?path="+url.QueryEscape(filepath.Dir(cwd)), nil, nil)
@@ -914,9 +932,37 @@ func TestLocalImage(t *testing.T) {
 		if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" {
 			t.Fatalf("local image %q = %d %q", raw, res.StatusCode, res.Header.Get("Content-Type"))
 		}
+		if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+			t.Fatalf("local image %q csp = %q", raw, csp)
+		}
 		res.Body.Close()
 	}
 
+	// 前端 IMAGE_EXTS 认的所有格式，服务端都必须能给出正确 MIME。
+	more := map[string]struct {
+		body []byte
+		ct   string
+	}{
+		"icon.svg":  {[]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>`), "image/svg+xml"},
+		"anim.avif": {[]byte("\x00\x00\x00\x1cftypavif"), "image/avif"},
+		"fav.ico":   {[]byte("\x00\x00\x01\x00"), "image/x-icon"},
+		"old.bmp":   {[]byte("BM" + strings.Repeat("\x00", 30)), "image/bmp"},
+	}
+	for name, want := range more {
+		fp := filepath.Join(dir, name)
+		if err := os.WriteFile(fp, want.body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := request(t, ts, "GET", "/api/image?path="+url.QueryEscape(fp), nil, nil)
+		if res.StatusCode != 200 || res.Header.Get("Content-Type") != want.ct {
+			t.Fatalf("%s = %d %q", name, res.StatusCode, res.Header.Get("Content-Type"))
+		}
+		// SVG 是可执行文档：直接打开也不能跑脚本。
+		if csp := res.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-scripts") {
+			t.Fatalf("%s csp = %q", name, csp)
+		}
+		res.Body.Close()
+	}
 	txt := filepath.Join(dir, "notes.txt")
 	if err := os.WriteFile(txt, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
