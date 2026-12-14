@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.15.13 — 2026-12-14
+
+### 修复
+
+- iOS 主屏图标是残缺图：`apple-touch-icon` 指向的 `icon-192.png` 本身是坏文件（整张透明，只有右侧 38px 一条有内容），而 iOS「添加到主屏幕」只读这张、不读 manifest，装到桌面后自然难看；`apple-touch-icon` 改指新增的 `apple-touch-icon-180.png`（180×180、满幅不透明）
+- `any` 图标不再带透明圆角：iOS 会把透明处渲染成黑块，Chrome 安装对话框会露出白底
+
+### 优化
+
+- 重做 PWA 图标：深色渐变底（`#0e1013 → #07080a`）+ 蒜绿渐变粗 `>_` 提示符（`#d2fc7c → #98e034`），192 / 512 / maskable / apple-touch / `favicon.svg` 全部同源于一套几何常量
+- maskable 图形收到 48%（原来约 45% 且无安全区概念），进 Android 直径 80% 安全圆
+- 新增 `internal/brandicon` 生成器（纯标准库：线段并集距离场光栅化 + 三点盒式模糊辉光），`go run ./internal/brandicon/gen -out public` 一次重出四张 PNG；改色改比例只动一处常量
+
+### 测试
+
+- 新增 `internal/web/pwaicon_test.go`：四张 PNG 的尺寸、整张 alpha 全 255、覆盖率 4–40%、图案重心偏离 ≤ 6%（专门拦"内容画歪"这种坏图）、maskable 亮像素全在半径 0.40×边长 内、`index.html` 与 manifest 的每个图标引用可解析且尺寸自洽
+- 新增 `internal/brandicon/icon_test.go`：光栅化内存断言（不透明 / 覆盖率 / 居中 / 安全区 / fill 比例 / PNG 编码）
+
 ## 0.15.12 — 2026-12-14
 
 ### 新增
