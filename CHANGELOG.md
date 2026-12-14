@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.15 — 2026-12-14
+
+### 修复
+
+- iPhone 主屏 PWA 冷启动后顶栏「上半截发糊」：iOS 26/27 会给安装态 PWA 的顶边自绘一层渐进模糊（progressive blur / Liquid Glass），Safari 标签页没有，网页侧也没有开关。页面顶端加一条**真实元素**压边条 `#top-strip`：`position: fixed` 贴顶、`env(safe-area-inset-top) + 12px` 高、实色 `var(--bg)`、`pointer-events: none`，iOS 顶边采样到纯色后就不再叠加模糊
+- 顶栏 `#topbar` 与两处补块 `::after` 的 `backdrop-filter: blur(8px)` 删除：顶栏在文档流里（下面才是 `#messages` 滚动容器），背后永远是 `--bg` 纯色，blur 没有可模糊的对象，只会在 WebKit 冷启动后留一层没被重新合成的模糊快照
+- 启动遮罩淡出结束后从 DOM `remove()`（原来只写 `hidden = true`，合成层仍留在树上），节点离树才会强制下层重新合成
+- `#app`、手机竖屏 / 横屏左栏抽屉、全屏右栏各自让出 `env(safe-area-inset-top)`：顶栏首行不再压在 iOS 状态栏（Liquid Glass）底下
+
+### 优化
+
+- 首屏不抢焦点：没有上次会话时冷启动不再自动聚焦输入框（iOS 上会直接弹软键盘、把页面顶偏），用户主动新建（「新对话」按钮 / ⌘N / `/new`）仍聚焦
+- 压边条只对 `@media (display-mode: standalone)` 生效，默认 `display: none`：Safari 标签页、桌面浏览器、Android 外观零变化（`env()` 在这些环境为 0）
+
+### 测试
+
+- 新增 `public/pwa-topbar.test.mjs`（15 例）：顶栏 / 补块无 blur、遮罩 `remove()`、首屏不聚焦、三处顶部安全区、安装态压边条的尺寸 / 实色 / 层级
+- `node --test public/*.test.mjs` 189 通过；`go build`、`go vet ./...`、`go test ./...` 全绿
+
 ## 0.15.14 — 2026-12-14
 
 ### 新增
