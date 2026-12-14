@@ -122,6 +122,11 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   /* 软键盘弹出时 app.js 写入 --kb-inset，把整个应用抬到键盘上方；
      键盘收起后回到 100dvh。 */
   height: calc(100dvh - var(--kb-inset, 0px));
+  /* iOS 主屏 PWA（viewport-fit=cover）会把网页画到状态栏底下；iOS 26 起状态栏是
+     Liquid Glass，会给下方内容做实时模糊，冷启动后采样不刷新，顶栏首行就留下一条
+     「上半截发糊」的带（点一下左栏按钮触发重合成才恢复）。让开顶部安全区后玻璃下面
+     只剩 body 的 --bg 纯色，没有可模糊的对象。env() 在桌面 / Android / 标签页里为 0。 */
+  padding-top: env(safe-area-inset-top);
 }
 
 /* ---------------------------------------------------------------- 侧栏 */
@@ -539,8 +544,10 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   padding: 12px 20px 0;
   border-bottom: 1px solid var(--border-soft);
   background: var(--topbar-bg);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  /* 不要在这里加 backdrop 模糊：顶栏在文档流里（下面才是滚动容器 #messages），
+     背后永远是 --bg 纯色，blur 没有可模糊的对象；iOS WebKit 冷启动、
+     启动遮罩淡出后还会留下一层没被重新合成的模糊快照（顶栏看着发糊，
+     点一下左栏按钮才消失）。详见 docs/superpowers/specs/2026-12-14-pwa-topbar-blur.md */
 }
 
 .title-wrap {
@@ -1585,6 +1592,8 @@ body.fp-full.fp-open .filepanel {
   width: auto; min-width: 0; max-width: none;
   height: 100vh; height: 100dvh;
   border-left: 0; box-shadow: none;
+  /* fixed 全屏面板同样不吃 #app 的 padding-top。 */
+  padding-top: env(safe-area-inset-top);
 }
 body.fp-full .fp-resizer { display: none; }
 body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
@@ -1596,6 +1605,8 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
     z-index: 20;
     inset: 0 auto 0 0;
     width: 288px;
+    /* fixed 元素不吃 #app 的 padding-top，抽屉要自己让开状态栏。 */
+    padding-top: calc(14px + env(safe-area-inset-top));
     transform: translateX(-100%);
     transition: transform 0.2s;
     /* 关着的时候不能带阴影：translateX(-100%) 只是移出视口，
@@ -3523,8 +3534,6 @@ body.side-collapsed #topbar { padding-left: 54px; }
     height: calc(var(--topbar-h) - var(--convo-tabs-h));
     z-index: 44;
     background: var(--topbar-bg);
-    -webkit-backdrop-filter: blur(8px);
-    backdrop-filter: blur(8px);
     pointer-events: none;
   }
 }
@@ -3997,6 +4006,8 @@ html[data-layout="phone-landscape"] #sidebar {
   inset: 0 auto 0 0;
   width: 288px;
   min-width: 0;
+  /* 同竖屏：fixed 抽屉自己让开顶部安全区（横屏通常为 0）。 */
+  padding-top: calc(14px + env(safe-area-inset-top));
   transform: translateX(-100%);
   transition: transform 0.2s;
 }
@@ -4063,8 +4074,6 @@ html[data-layout="phone-landscape"] body.fp-open:not(.fp-full)::after {
   height: var(--topbar-h);
   z-index: 44;
   background: var(--topbar-bg);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border-soft);
   pointer-events: none;
 }
@@ -4119,4 +4128,31 @@ html[data-layout="phone-landscape"] #approvals {
 html[data-layout="phone-landscape"] #btn-latest {
   right: 16px;
   bottom: 16px;
+}
+
+/* ------------------------------------------------ 安装态 PWA 顶边压边条 */
+
+/* iOS 26/27 会给安装态 PWA 的顶边自绘一层渐进模糊（progressive blur / Liquid Glass），
+   Safari 标签页没有，网页侧也没有开关。已验证的绕法：页面顶端放一个真实元素
+   （伪元素无效）、fixed 贴顶、高 ≥6px、宽 ≥80%、实色且不带 backdrop-filter，
+   iOS 就把顶边当实色处理。默认不渲染，只有安装态才出现。 */
+#top-strip { display: none; }
+
+@media (display-mode: standalone) {
+  #top-strip {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    /* 安全区 + 12px：糊带比安全区更深，实测十来个像素够用；也正好把顶栏首行让出来。 */
+    height: calc(env(safe-area-inset-top) + 12px);
+    background: var(--bg);
+    pointer-events: none;
+    z-index: 190; /* 低于 .boot(200)，高于抽屉(20/60)、右栏(56)、#backdrop(58) */
+  }
+  /* 内容整体再让 12px，避免被压边条盖住；非安装态仍是上面的裸安全区。 */
+  #app { padding-top: calc(env(safe-area-inset-top) + 12px); }
+  /* fixed 全屏右栏同样不吃 #app 的内边距。 */
+  body.fp-full.fp-open .filepanel { padding-top: calc(env(safe-area-inset-top) + 12px); }
 }

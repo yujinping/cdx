@@ -321,7 +321,10 @@ function hideBoot() {
   const el = $('#boot');
   if (!el) return;
   el.classList.add('done');
-  setTimeout(() => { el.hidden = true; }, 450);
+  // 淡出结束后整块移出 DOM：节点离树一定触发下层重新合成。只写 hidden 的话，
+  // iOS WebKit 会留着遮罩的合成层，下面带模糊的顶栏拿到的是淡出瞬间的快照
+  //（看上去顶部一块糊的，点一下左栏按钮才恢复）。
+  setTimeout(() => el.remove(), 450);
 }
 
 /* 等启动快照和 SSE 都就绪再揭幕；force 用于兜底，绝不把用户永远挡在加载页。 */
@@ -410,7 +413,7 @@ async function boot() {
       LS.set('threadId', '');
     }
   }
-  if (!state.threadId) newThread(false);
+  if (!state.threadId) newThread(false, { focus: false });
 
   await loadThreads({ reset: true });
   state.connected = true;
@@ -1954,7 +1957,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   if (!silent) toast('已载入会话');
 }
 
-function newThread(clearStorage = true) {
+function newThread(clearStorage = true, { focus = true } = {}) {
   clearTaskFlags();
   if (state.queue.length) {
     state.queue = [];
@@ -1996,7 +1999,9 @@ function newThread(clearStorage = true) {
   state.ddPerm?.setValue(value);
   appliedPermission = value;
   loadDraft();
-  $('#input')?.focus();
+  // 首屏（boot 里没有上次会话时）不抢焦点：手机上会直接把软键盘弹起来、
+  // 把页面顶偏，顶栏被推出视野。用户主动新建（按钮 / ⌘N / /new）仍聚焦。
+  if (focus) $('#input')?.focus();
 }
 
 /* -------------------------------------------------------------- file tree */
