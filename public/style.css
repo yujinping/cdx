@@ -3965,3 +3965,150 @@ body.kb-open #composer-wrap { padding-bottom: 12px; }
   #dd-perm .dd-label { display: none; }
   #dd-perm .dd-trigger { max-width: none; padding-right: 4px; }
 }
+
+/* ------------------------------------------------ 手机横屏：右栏「对话」Tab */
+
+/* 横屏手机高度只有 360–430px：输入区放进右栏常驻 Tab，消息列拿回整个高度。
+   判定由 app.js 写入 documentElement.dataset.layout，避免 CSS 媒体查询与
+   matchMedia 两套条件漂移。 */
+:root[data-layout="phone-landscape"] {
+  --lp-dock-w: clamp(300px, 38vw, 340px);
+  --topbar-h: 43px;
+  --topbar-row1-center: 25px;
+}
+
+html[data-layout="phone-landscape"] #app {
+  grid-template-columns: minmax(0, 1fr) var(--lp-dock-w);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+}
+
+/* 左栏：与竖屏手机一致的抽屉，不占宽度。 */
+html[data-layout="phone-landscape"] #sidebar {
+  position: fixed;
+  z-index: 60;
+  inset: 0 auto 0 0;
+  width: 288px;
+  min-width: 0;
+  transform: translateX(-100%);
+  transition: transform 0.2s;
+}
+html[data-layout="phone-landscape"] #sidebar.open {
+  transform: none;
+  box-shadow: 20px 0 50px rgba(0, 0, 0, 0.45);
+}
+html[data-layout="phone-landscape"] #main {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  min-width: 0;
+}
+html[data-layout="phone-landscape"] #filepanel {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  width: auto;
+  min-width: 0;
+  height: auto;
+  border-left: 1px solid var(--border);
+  box-shadow: none;
+}
+
+/* 顶栏压成一行：标题 + 会话 / 产物；右侧给设置按钮留 96px。 */
+html[data-layout="phone-landscape"] #topbar {
+  flex-wrap: nowrap;
+  padding: 10px 96px 0 12px;
+}
+html[data-layout="phone-landscape"] .title-wrap {
+  flex: 0 1 auto;
+  max-width: 46%;
+}
+html[data-layout="phone-landscape"] .agent-tabs {
+  flex: 1 1 auto;
+  margin: 0;
+  height: auto;
+  align-self: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+html[data-layout="phone-landscape"] .agent-tabs::-webkit-scrollbar { display: none; }
+html[data-layout="phone-landscape"] #thread-sub { display: none; }
+html[data-layout="phone-landscape"] .menu-btn,
+html[data-layout="phone-landscape"] .only-mobile { display: inline-flex; }
+
+/* 对话 Tab 常驻：右栏关闭 / 折叠 / 拖宽入口全部收起，避免输入区一起消失。 */
+html[data-layout="phone-landscape"] #btn-collapse,
+html[data-layout="phone-landscape"] .resizer,
+html[data-layout="phone-landscape"] #btn-files,
+html[data-layout="phone-landscape"] #fp-close { display: none; }
+
+/* 右栏占满第 2 行；顶栏在右栏上方留出的那块补成 topbar 底色。 */
+html[data-layout="phone-landscape"] #backdrop { z-index: 58; }
+
+html[data-layout="phone-landscape"] body.fp-open:not(.fp-full)::after {
+  content: "";
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: var(--lp-dock-w);
+  height: var(--topbar-h);
+  z-index: 44;
+  background: var(--topbar-bg);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-soft);
+  pointer-events: none;
+}
+html[data-layout="phone-landscape"] body.fp-full.fp-open .filepanel {
+  position: fixed;
+  inset: 0;
+  z-index: 56;
+  width: auto;
+  min-width: 0;
+  height: 100dvh;
+  border-left: 0;
+  box-shadow: none;
+}
+
+/* 对话 Tab 内：输入区纵向撑满，草稿 / 附件 / 队列不变。 */
+#fp-pane-chat { padding: 0; }
+#fp-pane-chat #composer-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px max(10px, env(safe-area-inset-bottom));
+  background: var(--panel);
+}
+#fp-pane-chat #composer {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+#fp-pane-chat #input {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+}
+#fp-pane-chat .composer-foot { flex: none; }
+#fp-pane-chat .branch-bar { margin: 0 0 6px; }
+#fp-pane-chat .hint { display: none; }
+#fp-pane-chat #toast {
+  top: 42px;
+  bottom: auto;
+  right: 8px;
+  max-width: calc(100% - 16px);
+}
+body.fp-chat .fp-actions { display: none; }
+
+html[data-layout="phone-landscape"] #approvals {
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+html[data-layout="phone-landscape"] #btn-latest {
+  right: 16px;
+  bottom: 16px;
+}

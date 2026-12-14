@@ -4,7 +4,8 @@
 import { escapeHtml as esc } from './md.js';
 
 export function tabClosable(kind) {
-  return kind !== 'files';
+  // 文件树与横屏「对话」都是常驻页：没有关闭按钮，中键等入口也忽略。
+  return kind !== 'files' && kind !== 'chat';
 }
 
 /**

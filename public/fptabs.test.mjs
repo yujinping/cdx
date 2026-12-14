@@ -16,6 +16,15 @@ test('文件树标签不可关闭：没有关闭按钮', () => {
   assert.ok(!html.includes('fp-tab-x'));
 });
 
+test('对话标签常驻且不可关闭', () => {
+  assert.equal(tabClosable('chat'), false);
+  const html = tabHtml({ id: 'chat', kind: 'chat', title: '对话' }, { active: true });
+  assert.match(html, /data-activate="chat"/);
+  assert.match(html, /class="fp-tab active no-x"/);
+  assert.ok(!html.includes('data-close'));
+  assert.ok(!html.includes('fp-tab-x'));
+});
+
 test('预览标签有带标题的关闭按钮', () => {
   const html = tabHtml({ id: 'v1', kind: 'view', title: 'app.js' });
   assert.match(html, /data-close="v1"/);

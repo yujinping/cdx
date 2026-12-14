@@ -2002,6 +2002,15 @@ function newThread(clearStorage = true) {
 
 const fp = { open: false, root: '', tabs: [], active: '', full: false, cache: new Map(), expanded: new Set(), busy: new Set() };
 
+/* 手机横屏：右栏常驻「对话」Tab，输入区搬进右栏。 */
+const PHONE_LANDSCAPE_MQ = '(orientation: landscape) and (any-pointer: coarse) and (max-height: 500px)';
+const phoneLandscapeMq = window.matchMedia(PHONE_LANDSCAPE_MQ);
+const phoneLandscapeMode = { active: false, wasOpen: false, prevTab: '' };
+
+function isPhoneLandscape() {
+  return phoneLandscapeMq.matches;
+}
+
 /* 文件树刷新：单飞（同一时间最多一个在途请求）、结果序号、上次成功时间。
  * fpTreeKey 记录当前 DOM 对应的可见行签名，内容没变就不重绘。 */
 let fpRefreshing = null;
@@ -2504,27 +2513,30 @@ async function toggleFilePanel() {
   setFilePanel(true);
 }
 
-function openFilePanel() {
-  if (!state.cwd) return false;
+function openFilePanel({ persist = !isPhoneLandscape() } = {}) {
+  // 横屏「对话」Tab 不依赖工作区；没有 cwd 也允许只为输入区打开右栏。
+  if (!state.cwd && !fpTabById('chat')) return false;
   fpSeedTabs();
   const panel = $('#filepanel');
   panel.hidden = false;
   fp.open = true;
   document.body.classList.add('fp-open');
-  LS.set('fp-open', true);
+  if (persist) LS.set('fp-open', true);
   fpSyncFilesBtn();
   const tab = fpTabById(fp.active) || fp.tabs[0];
   if (tab) activateFpTab(tab.id, { persist: false });
   return true;
 }
 
-function setFilePanel(show) {
-  if (show) { openFilePanel(); return; }
+function setFilePanel(show, { persist = !isPhoneLandscape() } = {}) {
+  if (show) { openFilePanel({ persist }); return; }
+  // 横屏输入区在右栏：关闭面板必须等退出横屏、删除 chat Tab 之后才允许。
+  if (fpTabById('chat')) return;
   const panel = $('#filepanel');
   panel.hidden = true;
   fp.open = false;
   document.body.classList.remove('fp-open');
-  LS.set('fp-open', false);
+  if (persist) LS.set('fp-open', false);
   if (fp.full) setFpFull(false);
   fpSyncFilesBtn();
 }
@@ -2724,6 +2736,8 @@ function initSidebarCollapse() {
   const collapsed = LS.get('side-collapsed', false) && window.innerWidth > 820;
   setSidebarCollapsed(collapsed);
   window.addEventListener('resize', () => {
+    // 横屏时侧栏是抽屉；不要在这里把用户的 side-collapsed 偏好写成 false。
+    if (isPhoneLandscape()) return;
     if (window.innerWidth <= 820 && document.body.classList.contains('side-collapsed')) {
       setSidebarCollapsed(false);
     }
@@ -2899,7 +2913,8 @@ function fpRefreshTitle() {
   btn.title = tab?.kind === 'changes' ? '刷新变更'
     : tab?.kind === 'diff' ? '刷新改动'
       : tab?.kind === 'view' ? '刷新文件内容'
-        : '刷新文件';
+        : tab?.kind === 'chat' ? '对话'
+          : '刷新文件';
 }
 
 function fpRenderTabs() {
@@ -2938,7 +2953,7 @@ function fpActiveTab() {
 
 async function refreshActiveFpTab() {
   const tab = fpActiveTab();
-  if (!tab) return;
+  if (!tab || tab.kind === 'chat') return;
   if (tab.kind === 'files') await refreshFileTree(state.cwd, { force: true });
   else if (tab.kind === 'changes') await refreshChanges();
   else if (tab.kind === 'view') await loadFileViewTab(tab, { force: true });
@@ -2955,10 +2970,13 @@ function showFpPane(kind) {
   const changes = $('#fp-pane-changes');
   const diff = $('#fp-pane-diff');
   const view = $('#fp-pane-view');
+  const chat = $('#fp-pane-chat');
   if (files) files.hidden = kind !== 'files';
   if (changes) changes.hidden = kind !== 'changes';
   if (diff) diff.hidden = kind !== 'diff';
   if (view) view.hidden = kind !== 'view';
+  if (chat) chat.hidden = kind !== 'chat';
+  document.body.classList.toggle('fp-chat', kind === 'chat');
 }
 
 /* 刷新页面时先把上次的侧栏折叠、面板开合、标签和宽度摆回来，不必等 boot 的接口返回。 */
@@ -2986,7 +3004,7 @@ function activateFpTab(id, { persist = true, focus = false } = {}) {
   fp.active = tab.id;
   showFpPane(tab.kind);
   fpRenderTabs();
-  if (persist && tab.kind !== 'diff') LS.set('fp-tab', tab.id);
+  if (persist && tab.kind !== 'diff' && tab.kind !== 'chat') LS.set('fp-tab', tab.id);
   if (focus) $('#fp-tabstrip .fp-tab.active .fp-tab-label')?.focus?.();
   let work;
   if (tab.kind === 'files') {
@@ -2996,10 +3014,134 @@ function activateFpTab(id, { persist = true, focus = false } = {}) {
     work = refreshChanges();
   } else if (tab.kind === 'view') {
     work = loadFileViewTab(tab);
+  } else if (tab.kind === 'chat') {
+    // 输入区已经在 pane 里；对话 Tab 不取数，也不允许全屏。
+    if (fp.full) setFpFull(false);
+    work = null;
   } else {
     work = loadDiffTab(tab);
   }
   Promise.resolve(work).catch(() => {});
+}
+
+/* ------------------------------------------------ 手机横屏：右栏对话 Tab */
+
+function ensureChatTab() {
+  // 先确保文件 / 变更两个基础 Tab 在，再把对话插到最前；
+  // 否则 fpSeedTabs 看到数组非空会直接返回，右栏只剩一个对话 Tab。
+  fpSeedTabs();
+  if (fpTabById('chat')) return;
+  fp.tabs.unshift({ id: 'chat', kind: 'chat', title: '对话' });
+}
+
+function removeChatTab() {
+  fp.tabs = fp.tabs.filter((t) => t.kind !== 'chat');
+  if (fp.active === 'chat') fp.active = fpTabById('files') ? 'files' : (fp.tabs[0]?.id || '');
+}
+
+function closeComposerPopovers() {
+  hideCtxMenu();
+  closeTaskMenu({ focus: false });
+  for (const dd of [state.ddModel, state.ddEffort, state.ddPerm, state.ddBranch, state.ddWorkspace, state.ddUsage]) {
+    dd?.close?.();
+  }
+}
+
+function restoreSidebarAfterLandscape() {
+  // 不改用户偏好：横屏进入时只是临时移除 side-collapsed，退出时按原值摆回。
+  const collapsed = LS.get('side-collapsed', false) && window.innerWidth > 820;
+  document.body.classList.toggle('side-collapsed', collapsed);
+  const cap = $('#capsule');
+  if (cap) cap.hidden = !collapsed;
+}
+
+function afterPhoneLandscapeSwitch({ wasNearBottom, hadFocus } = {}) {
+  syncTopbarHeight();
+  requestAnimationFrame(() => {
+    syncTopbarHeight();
+    if (wasNearBottom) scrollToBottom(true);
+    else updateLatest();
+    if (hadFocus) {
+      const input = $('#input');
+      if (input && document.activeElement !== input) input.focus({ preventScroll: true });
+    }
+  });
+  // iOS 的 orientationchange 之后尺寸还会再落一次；补一次顶栏与贴底。
+  setTimeout(() => {
+    syncTopbarHeight();
+    if (wasNearBottom) scrollToBottom(true);
+  }, 250);
+}
+
+function enterPhoneLandscape() {
+  if (phoneLandscapeMode.active || !isPhoneLandscape()) return;
+  const wasNearBottom = state.nearBottom;
+  const hadFocus = document.activeElement === $('#input');
+  phoneLandscapeMode.active = true;
+  phoneLandscapeMode.wasOpen = fp.open;
+  phoneLandscapeMode.prevTab = fp.active && fp.active !== 'chat' ? fp.active : '';
+  closeComposerPopovers();
+  if (fp.full) setFpFull(false);
+  document.documentElement.dataset.layout = 'phone-landscape';
+  ensureChatTab();
+  const host = $('#fp-pane-chat');
+  const wrap = $('#composer-wrap');
+  if (host && wrap && wrap.parentElement !== host) host.appendChild(wrap);
+  showSidebar(false);
+  document.body.classList.remove('side-collapsed');
+  const capsule = $('#capsule');
+  if (capsule) capsule.hidden = true;
+  // 先让 chat 成为激活 Tab，再打开面板：openFilePanel 内部的 activateFpTab
+  // 就不会先去激活文件页，也不会把「用户主动切文件」误记成 wasOpen。
+  fp.active = 'chat';
+  openFilePanel({ persist: false });
+  activateFpTab('chat', { persist: false });
+  afterPhoneLandscapeSwitch({ wasNearBottom, hadFocus });
+}
+
+function exitPhoneLandscape() {
+  if (!phoneLandscapeMode.active || isPhoneLandscape()) return;
+  const wasNearBottom = state.nearBottom;
+  const hadFocus = document.activeElement === $('#input');
+  closeComposerPopovers();
+  const main = $('#main');
+  const wrap = $('#composer-wrap');
+  if (main && wrap && wrap.parentElement !== main) main.appendChild(wrap);
+  const wasChat = fp.active === 'chat';
+  const prev = phoneLandscapeMode.prevTab && fpTabById(phoneLandscapeMode.prevTab)
+    ? phoneLandscapeMode.prevTab
+    : (fpTabById('files') ? 'files' : (fp.tabs[0]?.id || ''));
+  removeChatTab();
+  document.documentElement.removeAttribute('data-layout');
+  phoneLandscapeMode.active = false;
+  if (wasChat && prev) activateFpTab(prev, { persist: false });
+  document.body.classList.remove('fp-chat');
+  showSidebar(false);
+  // 回到对话再转竖屏就恢复进入前的开合；正在看文件时不要把面板从脚下抽走。
+  if (!phoneLandscapeMode.wasOpen && wasChat) setFilePanel(false, { persist: false });
+  restoreSidebarAfterLandscape();
+  afterPhoneLandscapeSwitch({ wasNearBottom, hadFocus });
+}
+
+function applyPhoneLandscape() {
+  if (isPhoneLandscape()) enterPhoneLandscape();
+  else exitPhoneLandscape();
+}
+
+const schedulePhoneLandscape = debounce(applyPhoneLandscape, 120);
+
+function initPhoneLandscape() {
+  if (phoneLandscapeMq.addEventListener) phoneLandscapeMq.addEventListener('change', schedulePhoneLandscape);
+  else phoneLandscapeMq.addListener?.(schedulePhoneLandscape);
+  window.addEventListener('orientationchange', () => {
+    applyPhoneLandscape();
+    requestAnimationFrame(applyPhoneLandscape);
+    setTimeout(applyPhoneLandscape, 250);
+    setTimeout(applyPhoneLandscape, 600);
+  });
+  window.addEventListener('resize', schedulePhoneLandscape);
+  window.visualViewport?.addEventListener('resize', schedulePhoneLandscape);
+  applyPhoneLandscape();
 }
 
 function closeFpTab(id) {
@@ -3745,7 +3887,7 @@ function quickPaths() {
 }
 
 function isMobile() {
-  return window.matchMedia('(max-width: 820px)').matches;
+  return window.matchMedia('(max-width: 820px)').matches || isPhoneLandscape();
 }
 
 async function openPicker(start) {
@@ -9033,6 +9175,7 @@ if (new URLSearchParams(location.search).has('debug')) {
 }
 
 restoreUiShell();
+initPhoneLandscape();
 
 // bridge 监听要在任何 iframe 出现前就位（右栏恢复可能早于 boot 完成）。
 initMd2xBridge();
