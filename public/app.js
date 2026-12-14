@@ -1750,6 +1750,7 @@ function paintWorkspaces() {
         <span class="ws-acts">
           <button class="mini" data-act="new-in" data-path="${esc(g.path)}" title="在此目录新建会话" aria-label="在此目录新建会话">＋</button>
           <button class="mini" data-act="hide" data-path="${esc(g.path)}" title="从列表移除" aria-label="从列表移除">✕</button>
+          <button class="mini ws-menu-btn" data-act="ws-menu" data-path="${esc(g.path)}" title="工作区操作" aria-label="工作区操作" aria-haspopup="menu" aria-expanded="false">⋯</button>
         </span>
       </div>
       ${expanded ? `<div class="ws-threads">${items || `<div class="ws-empty">${g.exists ? '还没有会话' : '目录不存在'}</div>`}</div>` : ''}
@@ -2052,7 +2053,7 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
-  document.querySelectorAll('.artifact-openwith[aria-expanded="true"]')
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"]')
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -8681,7 +8682,12 @@ function wireUI() {
     const act = e.target.closest('[data-act]');
     if (act) {
       const p = act.dataset.path;
-      if (act.dataset.act === 'toggle') toggleWorkspace(p);
+      if (act.dataset.act === 'ws-menu') {
+        e.stopPropagation();
+        const rect = act.getBoundingClientRect();
+        act.setAttribute('aria-expanded', 'true');
+        openCtxMenu(rect.left, rect.bottom + 4, dirMenuItems(p, true));
+      } else if (act.dataset.act === 'toggle') toggleWorkspace(p);
       else if (act.dataset.act === 'new-in') {
         setCwd(p);
         state.expanded[p] = true;
