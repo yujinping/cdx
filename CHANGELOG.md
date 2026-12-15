@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.22 — 2026-12-15
+
+### 修复
+
+- 右侧文件页顶部「当前工作区」根行在右键时会先选中路径的一段：根行及其子节点现在和文件树行一样禁用浏览器与 WebKit 文本选择，右键只打开原有文件夹菜单，不再产生无用途的选区
+- 根行的左键复制完整路径、Enter / Space 复制、键盘 ContextMenu / Shift+F10 菜单以及右键菜单项均保持不变
+
+### 测试
+
+- 新增 `public/workspace-head-selection.test.mjs` 2 例；`node --test public/*.test.mjs` 274 通过
+- `go test ./...`、`go vet ./...`、`go build ./...`、`git diff --check` 通过
+
 ## 0.15.21 — 2026-12-15
 
 ### 新增
