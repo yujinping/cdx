@@ -3063,6 +3063,11 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
   border-bottom: 1px solid var(--border-soft);
   cursor: pointer;
 }
+.fp-head,
+.fp-head * {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .fp-head:hover .fp-title { color: var(--text); }
 .fp-head:focus-visible { outline: none; box-shadow: var(--ring); }
 .fp-title {
