@@ -1,6 +1,7 @@
 'use strict';
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
+import { renderMarkdownPreview } from './mdpreview.js';
 import { md2xPreviewURL, md2xLinkTarget, md2xSandbox } from './md2xframes.js';
 import {
   DEFAULT_PERMISSION, PERMISSION_PRESETS, defaultPermissionOf, permissionPreset,
@@ -23,6 +24,8 @@ import {
   usageChoices, resolveStatPick, usageIcon,
 } from './stats.js';
 import { menuHtml, sortThreads } from './sidemenu.js';
+import { editMenuState, replaceTextRange, deleteTextRange } from './contextmenu.js';
+import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { tabHtml, tabClosable } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
 import {
@@ -211,6 +214,9 @@ const artifactCache = new Map();     // turnId -> { version, value: { list, cand
 const relinkTimers = new Map();      // turnId -> timeout id（合并同 turn 的多次更新）
 const unpreviewable = new Set();     // 右栏曾判定无法预览的绝对路径
 let artifactVersion = 0;
+/* 明确文件候选的服务端确认缓存：cwd\0原文路径 -> { abs, rel } | null。 */
+const fileRefCache = new Map();
+let fileLinkSeq = 0;
 
 function threadKey() {
   return state.threadId || 'new:' + (state.cwd || '');
@@ -2058,7 +2064,7 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
-  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"]')
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], #btn-edit-text[aria-expanded="true"]')
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -2216,6 +2222,16 @@ function revealMenuItem(file) {
   return { label: revealLabel(), action: () => revealPath(file) };
 }
 
+async function copyLocalPath(path) {
+  const ok = await copyText(path);
+  if (ok) toast('已复制本地路径', 2200);
+  else toast('复制本地路径失败', 4000);
+}
+
+function localPathMenuItem(path) {
+  return { label: '复制本地路径', action: () => copyLocalPath(path) };
+}
+
 // Real system app icons, converted from the installed .icns bundles by the
 // server. Rendering a hand-drawn logo at 16px never reads as the real app.
 function openerIcon(id) {
@@ -2246,11 +2262,14 @@ function openCtxMenu(x, y, items) {
     }
     const wrap = document.createElement('div');
     wrap.className = 'cm-wrap';
+    const hasCheck = Object.prototype.hasOwnProperty.call(item, 'checked');
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'cm-item' + (item.danger ? ' danger' : '');
+    b.className = 'cm-item' + (item.danger ? ' danger' : '') + (item.checked ? ' sel' : '');
+    b.disabled = Boolean(item.disabled);
     b.innerHTML = `<span class="cm-label">${esc(item.label)}</span>`
-      + (item.icon ? `<span class="cm-right">${item.icon}${item.submenu ? '<span class="cm-chev">›</span>' : ''}</span>` : (item.submenu ? '<span class="cm-right"><span class="cm-chev">›</span></span>' : ''));
+      + (item.icon ? `<span class="cm-right">${item.icon}${item.submenu ? '<span class="cm-chev">›</span>' : ''}</span>` : (item.submenu ? '<span class="cm-right"><span class="cm-chev">›</span></span>' : ''))
+      + (hasCheck ? '<span class="cm-check">✓</span>' : '');
     b.addEventListener('click', (ev) => {
       ev.stopPropagation();
       hideCtxMenu();
@@ -2264,6 +2283,7 @@ function openCtxMenu(x, y, items) {
         const sb = document.createElement('button');
         sb.type = 'button';
         sb.className = 'cm-item' + (child.checked ? ' sel' : '');
+        sb.disabled = Boolean(child.disabled);
         sb.innerHTML = `<span class="cm-ico">${child.icon || ''}</span><span class="cm-label">${esc(child.label)}</span><span class="cm-check">✓</span>`;
         sb.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -2287,9 +2307,20 @@ function openCtxMenu(x, y, items) {
   if (left + rect.width + 220 > window.innerWidth) el.classList.add('sub-left');
 }
 
-async function openWith(file, app) {
+function openCtxMenuAtEvent(e, target, items) {
+  let x = e.clientX;
+  let y = e.clientY;
+  if (!x && !y && target?.getBoundingClientRect) {
+    const rect = target.getBoundingClientRect();
+    x = rect.left + Math.min(18, rect.width / 2);
+    y = rect.bottom + 4;
+  }
+  openCtxMenu(x, y, items);
+}
+
+async function openWith(file, app, line = 1) {
   try {
-    const j = await api('/api/open', { path: file, line: 1, app });
+    const j = await api('/api/open', { path: file, line: Number(line) || 1, app });
     if (!j.ok) throw new Error(j.error?.message || '打开失败');
     if (app) LS.set('opener', app);
   } catch (err) {
@@ -2322,6 +2353,16 @@ function currentOpener() {
   return list[0]?.id || 'default';
 }
 
+function editorMenuItems(file, line = 1) {
+  const current = currentOpener();
+  return openerCatalog().map((o) => ({
+    label: o.label,
+    icon: openerIcon(o.id),
+    checked: o.id === current,
+    action: () => openWith(file, o.id, line),
+  }));
+}
+
 function fileMenuItems(file) {
   const rel = relToRoot(file);
   const current = currentOpener();
@@ -2339,6 +2380,7 @@ function fileMenuItems(file) {
         action: () => openWith(file, o.id),
       })),
     },
+    localPathMenuItem(file),
     revealMenuItem(file),
   ];
 }
@@ -2346,12 +2388,12 @@ function fileMenuItems(file) {
 const WS_PIN_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 
 function dirMenuItems(dir, withPin = false) {
-  if (!withPin) return [revealMenuItem(dir)];
+  if (!withPin) return [localPathMenuItem(dir), revealMenuItem(dir)];
   const entry = (state.workspaces || []).find((w) => w.path === dir);
   const pinItem = entry?.pinned
     ? { label: '取消置顶', action: () => setWorkspacePinned(dir, false) }
     : { label: '置顶', action: () => setWorkspacePinned(dir, true) };
-  return [pinItem, revealMenuItem(dir)];
+  return [pinItem, localPathMenuItem(dir), revealMenuItem(dir)];
 }
 
 async function setWorkspacePinned(p, pinned) {
@@ -2440,6 +2482,16 @@ function fpRow(entry, depth) {
     name.textContent = entry.name;
     row.append(spacer, icon, name);
   }
+  const menu = document.createElement('button');
+  menu.type = 'button';
+  menu.className = 'mini fp-menu-btn';
+  menu.dataset.act = 'menu';
+  menu.textContent = '⋯';
+  menu.title = '文件操作';
+  menu.setAttribute('aria-label', `文件操作：${entry.name}`);
+  menu.setAttribute('aria-haspopup', 'menu');
+  menu.setAttribute('aria-expanded', 'false');
+  row.append(menu);
   return row;
 }
 
@@ -2558,6 +2610,18 @@ function fpSyncFilesBtn() {
 
 function initFileTree() {
   $('#fp-tree').addEventListener('click', async (e) => {
+    const menu = e.target.closest('.fp-menu-btn');
+    if (menu) {
+      e.stopPropagation();
+      const menuRow = menu.closest('.fp-row');
+      if (!menuRow) return;
+      const rect = menu.getBoundingClientRect();
+      menu.setAttribute('aria-expanded', 'true');
+      openCtxMenu(rect.left, rect.bottom + 4, menuRow.dataset.type === 'dir'
+        ? dirMenuItems(menuRow.dataset.path)
+        : fileMenuItems(menuRow.dataset.path));
+      return;
+    }
     const row = e.target.closest('.fp-row');
     if (!row) return;
     const p = row.dataset.path;
@@ -2604,23 +2668,23 @@ function initFileTree() {
     const row = e.target.closest('.fp-row');
     if (!row) return;
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, row.dataset.type === 'dir'
+    openCtxMenuAtEvent(e, row, row.dataset.type === 'dir'
       ? dirMenuItems(row.dataset.path)
       : fileMenuItems(row.dataset.path));
   });
 
   $('#messages').addEventListener('contextmenu', (e) => {
-    const artifact = e.target.closest('a.artifact-ref');
-    if (artifact && artifact.dataset.path) {
+    const link = e.target.closest('a.fileref, a.artifact-ref, .fileref-editor');
+    if (link && link.dataset.path) {
       e.preventDefault();
-      openCtxMenu(e.clientX, e.clientY, fileMenuItems(artifact.dataset.path));
+      openCtxMenuAtEvent(e, link, fileMenuItems(link.dataset.path));
       return;
     }
     const row = e.target.closest('.file-row[data-path]');
     if (!row || !row.dataset.path) return;
     e.preventDefault();
     const abs = row.dataset.path.startsWith('/') ? row.dataset.path : `${state.cwd}/${row.dataset.path}`;
-    openCtxMenu(e.clientX, e.clientY, fileMenuItems(abs));
+    openCtxMenuAtEvent(e, row, fileMenuItems(abs));
   });
 
   const strip = $('#fp-tabstrip');
@@ -2666,13 +2730,13 @@ function initFileTree() {
     if (!row) return;
     e.preventDefault();
     if (row.classList.contains('git-chg')) {
-      openCtxMenu(e.clientX, e.clientY, [
+      openCtxMenuAtEvent(e, row, [
         { label: '查看改动', action: () => openDiffTab(row.dataset.path, row.dataset.side) },
         { sep: true },
         ...fileMenuItems(absOfChange(row.dataset.path)),
       ]);
     } else {
-      openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+      openCtxMenuAtEvent(e, row, fileMenuItems(row.dataset.path));
     }
   });
   $('#fp-changes').addEventListener('keydown', (e) => {
@@ -2709,11 +2773,25 @@ function initFileTree() {
     if (d) openState.set('out:' + d.dataset.outId, d.open);
   }, true);
 
+  document.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    hideCtxMenu();
+  }, true);
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#ctx-menu') && !e.target.closest('.fp-row') && !e.target.closest('.chg')) hideCtxMenu();
+    if (!e.target.closest('#ctx-menu')) hideCtxMenu();
   });
-  // 「打开方式」：正文链接与右栏错误页共用，复用文件树同款 fileMenuItems 菜单。
+  // 编辑器图标：弹出与文件右键「打开文件」同源的编辑器菜单；右栏错误页仍用「打开方式」。
   document.addEventListener('click', (e) => {
+    const editorBtn = e.target.closest('.fileref-editor');
+    if (editorBtn && editorBtn.dataset.path) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideCtxMenu();
+      const rect = editorBtn.getBoundingClientRect();
+      editorBtn.setAttribute('aria-expanded', 'true');
+      openCtxMenu(rect.left, rect.bottom + 4, editorMenuItems(editorBtn.dataset.path, Number(editorBtn.dataset.line) || 1));
+      return;
+    }
     const btn = e.target.closest('.artifact-openwith');
     if (!btn || !btn.dataset.path) return;
     e.preventDefault();
@@ -3599,7 +3677,7 @@ function isImageFile(p) {
   return IMAGE_EXTS.has(fileExt(p));
 }
 
-function openFileViewTab(absPath) {
+function openFileViewTab(absPath, line = null) {
   if (!absPath) return;
   if (!fp.open && !openFilePanel()) return;
   const id = 'view:' + absPath;
@@ -3609,7 +3687,40 @@ function openFileViewTab(absPath) {
     tab = { id, kind: 'view', title: fileBaseName(absPath), path: absPath };
     fp.tabs.splice(at + 1, 0, tab);
   }
+  tab._line = Number(line) > 0 ? Number(line) : null;
   activateFpTab(tab.id);
+}
+
+function highlightEditorLine(ed, line) {
+  const n = Number(line);
+  if (ed) {
+    ed.operation(() => {
+      ed.eachLine((h) => ed.removeLineClass(h, 'background', 'fp-line-target'));
+      if (!Number.isFinite(n) || n < 1) return;
+      const target = Math.min(n, ed.lineCount()) - 1;
+      if (target < 0) return;
+      ed.addLineClass(target, 'background', 'fp-line-target');
+      ed.setCursor({ line: target, ch: 0 });
+      ed.scrollIntoView({ line: target, ch: 0 }, 80);
+    });
+  }
+  if (!ed || !Number.isFinite(n) || n < 1) return;
+  const target = Math.min(n, ed.lineCount()) - 1;
+  if (target < 0) return;
+  requestAnimationFrame(() => ed.scrollIntoView({ line: target, ch: 0 }, 80));
+}
+
+function locateFallbackLine(body, line) {
+  const n = Number(line);
+  if (!body || !Number.isFinite(n) || n < 1) return;
+  const pre = body.querySelector('.fp-file-src');
+  if (!pre) return;
+  const total = pre.textContent.split('\n').length;
+  if (n > total) return;
+  const sr = body.getBoundingClientRect();
+  const pr = pre.getBoundingClientRect();
+  const lineHeight = pr.height / Math.max(1, total);
+  body.scrollTop = Math.max(0, pr.top - sr.top + body.scrollTop + (n - 1) * lineHeight - sr.height * 0.35);
 }
 
 /* 超过这个体量的文件不开 CodeMirror：逐行高亮和行号会拖慢右栏。 */
@@ -3622,10 +3733,11 @@ function renderFileViewBody(tab, text) {
   if (!body) return;
   const seq = ++viewRenderSeq;
   const md = isMarkdownFile(tab.path);
+  const mdSource = md && (tab.raw || !!tab._line);
   const mode = $('#fp-view-mode');
   if (mode) {
     mode.hidden = !md;
-    mode.textContent = md && !tab.raw ? '源码' : '预览';
+    mode.textContent = mdSource ? '预览' : '源码';
   }
   if (isImageFile(tab.path)) {
     body.classList.remove('has-cm', 'has-src', 'has-md2x');
@@ -3647,9 +3759,14 @@ function renderFileViewBody(tab, text) {
     body.appendChild(img);
     return;
   }
-  if (md && !tab.raw) {
+  if (md && !mdSource) {
     body.classList.remove('has-cm', 'has-src', 'has-md2x');
-    body.innerHTML = `<div class="md fp-file-md">${renderMarkdown(text)}</div>`;
+    const preview = renderMarkdownPreview(text, {
+      fromPath: tab.path,
+      roots: workspaceRoots(),
+      imageURL: (path) => withBase('/api/image?path=' + encodeURIComponent(path)),
+    });
+    body.innerHTML = `<div class="md fp-file-md">${preview}</div>`;
     highlightRenderedCode(body);
     // 先出基础渲染，md2x 成功再升级 iframe；失败就停在上面这版。
     upgradeToMd2x(tab, body, seq).catch(() => {});
@@ -3660,16 +3777,19 @@ function renderFileViewBody(tab, text) {
     body.classList.remove('has-cm', 'has-md2x');
     body.classList.add('has-src');
     body.innerHTML = srcFallbackHtml(text);
+    requestAnimationFrame(() => locateFallbackLine(body, tab._line));
     return;
   }
   body.classList.remove('has-src');
   body.classList.add('has-cm');
   body.innerHTML = '<div class="fp-empty">正在高亮源码…</div>';
   showCodeView(body, text, tab.path, () => seq === viewRenderSeq).then((ed) => {
-    if (ed || seq !== viewRenderSeq) return;
+    if (seq !== viewRenderSeq) return;
+    if (ed) { highlightEditorLine(ed, tab._line); return; }
     body.classList.remove('has-cm', 'has-md2x');
     body.classList.add('has-src');
     body.innerHTML = srcFallbackHtml(text);
+    requestAnimationFrame(() => locateFallbackLine(body, tab._line));
   });
 }
 
@@ -3789,8 +3909,8 @@ async function loadFileViewTab(tab, { force = false } = {}) {
     return;
   }
   tab._text = j.text || '';
-  renderFileViewBody(tab, tab._text);
   body.scrollTop = 0;
+  renderFileViewBody(tab, tab._text);
 }
 
 function openDiffTab(relPath, side = 'worktree') {
@@ -4551,15 +4671,117 @@ async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); } catch { /* ignore */ }
-    ta.remove();
-    return false;
+  } catch { /* fall through to the legacy copy command */ }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* ignore */ }
+  ta.remove();
+  return ok;
+}
+
+function composerSelection(input) {
+  const value = input.value;
+  const start = Math.max(0, Math.min(value.length, input.selectionStart ?? value.length));
+  const end = Math.max(start, Math.min(value.length, input.selectionEnd ?? start));
+  return { value, start, end };
+}
+
+function restoreComposerSelection(input, snapshot) {
+  input.focus();
+  input.setSelectionRange(snapshot.start, snapshot.end);
+}
+
+function composerSnapshotChanged(input, snapshot) {
+  if (input.value === snapshot.value) return false;
+  toast('输入内容已变化，请重新打开编辑菜单', 3600);
+  return true;
+}
+
+function applyComposerRange(input, next, inputType, data) {
+  input.value = next.value;
+  input.focus();
+  input.setSelectionRange(next.caret, next.caret);
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType, data }));
+  autosize();
+}
+
+async function composerEditAction(input, snapshot, action) {
+  if (input.disabled || composerSnapshotChanged(input, snapshot)) return;
+  restoreComposerSelection(input, snapshot);
+
+  if (action === 'copy' || action === 'cut') {
+    const selected = input.value.slice(snapshot.start, snapshot.end);
+    if (!selected) return;
+    const copied = await copyText(selected);
+    if (!copied) {
+      toast('复制失败，请允许剪贴板访问后重试', 4200);
+      return;
+    }
+    if (composerSnapshotChanged(input, snapshot)) return;
+    restoreComposerSelection(input, snapshot);
+    if (action === 'copy') return;
+
+    let deleted = false;
+    try { deleted = document.execCommand('delete'); } catch { /* use range fallback */ }
+    if (!deleted) {
+      applyComposerRange(input, deleteTextRange(input.value, snapshot.start, snapshot.end), 'deleteContentBackward', null);
+    }
+    return;
   }
+
+  if (action !== 'paste' || typeof navigator.clipboard?.readText !== 'function') {
+    toast('当前浏览器无法读取剪贴板，请使用 ⌘V / Ctrl+V', 4200);
+    return;
+  }
+  let inserted;
+  try {
+    inserted = await navigator.clipboard.readText();
+  } catch {
+    toast('无法读取剪贴板，请允许访问后重试或使用 ⌘V / Ctrl+V', 4600);
+    return;
+  }
+  if (!inserted) {
+    toast('剪贴板里没有可粘贴的文字');
+    return;
+  }
+  if (composerSnapshotChanged(input, snapshot)) return;
+  restoreComposerSelection(input, snapshot);
+  let done = false;
+  try { done = document.execCommand('insertText', false, inserted); } catch { /* use range fallback */ }
+  if (!done) {
+    applyComposerRange(
+      input,
+      replaceTextRange(input.value, snapshot.start, snapshot.end, inserted),
+      'insertText',
+      inserted,
+    );
+  }
+}
+
+function composerMenuItems(input, snapshot = composerSelection(input)) {
+  const available = editMenuState({
+    selectionStart: snapshot.start,
+    selectionEnd: snapshot.end,
+    readOnly: input.readOnly,
+    disabled: input.disabled,
+    canPaste: typeof navigator.clipboard?.readText === 'function',
+  });
+  return [
+    { label: '剪切', disabled: !available.cut, action: () => composerEditAction(input, snapshot, 'cut') },
+    { label: '复制', disabled: !available.copy, action: () => composerEditAction(input, snapshot, 'copy') },
+    { label: '粘贴', disabled: !available.paste, action: () => composerEditAction(input, snapshot, 'paste') },
+  ];
+}
+
+function openComposerMenu(x, y, input = $('#input')) {
+  if (!input || input.disabled) return;
+  const snapshot = composerSelection(input);
+  openCtxMenu(x, y, composerMenuItems(input, snapshot));
 }
 
 /* ------------------------------------------------- 产物链接（回复正文 → 右栏） */
@@ -4595,6 +4817,7 @@ function scheduleRelinkTurnArtifacts(turnId) {
 }
 
 function relinkTurnArtifacts(turnId) {
+  fileRefCache.clear();
   const want = turnId || state.turnId;
   for (const id of state.order) {
     const it = state.items.get(id);
@@ -4614,8 +4837,7 @@ function relinkTurnArtifacts(turnId) {
     const body = node.querySelector('.msg-body');
     if (!body) continue;
     body.innerHTML = renderMarkdown(text);
-    linkifyArtifacts(body, turn);
-    linkifyFileRefs(body);
+    scheduleFileLinkify(body, turn);
     highlightRenderedCode(body);
     body._text = text;
     body._streamNode = null;
@@ -4836,53 +5058,41 @@ function bindArtifactView() {
     const row = e.target.closest('.ap-row');
     if (!row || !row.dataset.path) return;
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, fileMenuItems(row.dataset.path));
+    openCtxMenuAtEvent(e, row, fileMenuItems(row.dataset.path));
   });
 }
 
-/** 右栏不认识 / 工作区外 / 曾判定不可预览时，链接后就地给出「打开方式」。 */
-function artifactNeedsOpenwith(artifact) {
-  const abs = artifact.abs;
-  return artifact.outside === true
-    || previewKindOf(abs) === 'unknown'
-    || unpreviewable.has(abs);
-}
+/** 链接旁中性的「用其他应用打开」图标；点击只开编辑器菜单。 */
+const SVG_OPEN_OTHER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 7.8 8.2M12 9.5v3.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V4.8a.8.8 0 0 1 .8-.8h3.2"/></svg>';
 
-function createArtifactOpenwith(path) {
+function createFileEditorButton(path, line, label) {
   const b = document.createElement('button');
   b.type = 'button';
-  b.className = 'artifact-openwith';
+  b.className = 'fileref-editor';
   b.dataset.path = path;
+  if (line != null) b.dataset.line = String(line);
   b.dataset.copySkip = '1';
-  b.textContent = '打开方式';
   b.title = '用其他应用打开';
+  b.setAttribute('aria-label', `用其他应用打开 ${label || fileBaseName(path)}`);
   b.setAttribute('aria-haspopup', 'menu');
   b.setAttribute('aria-expanded', 'false');
+  b.innerHTML = SVG_OPEN_OTHER;
   return b;
 }
 
-function insertArtifactChipAfter(anchor, path) {
-  const next = anchor.nextElementSibling;
-  if (next && next.classList.contains('artifact-openwith') && next.dataset.path === path) return;
-  if (anchor.parentNode) anchor.parentNode.insertBefore(createArtifactOpenwith(path), anchor.nextSibling);
-}
-
-/** 只创建带属性的锚点，不写文本 —— 行内 code 由子节点提供文本，纯文本由调用方设置。 */
-function makeArtifactAnchor(artifact, line) {
+function makeFileRefAnchor(file, label) {
   const a = document.createElement('a');
-  a.className = 'artifact-ref';
+  a.className = 'fileref';
   a.href = '#';
-  a.dataset.path = artifact.abs;
-  a.dataset.rel = artifact.rel;
-  a.dataset.artifact = '1';
-  if (line != null) a.dataset.line = String(line);
-  a.title = artifactNeedsOpenwith(artifact)
-    ? '右栏可能无法预览，可用「打开方式」'
-    : '在右栏打开';
+  a.dataset.path = file.abs;
+  a.dataset.rel = file.rel || '';
+  if (file.line != null) a.dataset.line = String(file.line);
+  if (label != null) a.textContent = label;
+  a.title = '在右栏打开';
   return a;
 }
 
-/** 行内 code：整段（trim 后）等于候选词 + 可选 :line 才算命中。 */
+/** 行内 code：整段（trim 后）等于产物候选词 + 可选 :line 才算命中。 */
 function matchWholeArtifactToken(raw, candidates) {
   for (const c of candidates) {
     if (raw === c.token) return { artifact: c.artifact, line: null };
@@ -4894,73 +5104,166 @@ function matchWholeArtifactToken(raw, candidates) {
   return null;
 }
 
-function replaceTextNodeArtifacts(node, candidates) {
-  const text = node.nodeValue;
-  if (!text) return;
-  const spans = findArtifactSpans(text, candidates);
-  if (!spans.length) return;
-  const frag = document.createDocumentFragment();
-  let last = 0;
-  for (const span of spans) {
-    if (span.start > last) frag.appendChild(document.createTextNode(text.slice(last, span.start)));
-    const a = makeArtifactAnchor(span.artifact, span.line);
-    a.textContent = text.slice(span.start, span.end);
-    frag.appendChild(a);
-    if (artifactNeedsOpenwith(span.artifact)) frag.appendChild(createArtifactOpenwith(span.artifact.abs));
-    last = span.end;
-  }
-  if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
-  node.parentNode.replaceChild(frag, node);
-}
-
-/** 把 msg-body 里的产物文件名渲染成右栏链接。先于 linkifyFileRefs 执行。 */
-function linkifyArtifacts(root, turnId) {
-  if (!root) return;
-  const { candidates } = artifactsForTurn(turnId || state.turnId);
-  if (!candidates || !candidates.length) return;
-
-  // 1) 行内 code：保留 <code> 外观，外面套链接；仅整段命中。
+function collectFileRefOccurrences(root, artCandidates) {
+  const out = [];
   for (const code of root.querySelectorAll('code')) {
-    if (code.closest('pre, a, .code-block-inner')) continue;
+    if (code.closest('pre, a, .code-block-inner, .fileref')) continue;
     const raw = (code.textContent || '').trim();
     if (!raw) continue;
-    const hit = matchWholeArtifactToken(raw, candidates);
-    if (!hit) continue;
-    const a = makeArtifactAnchor(hit.artifact, hit.line);
-    code.parentNode.insertBefore(a, code);
-    a.appendChild(code);
-    if (artifactNeedsOpenwith(hit.artifact)) insertArtifactChipAfter(a, hit.artifact.abs);
+    const hit = artCandidates.length ? matchWholeArtifactToken(raw, artCandidates) : null;
+    if (hit) {
+      out.push({ kind: 'code', node: code, path: hit.artifact.abs, line: hit.line, artifact: hit.artifact });
+      continue;
+    }
+    const parsed = parseInlineFileRef(raw);
+    if (parsed) out.push({ kind: 'code', node: code, path: parsed.path, line: parsed.line });
   }
 
-  // 2) 纯文本：重建文本节点，禁止把路径拼进 innerHTML。
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('pre, code, a, button, .code-block-inner, .diff, .cmd-card, .artifact-openwith')) {
+      if (parent.closest('pre, code, a, button, .code-block-inner, .diff, .cmd-card, .artifact-openwith, .fileref-editor, .think-block, .reason-text')) {
         return NodeFilter.FILTER_REJECT;
       }
       return NodeFilter.FILTER_ACCEPT;
     },
   });
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  for (const node of nodes) replaceTextNodeArtifacts(node, candidates);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const text = node.nodeValue || '';
+    if (!text.trim()) continue;
+    const arts = artCandidates.length ? findArtifactSpans(text, artCandidates) : [];
+    const merged = arts.map((s) => ({
+      start: s.start, end: s.end, path: s.artifact.abs, line: s.line, artifact: s.artifact,
+    }));
+    for (const span of extractPlainFileRefs(text)) {
+      if (arts.some((a) => span.start < a.end && span.end > a.start)) continue;
+      merged.push({ start: span.start, end: span.end, path: span.path, line: span.line });
+    }
+    merged.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+    let lastEnd = -1;
+    for (const span of merged) {
+      if (span.start < lastEnd) continue;
+      out.push({ kind: 'text', node, ...span });
+      lastEnd = span.end;
+    }
+  }
+  return out;
+}
+
+const FILE_REF_CACHE_MAX = 2000;
+
+function fileRefCacheKey(path, cwd = state.cwd) {
+  return `${cwd || ''}\0${path}`;
+}
+
+function scheduleFileLinkify(root, turnId) {
+  if (!root) return;
+  fileLinkSeq += 1;
+  const seq = (root._fileLinkSeq = fileLinkSeq);
+  linkifyFileRefs(root, turnId, seq).catch(() => {});
+  return seq;
+}
+
+async function linkifyFileRefs(root, turnId, seq) {
+  if (!root || root._fileLinkSeq !== seq) return;
+  const cwd = state.cwd || '';
+  const { candidates: artCandidates = [] } = artifactsForTurn(turnId || state.turnId);
+  const occurrences = collectFileRefOccurrences(root, artCandidates);
+  if (!occurrences.length) return;
+
+  const resolved = new Map();
+  const missing = new Map();
+  for (const o of occurrences) {
+    if (o.artifact) continue;
+    const key = fileRefCacheKey(o.path, cwd);
+    if (fileRefCache.has(key)) {
+      const hit = fileRefCache.get(key);
+      if (hit) resolved.set(o.path, hit);
+    } else if (cwd && !missing.has(o.path)) {
+      missing.set(o.path, { id: o.path, path: o.path });
+    }
+  }
+
+  if (missing.size) {
+    const pending = [...missing.values()];
+    for (let i = 0; i < pending.length; i += 200) {
+      const chunk = pending.slice(i, i + 200);
+      let j;
+      try {
+        j = await api('/api/files/resolve', { cwd, candidates: chunk });
+      } catch {
+        return;
+      }
+      if (!j || !j.ok) return;
+      if (root._fileLinkSeq !== seq || !root.isConnected) return;
+      const byId = new Map();
+      for (const r of Array.isArray(j.results) ? j.results : []) {
+        if (r && r.id && r.path) byId.set(r.id, { abs: r.path, rel: r.rel || '' });
+      }
+      for (const cand of chunk) {
+        const hit = byId.get(cand.id) || null;
+        fileRefCache.set(fileRefCacheKey(cand.path, cwd), hit);
+        if (hit) resolved.set(cand.path, hit);
+        if (fileRefCache.size > FILE_REF_CACHE_MAX) fileRefCache.delete(fileRefCache.keys().next().value);
+      }
+    }
+  }
+  if (root._fileLinkSeq !== seq || !root.isConnected) return;
+
+  const fileOf = (o) => {
+    if (o.artifact) return { abs: o.artifact.abs, rel: o.artifact.rel || '', line: o.line };
+    const hit = resolved.get(o.path);
+    return hit ? { abs: hit.abs, rel: hit.rel || '', line: o.line } : null;
+  };
+
+  for (const o of occurrences) {
+    if (o.kind !== 'code') continue;
+    const file = fileOf(o);
+    if (!file || !o.node.isConnected || o.node.parentElement?.closest('a.fileref')) continue;
+    const parent = o.node.parentNode;
+    if (!parent) continue;
+    const a = makeFileRefAnchor(file, null);
+    parent.insertBefore(a, o.node);
+    a.appendChild(o.node);
+    parent.insertBefore(createFileEditorButton(file.abs, file.line, a.textContent.trim()), a.nextSibling);
+  }
+
+  const groups = new Map();
+  for (const o of occurrences) {
+    if (o.kind !== 'text') continue;
+    if (!o.node.isConnected || o.node.parentElement?.closest('a.fileref')) continue;
+    if (!groups.has(o.node)) groups.set(o.node, []);
+    groups.get(o.node).push(o);
+  }
+  for (const [node, list] of groups) {
+    const text = node.nodeValue || '';
+    list.sort((a, b) => a.start - b.start);
+    if (!list.some((o) => fileOf(o))) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const o of list) {
+      if (o.start < last) continue;
+      if (o.start > last) frag.appendChild(document.createTextNode(text.slice(last, o.start)));
+      const label = text.slice(o.start, o.end);
+      const file = fileOf(o);
+      if (!file) {
+        frag.appendChild(document.createTextNode(label));
+      } else {
+        frag.appendChild(makeFileRefAnchor(file, label));
+        frag.appendChild(createFileEditorButton(file.abs, file.line, label));
+      }
+      last = o.end;
+    }
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    node.parentNode.replaceChild(frag, node);
+  }
 }
 
 function markUnpreviewable(path) {
   if (!path) return;
-  const first = !unpreviewable.has(path);
   unpreviewable.add(path);
-  // 正文里所有指向该路径的链接，补出「打开方式」；没有正文链接时（例如从
-  // 文件树直接打开失败）只在右栏显示错误，不再额外 toast。
-  let linked = false;
-  document.querySelectorAll('a.artifact-ref').forEach((a) => {
-    if (a.dataset.path !== path) return;
-    linked = true;
-    insertArtifactChipAfter(a, path);
-  });
-  if (first && linked) toast('该文件无法在右栏预览，可用「打开方式」', 4200);
 }
 
 function openArtifact(path) {
@@ -4974,48 +5277,6 @@ function fileViewErrorHtml(msg, path) {
     ? ` <button type="button" class="artifact-openwith" data-copy-skip="1" data-path="${esc(path)}" aria-haspopup="menu" aria-expanded="false" title="用其他应用打开">打开方式</button>`
     : '';
   return `<div class="fp-empty">${esc(msg || '读取文件失败')}${btn}</div>`;
-}
-
-/**
- * Turn a rendered markdown body's `path:line` mentions into openable links.
- * Skips anchors, inline code and code blocks so examples stay literal.
- */
-function linkifyFileRefs(root) {
-  if (!root) return;
-  const re = /(^|[\s(（"'`])((?:\.{0,2}\/)?[\w.@-]+(?:\/[\w.@-]+)*\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|rb|php|css|scss|html|json|jsonc|md|mdx|sh|bash|zsh|ya?ml|toml|sql|c|h|cpp|hpp)):(\d{1,6})\b/g;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest('a, code, pre')) return NodeFilter.FILTER_REJECT;
-      re.lastIndex = 0;
-      return re.test(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-    },
-  });
-  const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
-  for (const node of nodes) {
-    const text = node.nodeValue;
-    const frag = document.createDocumentFragment();
-    let last = 0;
-    let m;
-    re.lastIndex = 0;
-    while ((m = re.exec(text))) {
-      const start = m.index + m[1].length;
-      if (start > last) frag.appendChild(document.createTextNode(text.slice(last, start)));
-      const a = document.createElement('a');
-      a.className = 'fileref';
-      a.href = '#';
-      a.dataset.file = m[2];
-      a.dataset.line = m[3];
-      a.textContent = `${m[2]}:${m[3]}`;
-      a.title = '在编辑器中打开';
-      frag.appendChild(a);
-      last = start + m[0].length - m[1].length;
-    }
-    if (!last) continue;
-    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
-    node.parentNode.replaceChild(frag, node);
-  }
 }
 
 async function openFileRef(file, line) {
@@ -6110,9 +6371,7 @@ function paintItem(it, force = false) {
         body.classList.remove('streaming');
         if (body._text !== text || wasStreaming) {
           body.innerHTML = renderMarkdown(text);
-          // 产物链先跑（仅最终回复；命中后包在 <a> 里，linkifyFileRefs 的 walker 会跳过，不会嵌套）。
-          if (!isCommentary(it.phase)) linkifyArtifacts(body, it._turnId || state.turnId);
-          linkifyFileRefs(body);
+          if (!isCommentary(it.phase)) scheduleFileLinkify(body, it._turnId || state.turnId);
           highlightRenderedCode(body);
           body._text = text;
           body._streamNode = null;
@@ -6312,10 +6571,9 @@ function paintAgentThink(it, node, text) {
     </div>`;
   if (!streaming) {
     const body = node.querySelector('.msg-body');
-    // 只对回答容器挂产物链，避免把思考块里的文件名也变成链接。
+    // 只对回答容器挂文件链接，避免把思考块里的文件名也变成链接。
     const answer = node.querySelector('.answer-md');
-    if (answer && !isCommentary(it.phase)) linkifyArtifacts(answer, it._turnId || state.turnId);
-    linkifyFileRefs(body);
+    if (answer && !isCommentary(it.phase)) scheduleFileLinkify(answer, it._turnId || state.turnId);
     highlightRenderedCode(body);
   }
 }
@@ -8417,6 +8675,19 @@ function wireUI() {
     if (!e.target.closest('#quote-pop')) hideQuotePop();
   }, true);
   input.addEventListener('input', () => { autosize(); noteComposerSelection(); saveDraft(); updateSkillPop(); updateFilePop(); updateSendEnabled(); });
+  input.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const snapshot = composerSelection(input);
+    openCtxMenuAtEvent(e, input, composerMenuItems(input, snapshot));
+  });
+  $('#btn-edit-text')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const btn = e.currentTarget;
+    const snapshot = composerSelection(input);
+    btn.setAttribute('aria-expanded', 'true');
+    const rect = btn.getBoundingClientRect();
+    openCtxMenu(rect.left, rect.bottom + 4, composerMenuItems(input, snapshot));
+  });
   input.addEventListener('keyup', noteComposerSelection);
   input.addEventListener('click', noteComposerSelection);
   input.addEventListener('select', noteComposerSelection);
@@ -8468,12 +8739,13 @@ function wireUI() {
   $('#fp-view-mode')?.addEventListener('click', () => {
     const tab = fpActiveTab();
     if (!tab || tab.kind !== 'view' || tab._text == null) return;
-    tab.raw = !tab.raw;
+    if (tab._line) { tab._line = null; tab.raw = false; }
+    else tab.raw = !tab.raw;
     renderFileViewBody(tab, tab._text);
   });
   $('#fp-view-open')?.addEventListener('click', () => {
     const tab = fpActiveTab();
-    if (tab?.kind === 'view') openWith(tab.path, currentOpener());
+    if (tab?.kind === 'view') openWith(tab.path, currentOpener(), tab._line || 1);
   });
   const copyCwd = () => {
     const p = fp.root || state.cwd;
@@ -8604,7 +8876,7 @@ function wireUI() {
     const row = e.target.closest('.ws-row[data-path]');
     if (!row) return;
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, dirMenuItems(row.dataset.path, true));
+    openCtxMenuAtEvent(e, row, dirMenuItems(row.dataset.path, true));
   });
   tree.addEventListener('pointerdown', (e) => {
     wsPressAct = Boolean(e.target.closest('[data-act], .ws-caret'));
@@ -8865,16 +9137,10 @@ function wireUI() {
       if (item) editAndResend(item);
       return;
     }
-    const artifactRef = e.target.closest('a.artifact-ref');
-    if (artifactRef) {
-      e.preventDefault();
-      openArtifact(artifactRef.dataset.path);
-      return;
-    }
-    const fileRef = e.target.closest('a.fileref');
+    const fileRef = e.target.closest('a.fileref, a.artifact-ref');
     if (fileRef) {
       e.preventDefault();
-      openFileRef(fileRef.dataset.file, fileRef.dataset.line);
+      openFileViewTab(fileRef.dataset.path, fileRef.dataset.line ? Number(fileRef.dataset.line) : null);
       return;
     }
     const copyMsg = e.target.closest('[data-copy-msg]');

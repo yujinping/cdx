@@ -49,5 +49,5 @@ test('桌面隐藏「⋯」，触屏 / 窄屏常驻工作区操作区', async ()
 
 test('桌面右键菜单行为保留（同一 dirMenuItems）', async () => {
   const js = await read('app.js');
-  assert.match(js, /openCtxMenu\(e\.clientX, e\.clientY, dirMenuItems\(row\.dataset\.path, true\)\)/);
+  assert.match(js, /openCtxMenuAtEvent\(e, row, dirMenuItems\(row\.dataset\.path, true\)\)/);
 });

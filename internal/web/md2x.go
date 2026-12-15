@@ -133,7 +133,7 @@ var (
 // rejects symlink escapes. Shared by /api/file and /api/md2x/preview.
 func resolveWorkspaceFile(cwd, raw string) (string, string, os.FileInfo, error) {
 	abs := raw
-	if !strings.HasPrefix(abs, string(filepath.Separator)) {
+	if !filepath.IsAbs(abs) {
 		abs = cwd + string(filepath.Separator) + raw
 	}
 	abs = filepath.Clean(abs)

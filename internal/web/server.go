@@ -262,6 +262,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFiles(w, r)
 	case r.Method == http.MethodGet && p == "/api/file":
 		s.handleFileView(w, r)
+	case r.Method == http.MethodPost && p == "/api/files/resolve":
+		s.handleFileLinksResolve(w, r)
 	case r.Method == http.MethodGet && p == "/api/md2x/preview":
 		s.handleMd2xPreview(w, r)
 	case r.Method == http.MethodGet && p == "/api/git/status":
