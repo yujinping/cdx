@@ -28,6 +28,7 @@ import { editMenuState, replaceTextRange, deleteTextRange } from './contextmenu.
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { tabHtml, tabClosable } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
+import { conventionalFileBadge, conventionalFileRole } from './fileicons.js';
 import {
   itemRole, activityGroups, activitySummary, activeItem, elapsedMs,
   activityClock, activityStepText,
@@ -2091,6 +2092,25 @@ const SVG_IMAGE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.1" y="
 const SVG_LOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.4" y="6.8" width="9.2" height="6.7" rx="1.3"/><path d="M5.4 6.8V5.1a2.6 2.6 0 0 1 5.2 0v1.7"/></svg>';
 const SVG_GIT = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4.4" cy="3.6" r="1.25"/><circle cx="4.4" cy="12.4" r="1.25"/><circle cx="11.6" cy="5.8" r="1.25"/><path d="M4.4 4.9v6.2M11.6 7.1c0 2.5-3.2 2.1-5.1 3.3"/></svg>';
 const SVG_ARCHIVE = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.9" width="11.2" height="3.7" rx="1"/><path d="M3.4 6.6v6.5h9.2V6.6M6.3 9.2h3.4"/></svg>';
+const SVG_AGENT = pageSvg('<path d="m7.8 7 .7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z"/>');
+const SVG_BOOK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.1C6.7 3.3 5.1 3.2 3.2 3.5v7.9c1.9-.3 3.5-.2 4.8.5 1.3-.7 2.9-.8 4.8-.5V3.5C10.9 3.2 9.3 3.3 8 4.1z"/><path d="M8 4.1v7.8"/></svg>';
+const SVG_LICENSE = pageSvg('<circle cx="8" cy="9.4" r="1.8"/><path d="m7 9.4.7.8 1.4-1.7"/>');
+const SVG_HISTORY = pageSvg('<path d="M6.1 7.2v4.3"/><circle cx="6.1" cy="7.3" r=".65"/><circle cx="6.1" cy="9.4" r=".65"/><circle cx="6.1" cy="11.4" r=".65"/><path d="M7.6 9.3h2.4"/>');
+const SVG_CONTRIBUTE = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.6" cy="5.5" r="1.7"/><path d="M2.7 12.6c.1-2.2 1.2-3.5 2.9-3.5 1 0 1.7.4 2.2 1.2M10.2 9.1h3v3M11.2 12.1 13.3 9"/></svg>';
+const SVG_SHIELD = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1 12.2 3.7v3.6c0 2.9-1.7 4.9-4.2 6.1-2.5-1.2-4.2-3.2-4.2-6.1V3.7z"/><path d="m6.1 8 1.3 1.3 2.8-3.1"/></svg>';
+const SVG_COMMUNITY = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="1.6"/><circle cx="3.8" cy="6" r="1.2"/><circle cx="12.2" cy="6" r="1.2"/><path d="M4.8 12.6c.1-2.9 1.2-4.3 3.2-4.3s3.1 1.4 3.2 4.3M1.8 12.2c.1-1.8.8-2.8 2.1-2.8M14.2 12.2c-.1-1.8-.8-2.8-2.1-2.8"/></svg>';
+const SVG_OWNERS = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.1" cy="5.2" r="1.7"/><path d="M2.9 12.6c.1-2.4 1.2-3.8 3.2-3.8 1.1 0 1.9.4 2.5 1.2"/><circle cx="11.3" cy="10.4" r="2.1"/><path d="m10.2 10.4.8.8 1.4-1.6"/></svg>';
+
+const CONVENTIONAL_FILE_SPECS = {
+  agent: { svg: SVG_AGENT, color: iconColor('#b38be8') },
+  readme: { svg: SVG_BOOK, color: iconColor('#5aa7e8') },
+  license: { svg: SVG_LICENSE, color: iconColor('#c9a45c') },
+  changelog: { svg: SVG_HISTORY, color: iconColor('#67c78a') },
+  contributing: { svg: SVG_CONTRIBUTE, color: iconColor('#55b8b0') },
+  security: { svg: SVG_SHIELD, color: iconColor('#67c78a') },
+  'code-of-conduct': { svg: SVG_COMMUNITY, color: iconColor('#e08a5a') },
+  codeowners: { svg: SVG_OWNERS, color: iconColor('#d59a62') },
+};
 
 function folderIcon(open = false) {
   if (open) {
@@ -2158,6 +2178,9 @@ const SLIDE_EXTS = new Set(['ppt', 'pptx', 'key', 'odp']);
 
 function fileSpec(name) {
   const base = String(name || '').toLowerCase();
+  const role = conventionalFileRole(name);
+  if (role === 'agent') return { ...CONVENTIONAL_FILE_SPECS[role], badge: conventionalFileBadge(name) };
+  if (role) return CONVENTIONAL_FILE_SPECS[role];
   const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : '';
   if (base === 'dockerfile' || base.startsWith('dockerfile.') || base === 'containerfile') {
     return { svg: SVG_GEAR, color: iconColor('#5aa7e8'), badge: 'DK' };
