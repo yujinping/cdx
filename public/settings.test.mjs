@@ -53,3 +53,25 @@ test('设置弹窗使用轻遮罩，不模糊背景', async () => {
   assert.doesNotMatch(modal[1], /blur\(/);
 });
 
+
+test('设置里没有「显示花费指标」，输入框下方也没有花费胶囊', async () => {
+  const html = await read('index.html');
+  assert.doesNotMatch(html, /id="settings-money"/);
+  assert.doesNotMatch(html, /显示花费指标/);
+  assert.doesNotMatch(html, /id="stat-cost"/);
+  assert.doesNotMatch(html, /id="stat-total"/);
+});
+
+test('花费统计与 /cost 命令的代码已删除，优化 Tab 保留', async () => {
+  const js = await read('app.js');
+  for (const sym of ['paintCost', 'moneyVisible', 'renderCostStats', 'costOfUsage', 'costForThread', 'fmtMoney', "cmd === '/cost'", "insert: '/cost "]) {
+    assert.ok(!js.includes(sym), `app.js 仍残留 ${sym}`);
+  }
+  assert.match(js, /function renderCostPanel\(/);
+  assert.match(js, /<h3>配置体检<\/h3>/);
+  assert.match(js, /<h3>价格与写入<\/h3>/);
+  assert.doesNotMatch(js, /<h3>当前会话<\/h3>/);
+  const css = await read('style.css');
+  assert.doesNotMatch(css, /\.cost-cny/);
+  assert.doesNotMatch(css, /\.cost-stats/);
+});

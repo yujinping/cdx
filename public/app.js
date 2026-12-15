@@ -33,7 +33,7 @@ import {
 import { editMenuState, replaceTextRange, deleteTextRange } from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { relativePathForCopy } from './pathmenu.js';
-import { fileTabPath, tabHtml, tabClosable } from './fptabs.js';
+import { fileTabPath, tabHtml, tabClosable, defaultFpTab } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
 import { conventionalFileBadge, conventionalFileRole } from './fileicons.js';
 import {
@@ -42,6 +42,7 @@ import {
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { pinnedMaxOf, moveWorkspace } from './wspins.js';
+import { buildWorkspaceTree, isAncestor, parentPath } from './wstree.js';
 import { rowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
@@ -192,7 +193,7 @@ const state = {
   queue: [],
   images: [],
   usage: null,
-  turnCost: null,
+  turnUsage: null,
   compactFallback: 0,
   costPricing: null,
   rateLimits: null,
@@ -795,7 +796,7 @@ function cacheHitOf(inputRaw, cachedRaw, extra = {}) {
 }
 
 function cacheHitStat() {
-  const turn = currentTurnCost(null);
+  const turn = currentTurnUsage();
   if (turn && Number(turn.input || 0) > 0) {
     return cacheHitOf(turn.input, turn.cached, { turn: true, active: !!turn.active });
   }
@@ -804,124 +805,8 @@ function cacheHitStat() {
   return cacheHitOf(last.inputTokens, last.cachedInputTokens, { turn: false, active: !!state.running });
 }
 
-/* -------------------------------------------- 成本估算（元 / 百万 tokens） */
-
-const COST_PER_MILLION = 1e6;
-
-function costModelName() {
-  return state.ddModel?.value || state.model || state.boot?.defaultModel || state.boot?.model || '';
-}
-
 function costPricingData() {
   return state.costPricing || state.boot?.pricing || null;
-}
-
-function costPriceFor(model) {
-  const p = costPricingData();
-  if (!p || !p.models) return null;
-  const key = String(model || costModelName());
-  return p.models[key] || p.models['*'] || null;
-}
-
-function costPeriod(at = Date.now()) {
-  const p = costPricingData();
-  if (!p) return 'peak';
-  let h = new Date(at).getHours();
-  try {
-    const text = new Intl.DateTimeFormat('en-US', {
-      timeZone: p.timezone || undefined, hour: 'numeric', hour12: false,
-    }).format(new Date(at));
-    const parsed = parseInt(text, 10);
-    if (Number.isFinite(parsed)) h = parsed === 24 ? 0 : parsed;
-  } catch { /* 浏览器不支持时退回本地时区 */ }
-  const start = Number(p.peakStart);
-  const end = Number(p.peakEnd);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start === end) return 'peak';
-  const peak = start < end ? (h >= start && h < end) : (h >= start || h < end);
-  return peak ? 'peak' : 'offPeak';
-}
-
-function breakdownCost(b, price) {
-  const input = Math.max(0, Number(b?.inputTokens || 0));
-  const cached = Math.min(input, Math.max(0, Number(b?.cachedInputTokens || 0)));
-  const output = Math.max(0, Number(b?.outputTokens || 0));
-  const uncached = input - cached;
-  const cost = (uncached * price.input + cached * price.cachedInput + output * price.output) / COST_PER_MILLION;
-  const full = (input * price.input + output * price.output) / COST_PER_MILLION;
-  return { cost, saved: Math.max(0, full - cost), input, cached, output, uncached };
-}
-
-function costOfUsage(b, at = Date.now()) {
-  const model = costModelName();
-  const mp = costPriceFor(model);
-  if (!mp) return null;
-  const period = costPeriod(at);
-  const price = mp[period] || mp.peak;
-  if (!price) return null;
-  return { ...breakdownCost(b, price), model, period, label: mp.label || model };
-}
-
-// 用 thread/tokenUsage 的 total 做基准快照：多个标签页看到同一 total 时
-// 算出来的累计成本一致，不会因为各自累加 last 而重复计费。
-function costForThread(total) {
-  const id = state.threadId;
-  if (!id || !total) return null;
-  const snap = {
-    inputTokens: Number(total.inputTokens || 0),
-    cachedInputTokens: Number(total.cachedInputTokens || 0),
-    outputTokens: Number(total.outputTokens || 0),
-  };
-  let base = LS.get('costbase:' + id, null);
-  if (!base || !Number.isFinite(Number(base.input)) || !Number.isFinite(Number(base.cost))) {
-    const c = costOfUsage(snap, Date.now());
-    if (!c) return null;
-    base = {
-      input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens,
-      cost: c.cost, saved: c.saved, at: Date.now(), model: c.model,
-    };
-    LS.set('costbase:' + id, base);
-    return { ...c, total: c.cost, base: true };
-  }
-  const di = snap.inputTokens - Number(base.input || 0);
-  const dc = snap.cachedInputTokens - Number(base.cached || 0);
-  const dout = snap.outputTokens - Number(base.output || 0);
-  if (di < 0 || dc < 0 || dout < 0) {
-    const c = costOfUsage(snap, Date.now());
-    const spent = Number(base.cost || 0);
-    const savedTotal = Number(base.saved || 0);
-    LS.set('costbase:' + id, {
-      input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens,
-      cost: spent, saved: savedTotal, at: Date.now(), model: c?.model || base.model || '',
-    });
-    if (!c) return { cost: 0, saved: savedTotal, total: spent, input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens, base: true };
-    return { ...c, total: spent, saved: savedTotal, base: true };
-  }
-  const delta = costOfUsage({ inputTokens: di, cachedInputTokens: Math.min(di, dc), outputTokens: dout }, Date.now());
-  if (!delta) return { cost: 0, saved: Number(base.saved || 0), total: Number(base.cost || 0), input: snap.inputTokens, cached: snap.cachedInputTokens, output: snap.outputTokens, base: true };
-  return {
-    ...delta,
-    total: Number(base.cost || 0) + delta.cost,
-    saved: Number(base.saved || 0) + delta.saved,
-    base: false,
-  };
-}
-
-function fmtMoney(n) {
-  const v = Number(n);
-  if (!Number.isFinite(v) || v <= 0) return '¥0';
-  if (v >= 100) return '¥' + v.toFixed(1);
-  if (v >= 10) return '¥' + v.toFixed(2);
-  if (v >= 1) return '¥' + v.toFixed(3).replace(/0+$/, '').replace(/\.$/, '');
-  if (v >= 0.01) return '¥' + v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-  return '¥' + v.toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
-}
-
-// 指标行保留 3 位小数：够看清单轮花费，又不至于太长；太小显示 <¥0.001。
-function fmtMoney3(n) {
-  const v = Number(n);
-  if (!Number.isFinite(v) || v <= 0) return '¥0';
-  if (v < 0.001) return '<¥0.001';
-  return '¥' + v.toFixed(3);
 }
 
 function fmtConfigValue(v, unit) {
@@ -941,114 +826,57 @@ function warnCacheBreak(msg) {
   toast(msg, 5600);
 }
 
-function sessionCost() {
-  return state.usage?.total ? costForThread(state.usage.total) : null;
-}
-
-function beginTurnCost() {
-  if (state.turnCost?.active && state.turnCost.threadId === state.threadId) return;
-  const sess = sessionCost();
-  state.turnCost = {
+function beginTurnUsage() {
+  if (state.turnUsage?.active && state.turnUsage.threadId === state.threadId) return;
+  const total = state.usage?.total || {};
+  state.turnUsage = {
     threadId: state.threadId,
-    baseTotal: Number(sess?.total || 0),
-    baseSaved: Number(sess?.saved || 0),
-    baseInput: Number(state.usage?.total?.inputTokens || 0),
-    baseCached: Number(state.usage?.total?.cachedInputTokens || 0),
-    baseOutput: Number(state.usage?.total?.outputTokens || 0),
-    total: 0,
-    saved: 0,
+    baseInput: Number(total.inputTokens || 0),
+    baseCached: Number(total.cachedInputTokens || 0),
+    baseOutput: Number(total.outputTokens || 0),
     input: 0,
     cached: 0,
     output: 0,
     active: true,
   };
-  paintCost();
 }
 
-function updateTurnCost() {
-  if (!state.turnCost?.active) return;
-  const sess = sessionCost();
-  if (!sess) return;
-  state.turnCost.total = Math.max(0, Number(sess.total || 0) - Number(state.turnCost.baseTotal || 0));
-  state.turnCost.saved = Math.max(0, Number(sess.saved || 0) - Number(state.turnCost.baseSaved || 0));
+function updateTurnUsage() {
+  if (!state.turnUsage?.active) return;
   const total = state.usage?.total || {};
-  state.turnCost.input = Math.max(0, Number(total.inputTokens || 0) - Number(state.turnCost.baseInput || 0));
-  state.turnCost.output = Math.max(0, Number(total.outputTokens || 0) - Number(state.turnCost.baseOutput || 0));
-  state.turnCost.cached = Math.min(
-    state.turnCost.input,
-    Math.max(0, Number(total.cachedInputTokens || 0) - Number(state.turnCost.baseCached || 0)),
+  state.turnUsage.input = Math.max(0, Number(total.inputTokens || 0) - Number(state.turnUsage.baseInput || 0));
+  state.turnUsage.output = Math.max(0, Number(total.outputTokens || 0) - Number(state.turnUsage.baseOutput || 0));
+  state.turnUsage.cached = Math.min(
+    state.turnUsage.input,
+    Math.max(0, Number(total.cachedInputTokens || 0) - Number(state.turnUsage.baseCached || 0)),
   );
 }
 
-function finishTurnCost() {
-  if (!state.turnCost?.active) return;
-  state.turnCost.active = false;
-  // 回合在第一次 usage 前就失败时，不要用 0 覆盖上一轮的真实花费。
-  if (state.threadId && (state.turnCost.total > 0 || state.turnCost.input > 0)) {
-    LS.set('turncost:' + state.threadId, {
-      total: state.turnCost.total,
-      saved: state.turnCost.saved,
-      input: state.turnCost.input,
-      cached: state.turnCost.cached,
-      output: state.turnCost.output,
+function finishTurnUsage() {
+  if (!state.turnUsage?.active) return;
+  state.turnUsage.active = false;
+  if (state.threadId && (state.turnUsage.input > 0 || state.turnUsage.output > 0)) {
+    LS.set('turnusage:' + state.threadId, {
+      input: state.turnUsage.input,
+      cached: state.turnUsage.cached,
+      output: state.turnUsage.output,
       at: Date.now(),
     });
   }
 }
 
-function loadTurnCost(id) {
-  const saved = id ? LS.get('turncost:' + id, null) : null;
-  state.turnCost = saved ? { ...saved, threadId: id, active: false } : null;
+function loadTurnUsage(id) {
+  const saved = id ? LS.get('turnusage:' + id, null) : null;
+  state.turnUsage = saved ? { ...saved, threadId: id, active: false } : null;
 }
 
-function currentTurnCost(fallback) {
-  if (state.turnCost?.active && state.turnCost.threadId === state.threadId) return state.turnCost;
+function currentTurnUsage() {
+  if (state.turnUsage?.active && state.turnUsage.threadId === state.threadId) return state.turnUsage;
   if (state.threadId) {
-    const saved = LS.get('turncost:' + state.threadId, null);
+    const saved = LS.get('turnusage:' + state.threadId, null);
     if (saved) return saved;
   }
-  if (fallback) return { total: fallback.cost, saved: fallback.saved };
   return null;
-}
-
-function paintCost() {
-  const el = $('#stat-cost');
-  if (!el) return;
-  if (!moneyVisible()) {
-    el.hidden = true;
-    const totalEl = $('#stat-total');
-    if (totalEl) totalEl.hidden = true;
-    return;
-  }
-  const u = state.usage;
-  const last = u?.last;
-  const cur = last ? costOfUsage(last) : null;
-  const turn = currentTurnCost(cur);
-  const sess = sessionCost();
-  const totalEl = $('#stat-total');
-  if (totalEl) {
-    const showSess = !!sess && Number(sess.total || 0) > 0;
-    totalEl.hidden = !showSess;
-    if (showSess) {
-      const t = totalEl.querySelector('.stat-text');
-      if (t) t.textContent = `累计 ${fmtMoney3(sess.total)}`;
-      totalEl.title = `本次会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved || 0)}`;
-    }
-  }
-  if (!turn && !cur) { el.hidden = true; return; }
-  el.hidden = false;
-  const text = el.querySelector('.stat-text');
-  if (text) text.textContent = `本轮 ${fmtMoney3(turn?.total ?? cur.cost)}`;
-  const hit = cacheHitStat();
-  const lowHit = hit && hit.input >= 20000 && hit.pct < 30;
-  el.classList.toggle('warn', !!lowHit);
-  el.title = [
-    `本轮约 ${fmtMoney(turn?.total ?? cur?.cost ?? 0)}${state.turnCost?.active ? '（进行中）' : ''}`,
-    turn ? `本轮缓存已省约 ${fmtMoney(turn.saved || 0)}` : '',
-    sess ? `会话累计约 ${fmtMoney(sess.total)}，缓存已省约 ${fmtMoney(sess.saved)}` : '',
-    hit ? `${hit.active ? '本轮' : hit.turn ? '上轮' : '本次请求'}输入 ${fmtNum(hit.input)}，缓存命中 ${hit.label}` : '',
-    cur ? `模型：${cur.label}` : '',
-  ].filter(Boolean).join('\n');
 }
 
 function paintStats() {
@@ -1369,7 +1197,7 @@ function onNotification(method, p, tid) {
         state.turnStartedAt = Date.now();
         scheduleActivityLayout();
         startArtifactTurn(state.turnId);
-        beginTurnCost();
+        beginTurnUsage();
         paintStats();
         updateStatus();
         paintQueue();
@@ -1388,8 +1216,7 @@ function onNotification(method, p, tid) {
         state.turnId = null;
         state.awaiting = false;
         scheduleActivityLayout();
-        finishTurnCost();
-        paintCost();
+        finishTurnUsage();
         finishArtifactTurn(t.id).catch(() => {});
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
@@ -1450,9 +1277,8 @@ function onNotification(method, p, tid) {
     case 'thread/tokenUsage/updated': {
       if (current) {
         state.usage = p.tokenUsage;
-        updateTurnCost();
+        updateTurnUsage();
         paintUsage();
-        paintCost();
         if (state.threadId) {
           try { LS.set('usage:' + state.threadId, p.tokenUsage); } catch { /* 配额满时忽略 */ }
         }
@@ -1714,52 +1540,74 @@ function autoTitleThread(text, hasAttachments = false) {
   api('/api/threads/rename', { threadId: id, name: title }).catch(() => {});
 }
 
+let wsTree = [];
+
+function wsExpanded(path) {
+  return state.expanded[path] ?? (path === state.cwd || isAncestor(path, state.cwd));
+}
+
+function wsMenuItems(dir) {
+  return [
+    ...dirMenuItems(dir, true),
+    { sep: true },
+    { label: '从列表移除', danger: true, action: () => removeWorkspace(dir) },
+  ];
+}
+
 function paintWorkspaces() {
   const box = $('#ws-tree');
   if (!box) return;
-  const groups = threadGroups();
-  if (!groups.length) {
+  wsTree = buildWorkspaceTree(threadGroups());
+  if (!wsTree.length) {
     box.innerHTML = '<div class="ws-empty">还没有工作区，点右上角的目录图标添加</div>';
     $('#btn-more').hidden = true;
     return;
   }
-  box.innerHTML = groups.map((g) => {
-    const expanded = state.expanded[g.path] ?? (g.path === state.cwd);
-    const active = g.path === state.cwd ? ' active' : '';
-    const missing = g.exists ? '' : ' missing';
-    const savedRow = (state.workspaces || []).some((w) => w.path === g.path);
-    const pin = g.pinned
-      ? `<span class="ws-pin" title="已置顶" aria-label="已置顶">${WS_PIN_SVG}</span>`
-      : '';
-    const items = g.threads.map((t) => {
-      const meta = state.threadMeta[t.id] || {};
-      const unread = meta.unread && t.id !== state.threadId;
-      const act = t.id === state.threadId ? ' active' : '';
-      const title = threadLabel(t);
-      return `<div class="thread-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
+  box.innerHTML = wsTree.map((node) => wsNodeHtml(node, 0)).join('');
+  $('#btn-more').hidden = !state.nextCursor;
+}
+
+function wsNodeHtml(node, depth) {
+  const expanded = wsExpanded(node.path);
+  const active = node.path === state.cwd ? ' active' : '';
+  const branch = node.path !== state.cwd && isAncestor(node.path, state.cwd) ? ' branch-active' : '';
+  const missing = node.exists ? '' : ' missing';
+  const savedRow = (state.workspaces || []).some((w) => w.path === node.path);
+  const pin = node.pinned
+    ? `<span class="ws-pin" title="已置顶" aria-label="已置顶">${WS_PIN_SVG}</span>`
+    : '';
+  const items = node.threads.map((t) => {
+    const meta = state.threadMeta[t.id] || {};
+    const unread = meta.unread && t.id !== state.threadId;
+    const act = t.id === state.threadId ? ' active' : '';
+    const title = threadLabel(t);
+    return `<div class="thread-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
         ${unread ? '<span class="unread-dot" title="AI 已完成，未查看" aria-label="AI 已完成，未查看"></span>' : ''}
         <span class="t">${esc(title)}</span>
         ${meta.running ? '<span class="spin" title="运行中"></span>' : ''}
         <span class="when">${esc(relTime(t.updatedAt || t.createdAt))}</span>
         <button class="mini row-menu" data-act="thread-menu" data-id="${esc(t.id)}" aria-label="会话操作" aria-haspopup="menu">⋯</button>
       </div>`;
-    }).join('');
-    return `<div class="ws${expanded ? '' : ' collapsed'}${missing}${g.pinned ? ' pinned' : ''}" data-path="${esc(g.path)}">
-      <div class="ws-row${active}${g.pinned ? ' pinned' : ''}" data-path="${esc(g.path)}"${savedRow ? ' draggable="true"' : ''} aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(g.path)}">
-        <span class="ws-caret" data-act="toggle" data-path="${esc(g.path)}">›</span>
+  }).join('');
+  const kids = node.children.map((child) => wsNodeHtml(child, depth + 1)).join('');
+  const empty = items || (node.exists && node.children.length) ? '' : `<div class="ws-empty">${node.exists ? '还没有会话' : '目录不存在'}</div>`;
+  const threadsHtml = items || empty ? `<div class="ws-threads">${items}${empty}</div>` : '';
+  const body = expanded
+    ? `${kids ? `<div class="ws-children">${kids}</div>` : ''}${threadsHtml}`
+    : '';
+  return `<div class="ws${expanded ? '' : ' collapsed'}${missing}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}" style="--depth:${depth}">
+      <div class="ws-row${active}${branch}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}"${savedRow ? ' draggable="true"' : ''} aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(node.path)}">
+        <span class="ws-caret" data-act="toggle" data-path="${esc(node.path)}">›</span>
         ${pin}
-        <span class="ws-name">${esc(baseName(g.path))}</span>
-        <span class="ws-meta">${g.threads.length}</span>
+        <span class="ws-name">${esc(baseName(node.path))}</span>
+        <span class="ws-meta">${node.total}</span>
         <span class="ws-acts">
-          <button class="mini" data-act="new-in" data-path="${esc(g.path)}" title="在此目录新建会话" aria-label="在此目录新建会话">＋</button>
-          <button class="mini" data-act="hide" data-path="${esc(g.path)}" title="从列表移除" aria-label="从列表移除">✕</button>
-          <button class="mini ws-menu-btn" data-act="ws-menu" data-path="${esc(g.path)}" title="工作区操作" aria-label="工作区操作" aria-haspopup="menu" aria-expanded="false">⋯</button>
+          <button class="mini ws-menu-btn" data-act="ws-menu" data-path="${esc(node.path)}" title="工作区操作" aria-label="工作区操作" aria-haspopup="menu" aria-expanded="false">⋯</button>
+          <button class="mini" data-act="new-in" data-path="${esc(node.path)}" title="在此目录新建会话" aria-label="在此目录新建会话">＋</button>
         </span>
       </div>
-      ${expanded ? `<div class="ws-threads">${items || `<div class="ws-empty">${g.exists ? '还没有会话' : '目录不存在'}</div>`}</div>` : ''}
+      ${body}
     </div>`;
-  }).join('');
-  $('#btn-more').hidden = !state.nextCursor;
 }
 
 function setCwd(p) {
@@ -1782,10 +1630,18 @@ function setCwd(p) {
 }
 
 function toggleWorkspace(p) {
-  const cur = state.expanded[p] ?? (p === state.cwd);
+  const cur = wsExpanded(p);
   state.expanded[p] = !cur;
   LS.set('ws-expanded', state.expanded);
   paintWorkspaces();
+}
+
+function expandAncestors(p) {
+  let cur = parentPath(wsTree, p);
+  while (cur) {
+    state.expanded[cur] = true;
+    cur = parentPath(wsTree, cur);
+  }
 }
 
 async function addWorkspace(p) {
@@ -1832,6 +1688,7 @@ function applyResumeSettings(res, thread) {
   if (thread?.cwd) {
     setCwd(thread.cwd);
     state.expanded[thread.cwd] = true;
+    expandAncestors(thread.cwd);
     LS.set('ws-expanded', state.expanded);
   } else if (res?.cwd) {
     setCwd(res.cwd);
@@ -1893,7 +1750,6 @@ async function restoreUsageFromServer(id) {
     state.usage = j.usage;
     try { LS.set('usage:' + id, j.usage); } catch { /* 配额满时忽略 */ }
     paintUsage();
-    paintCost();
     paintStats();
   } catch { /* 服务端不可用就保持现状 */ }
 }
@@ -1927,11 +1783,10 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   loadArtifactTurns(id, { paint: false });
   state.title = threadLabel(thread);
   state.usage = LS.get('usage:' + id, null) || null;
-  loadTurnCost(id);
+  loadTurnUsage(id);
   paintUsage();
   paintStats();
   applyResumeSettings(res, thread);
-  paintCost();
   rebuildFromThread(thread, { resetWindow: true });
   convoView.mode = 'chat';
   applyConvoView();
@@ -1981,10 +1836,9 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   state.historyLimit = HISTORY_PAGE_TURNS;
   state.historyStart = 0;
   state.usage = null;
-  state.turnCost = null;
+  state.turnUsage = null;
   state.images = [];
   paintUsage();
-  paintCost();
   paintStats();
   paintAttachments();
   showEmpty();
@@ -3012,8 +2866,7 @@ function fpSeedTabs() {
   fp.tabs = FP_BASE_TABS
     .filter((t) => t.kind !== 'changes' || changesTabEnabled())
     .map((t) => ({ ...t }));
-  const want = LS.get('fp-tab', 'files');
-  fp.active = fp.tabs.some((t) => t.id === want) ? want : 'files';
+  fp.active = defaultFpTab(fp.tabs, LS.get('fp-tab', ''));
 }
 
 /*
@@ -3027,7 +2880,7 @@ function applyChangesTabSetting({ restore = false } = {}) {
     if (hasChanges) return;
     const at = fp.tabs.findIndex((t) => t.kind === 'files');
     fp.tabs.splice(at < 0 ? fp.tabs.length : at + 1, 0, { id: 'changes', kind: 'changes', title: '变更' });
-    if (restore && LS.get('fp-tab') === 'changes') {
+    if ((restore && LS.get('fp-tab') === 'changes') || !LS.get('fp-tab')) {
       fp.active = 'changes';
       showFpPane('changes');
       if (fp.open) activateFpTab('changes', { persist: false });
@@ -3188,7 +3041,7 @@ function ensureChatTab() {
 
 function removeChatTab() {
   fp.tabs = fp.tabs.filter((t) => t.kind !== 'chat');
-  if (fp.active === 'chat') fp.active = fpTabById('files') ? 'files' : (fp.tabs[0]?.id || '');
+  if (fp.active === 'chat') fp.active = defaultFpTab(fp.tabs, '');
 }
 
 function closeComposerPopovers() {
@@ -3262,7 +3115,7 @@ function exitPhoneLandscape() {
   const wasChat = fp.active === 'chat';
   const prev = phoneLandscapeMode.prevTab && fpTabById(phoneLandscapeMode.prevTab)
     ? phoneLandscapeMode.prevTab
-    : (fpTabById('files') ? 'files' : (fp.tabs[0]?.id || ''));
+    : defaultFpTab(fp.tabs, '');
   removeChatTab();
   document.documentElement.removeAttribute('data-layout');
   phoneLandscapeMode.active = false;
@@ -4246,21 +4099,6 @@ function costStatusText(status) {
   return ({ ok: '已符合', unset: '未设置', different: '与建议不同', info: '只读' })[status] || status || '只读';
 }
 
-function renderCostStats() {
-  const u = state.usage;
-  const total = u?.total;
-  const hit = cacheHitStat();
-  const cur = u?.last ? costOfUsage(u.last) : null;
-  const turn = currentTurnCost(cur);
-  const sess = costForThread(total);
-  return `<div class="cost-stats">
-    <div class="cost-stat"><b>${hit ? esc(hit.label) : '—'}</b><span>缓存命中</span></div>
-    <div class="cost-stat"><b>${turn ? esc(fmtMoney(turn.total)) : '—'}</b><span>本轮估算</span></div>
-    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.total)) : '—'}</b><span>会话累计</span></div>
-    <div class="cost-stat"><b>${sess ? esc(fmtMoney(sess.saved)) : '—'}</b><span>会话缓存已省</span></div>
-  </div>`;
-}
-
 function updateCostApplyButton() {
   const btn = $('#cost-apply');
   if (!btn) return;
@@ -4305,12 +4143,10 @@ function renderCostPanel() {
     </label>`;
   }).join('');
   const p = d?.pricing || costPricingData();
-  const hasPrice = !!costPriceFor(costModelName());
   const priceNote = p
     ? `价格：${p.source === 'override' ? '本地覆盖' : '内置'} · ${esc(p.currency)}/百万 tokens · 忙时 ${p.peakStart}:00–${p.peakEnd}:00 · ${esc(p.timezone)}${p.note ? ` · ${esc(p.note)}` : ''}`
     : '未找到价格表';
   body.innerHTML = `
-    <section class="cost-sec"><h3>当前会话</h3>${renderCostStats()}${hasPrice ? '' : `<div class="cost-note">当前模型 <code>${esc(costModelName() || '未知')}</code> 没有价格；在 pricing.json 里补一条即可显示花费。</div>`}</section>
     <section class="cost-sec"><h3>配置体检</h3>${rows || '<div class="cost-note">没有可检查的配置项。</div>'}</section>
     <section class="cost-sec"><h3>价格与写入</h3>
       <div class="cost-note">${priceNote}<br />
@@ -4338,16 +4174,7 @@ async function loadCostPanel() {
   renderCostPanel();
 }
 
-function openCostPanel() {
-  openSettings('cost');
-}
-
 /* -------------------------------------------- 设置 */
-
-// 花费指标是否显示。localStorage 按源（含端口）隔离，同端口所有标签页共享。
-function moneyVisible() {
-  return LS.get('show-money', false) === true;
-}
 
 // .gitignore 过滤是服务端开关：值存在 cdx 状态目录里，整个工作区只有一份，
 // 所有标签页/浏览器共用，所以不能放 localStorage。默认开启。
@@ -4457,8 +4284,6 @@ function buildSettingsSelects() {
 }
 
 function syncSettingsUi() {
-  const box = $('#settings-money');
-  if (box) box.checked = moneyVisible();
   const activity = $('#settings-activity');
   if (activity) activity.checked = activityEnabled();
   const gi = $('#settings-gitignore');
@@ -4469,7 +4294,6 @@ function syncSettingsUi() {
   if (title) title.checked = keepTitleOnShortCommandEnabled();
   state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
   state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
-  paintCost();
 }
 
 function switchSettingsTab(tab) {
@@ -7295,10 +7119,9 @@ function isOpen(id, dflt) {
 }
 
 function paintHeader() {
-  $('#thread-title').textContent = state.title || '新对话';
-  const bits = [prettyPath(state.cwd)];
-  if (state.threadId) bits.push(state.threadId.slice(0, 8));
-  $('#thread-sub').textContent = bits.filter(Boolean).join(' · ');
+  const titleEl = $('#thread-title');
+  titleEl.textContent = state.title || '新对话';
+  titleEl.title = state.threadId || '';
   updateTitle();
   paintBranch();
   syncTopbarHeight();
@@ -7835,7 +7658,7 @@ function buildInput(text, images, skills) {
   return input;
 }
 
-const SLASH_COMMANDS = new Set(['/new', '/stop', '/compact', '/model', '/status', '/cost', '/export', '/help']);
+const SLASH_COMMANDS = new Set(['/new', '/stop', '/compact', '/model', '/status', '/export', '/help']);
 
 async function handleSlash(text) {
   const parts = text.trim().split(/\s+/);
@@ -7865,10 +7688,6 @@ async function handleSlash(text) {
     toast(`下一条消息使用 ${m.label}`);
     return true;
   }
-  if (cmd === '/cost') {
-    openCostPanel();
-    return true;
-  }
   if (cmd === '/status') {
     const model = state.ddModel.label || '(跟随 config)';
     const u = state.usage;
@@ -7882,7 +7701,7 @@ async function handleSlash(text) {
     return true;
   }
   if (cmd === '/help') {
-    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /cost 优化 · /export 导出 Markdown · / 或 $ 触发技能');
+    addSystemNote('可用命令：/new 新对话 · /stop 停止 · /compact 压缩上下文 · /model [名称] 切换模型 · /status 状态 · /export 导出 Markdown · / 或 $ 触发技能');
     return true;
   }
   return true;
@@ -7941,7 +7760,7 @@ async function startTurn(msg) {
   state.running = true;
   state.turnStartedAt = Date.now();
   scheduleActivityLayout();
-  beginTurnCost();
+  beginTurnUsage();
   // 首条消息发出后工作区就定下来了，立刻把下拉换成只读项。
   paintBranch();
   // 发送即视为“跟随最新”，即使用户之前往上翻过也回到会话底部。
@@ -8029,7 +7848,7 @@ async function startTurn(msg) {
       meta.running = false;
       meta.awaiting = false;
     }
-    if (state.turnCost?.active) finishTurnCost();
+    if (state.turnUsage?.active) finishTurnUsage();
     updateStatus();
     toast(err.message || '发送失败');
     addSystemError(err.message || '发送失败');
@@ -8194,7 +8013,6 @@ const BUILTIN_COMMANDS = [
   { insert: '/compact ', label: '/compact', desc: '压缩上下文', kind: '命令' },
   { insert: '/model ', label: '/model', desc: '查看或切换模型（可跟名称）', kind: '命令' },
   { insert: '/status ', label: '/status', desc: '查看当前状态', kind: '命令' },
-  { insert: '/cost ', label: '/cost', desc: '优化配置体检', kind: '命令' },
   { insert: '/export ', label: '/export', desc: '导出为 Markdown', kind: '命令' },
   { insert: '/help ', label: '/help', desc: '查看内置命令', kind: '命令' },
 ];
@@ -8851,10 +8669,6 @@ function wireUI() {
   $('#settings')?.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.stopPropagation(); closeSettings(); }
   });
-  $('#settings-money')?.addEventListener('change', (e) => {
-    LS.set('show-money', !!e.target.checked);
-    paintCost();
-  });
   $('#settings-activity')?.addEventListener('change', (e) => {
     LS.set('collapse-activity', !!e.target.checked);
     activitySig = '';
@@ -8884,7 +8698,6 @@ function wireUI() {
   });
   // 另一个标签页改了设置，这边同步。
   window.addEventListener('storage', (e) => {
-    if (e.key === 'codex-web:show-money') syncSettingsUi();
     if (e.key === 'codex-web:collapse-activity') {
       syncSettingsUi();
       activitySig = '';
@@ -9121,10 +8934,7 @@ function wireUI() {
   let wsDrag = null;
   let wsPressAct = false;
   tree.addEventListener('contextmenu', (e) => {
-    const row = e.target.closest('.ws-row[data-path]');
-    if (!row) return;
-    e.preventDefault();
-    openCtxMenuAtEvent(e, row, dirMenuItems(row.dataset.path, true));
+    if (e.target.closest('.ws-row[data-path]')) e.preventDefault();
   });
   tree.addEventListener('pointerdown', (e) => {
     wsPressAct = Boolean(e.target.closest('[data-act], .ws-caret'));
@@ -9136,7 +8946,12 @@ function wireUI() {
       e.preventDefault();
       return;
     }
-    wsDrag = { from, path: row.dataset.path, pinned: Boolean(state.workspaces[from].pinned) };
+    wsDrag = {
+      from,
+      path: row.dataset.path,
+      pinned: Boolean(state.workspaces[from].pinned),
+      parent: parentPath(wsTree, row.dataset.path),
+    };
     row.classList.add('dragging');
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = 'move';
@@ -9149,9 +8964,9 @@ function wireUI() {
     clearWsDropMarks(tree);
     if (!row) return;
     const to = wsRowIndex(row.dataset.path);
-    if (to < 0) return;
-    const targetPinned = Boolean(state.workspaces[to].pinned);
-    if (to === wsDrag.from || targetPinned !== wsDrag.pinned) {
+    const targetPinned = to >= 0 ? Boolean(state.workspaces[to].pinned) : false;
+    const sameParent = parentPath(wsTree, row.dataset.path) === wsDrag.parent;
+    if (to < 0 || to === wsDrag.from || targetPinned !== wsDrag.pinned || !sameParent) {
       row.classList.add('drop-blocked');
       return;
     }
@@ -9171,7 +8986,7 @@ function wireUI() {
     clearWsDropMarks(tree);
     if (!row) return;
     const to = wsRowIndex(row.dataset.path);
-    if (to < 0) return;
+    if (to < 0 || parentPath(wsTree, row.dataset.path) !== drag.parent) return;
     const rect = row.getBoundingClientRect();
     const after = e.clientY > rect.top + rect.height / 2;
     const res = moveWorkspace(state.workspaces, drag.from, to, after);
@@ -9211,7 +9026,7 @@ function wireUI() {
         e.stopPropagation();
         const rect = act.getBoundingClientRect();
         act.setAttribute('aria-expanded', 'true');
-        openCtxMenu(rect.left, rect.bottom + 4, dirMenuItems(p, true));
+        openCtxMenu(rect.left, rect.bottom + 4, wsMenuItems(p));
       } else if (act.dataset.act === 'toggle') toggleWorkspace(p);
       else if (act.dataset.act === 'new-in') {
         setCwd(p);
@@ -9220,8 +9035,6 @@ function wireUI() {
         paintWorkspaces();
         newThread();
         showSidebar(false);
-      } else if (act.dataset.act === 'hide') {
-        removeWorkspace(p);
       }
       return;
     }
@@ -9688,7 +9501,7 @@ function wireUI() {
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {
   window.__cdxDebug = {
-    state, fp, renderChanges, paintItem, openState, paintStats, paintCost, openCostPanel,
+    state, fp, renderChanges, paintItem, openState, paintStats,
     paintBranch, refreshBranch,
     fullSessionItems,
     onNotification, addSystemNote, upsertItem, updateTurnCount,

@@ -36,3 +36,15 @@ export function tabHtml(tab, { active = false, count = 0 } = {}) {
               tabindex="${active ? '0' : '-1'}">${esc(tab.title)}${badge}</button>${close}
     </div>`;
 }
+
+/**
+ * 右栏默认激活的标签：已保存偏好可用就用它；否则优先「变更」，再「文件」，
+ * 最后退回第一个标签。空列表返回空串。
+ */
+export function defaultFpTab(tabs, saved = '') {
+  const list = Array.isArray(tabs) ? tabs : [];
+  if (saved && list.some((t) => t.id === saved)) return saved;
+  if (list.some((t) => t.id === 'changes')) return 'changes';
+  if (list.some((t) => t.id === 'files')) return 'files';
+  return list[0]?.id || '';
+}

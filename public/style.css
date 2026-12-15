@@ -356,7 +356,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 9px;
+  padding: 7px 9px 7px calc(9px + var(--depth, 0) * 14px);
   border-radius: 8px;
   cursor: pointer;
   color: var(--text-dim);
@@ -382,6 +382,7 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .ws-row.drop-before::before { top: -1px; }
 .ws-row.drop-after::after { bottom: -1px; }
 .ws-row.drop-blocked { cursor: no-drop; }
+.ws-row.branch-active { box-shadow: inset 2px 0 0 var(--accent); }
 .ws-pin {
   flex: none;
   display: inline-flex;
@@ -424,18 +425,25 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 .ws-acts { display: none; flex: none; gap: 1px; }
 .ws-row:hover .ws-acts { display: flex; }
 .ws-row:hover .ws-meta { display: none; }
-.ws-acts .mini { font-size: 12px; padding: 0 4px; line-height: 18px; }
+.ws-acts .mini {
+  font-size: 12px;
+  padding: 0 4px;
+  line-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
-/* 「⋯」只在触屏 / 窄屏常驻；桌面继续用右键，hover 出 ＋ / ✕ 的交互不变 */
-.ws-menu-btn { display: none; }
+/* 「⋯」是所有端统一的工作区操作入口：桌面悬停显示，触屏 / 窄屏常驻 */
 @media (max-width: 820px), (pointer: coarse) {
-  .ws-menu-btn { display: inline-flex; align-items: center; justify-content: center; }
   .ws-acts { display: flex; }
   .ws-meta { display: none; }
 }
 
+.ws-children { margin-top: 2px; }
+
 .ws-threads {
-  margin: 3px 0 9px 16px;
+  margin: 3px 0 9px calc(16px + var(--depth, 0) * 14px);
   padding-left: 7px;
   border-left: 1px solid var(--border-soft);
 }
@@ -562,14 +570,6 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 #thread-title {
   font-weight: 600;
   line-height: 22px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-#thread-sub {
-  font: 11px/13px var(--mono);
-  color: var(--muted-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1547,7 +1547,6 @@ pre.out {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.cost-cny { font: 700 12px/1 var(--mono); text-align: center; letter-spacing: -0.04em; }
 .stat-ico { width: 14px; height: 14px; flex: none; opacity: 0.82; }
 .stat-pill.warn .stat-text { color: var(--warn); }
 .stat-pill.bad .stat-text { color: var(--danger); }
@@ -1624,8 +1623,6 @@ body.fp-full .fp-pane-diff .diff-head { padding-right: 16px; }
   .av-meta { display: none; }
   #composer-wrap, #approvals { padding-left: 12px; padding-right: 12px; }
   #topbar { padding: 10px 12px 0; }
-  /* 手机窄屏不显示工作区路径 / 会话 id 那行：顶栏只留标题与 tab */
-  #thread-sub { display: none; }
 }
 /* 移动端菜单按钮 */
 .menu-btn {
@@ -3787,16 +3784,6 @@ body.side-collapsed #topbar { padding-left: 54px; }
   text-transform: uppercase;
   color: var(--muted);
 }
-.cost-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.cost-stat {
-  min-width: 0;
-  padding: 9px 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--panel-2);
-}
-.cost-stat b { display: block; font-size: 15px; line-height: 1.35; font-variant-numeric: tabular-nums; }
-.cost-stat span { display: block; margin-top: 1px; font-size: 11.5px; color: var(--muted-2); }
 .cost-row {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
@@ -3834,7 +3821,6 @@ body.side-collapsed #topbar { padding-left: 54px; }
 .cost-actions button[hidden] { display: none; }
 .cost-error { padding: 10px 12px; border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 10px; background: var(--danger-dim); color: var(--danger); font-size: 12.5px; }
 @media (max-width: 620px) {
-  .cost-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cost-row { grid-template-columns: 18px minmax(0, 1fr); }
   .cost-val { grid-column: 2; justify-content: flex-start; }
 }
@@ -4140,7 +4126,6 @@ html[data-layout="phone-landscape"] .agent-tabs {
   scrollbar-width: none;
 }
 html[data-layout="phone-landscape"] .agent-tabs::-webkit-scrollbar { display: none; }
-html[data-layout="phone-landscape"] #thread-sub { display: none; }
 html[data-layout="phone-landscape"] .menu-btn,
 html[data-layout="phone-landscape"] .only-mobile { display: inline-flex; }
 

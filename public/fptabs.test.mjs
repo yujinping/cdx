@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { tabHtml, tabClosable } from './fptabs.js';
+import { tabHtml, tabClosable, defaultFpTab } from './fptabs.js';
 
 test('文件树标签不可关闭：没有关闭按钮', () => {
   assert.equal(tabClosable('files'), false);
@@ -54,4 +54,19 @@ test('变更标签的数量徽标：0 时隐藏', () => {
 test('标题转义', () => {
   const html = tabHtml({ id: 'v1', kind: 'view', title: '<b>&' });
   assert.match(html, /&lt;b&gt;&amp;/);
+});
+
+test('defaultFpTab：无已保存偏好时优先选中「变更」，其次「文件」', () => {
+  const tabs = [{ id: 'files' }, { id: 'changes' }];
+  assert.equal(defaultFpTab(tabs, ''), 'changes');
+  assert.equal(defaultFpTab([{ id: 'files' }], ''), 'files');
+  assert.equal(defaultFpTab([{ id: 'x' }, { id: 'y' }], ''), 'x');
+  assert.equal(defaultFpTab([], ''), '');
+});
+
+test('defaultFpTab：已保存偏好存在时尊重它，不存在时回退默认', () => {
+  const tabs = [{ id: 'files' }, { id: 'changes' }];
+  assert.equal(defaultFpTab(tabs, 'files'), 'files');
+  assert.equal(defaultFpTab(tabs, 'changes'), 'changes');
+  assert.equal(defaultFpTab(tabs, 'gone'), 'changes');
 });
