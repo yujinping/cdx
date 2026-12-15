@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.16 — 2026-12-15
+
+### 修复
+
+- 右栏 Markdown 暗色预览「难看」：md2x 的 embed 模板按 GitHub 深色画布 `#0d1117` 调色，而 cdx 的 iframe 背景透明、实际画布是面板色 `#33333b`。照搬的结果是代码块 / 表头 / kbd 比画布**暗** 1.38:1（不是浮起，是挖洞）、边框 / 表格线 / 引用竖线只有 1.03:1（等于消失）、引用与脚注 4.3:1（低于 AA）
+- 暗色下 md2x 预览改用 cdx 自己的 token：`--code-bg` 取 `--panel-2 #393942`（对面板 1.10:1，浮起）、`--border #4d4d58`（1.5:1）、`--fg #ededef`、`--fg-dim #c9c9cf`、`--accent #4f8cff`
+
+### 优化
+
+- 走 md2x 1.8.12 的官方宿主调色板接口 `--var dark.<key>=<value>`，不再依赖 HTML 注入；`postMessage` 切深浅主题靠 `data-theme` 选择器自然生效，前端零改动
+- 亮色渲染也带 `dark.*` 参数：iframe 不重渲染就切暗色时调色板已经就位；亮色响应仍与 md2x 直出逐字节相同
+- md2x < 1.8.12 静默忽略未知 `--var`：cdx 继续用 `<style data-cdx-palette>` 注入兜底，升级 cdx 不会让旧 md2x 的暗色变差
+
+### 测试
+
+- `internal/web/md2x_test.go` 新增 8 例：`--var dark.*` 五个变量齐全且亮色字节不变、版本门限（1.8.11 / 1.8.12 / 1.8.13 / 1.10.0 / 2.0.0 / 空 / dev）、旧版仍注入、注入位置在 md2x 自带样式之后 `</head>` 之前、缓存命中仍带调色板、调色板值与 `public/style.css` 一致（防 token 漂移）
+- `go vet ./...`、`go test ./...` 全绿；`node --test public/*.test.mjs` 189 通过
+- 真实 md2x 1.8.12 渲染验证：`--var dark.*` 生成的 `html[data-theme="dark"]` 块里 `--fg: #ededef`、`--code-bg: #393942` 生效
+
 ## 0.15.15 — 2026-12-14
 
 ### 修复
