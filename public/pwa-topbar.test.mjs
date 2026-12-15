@@ -32,8 +32,8 @@ test('两处顶栏补块也不带 backdrop-filter（桌面右栏 / 手机横屏�
 
 test('只删滤镜：顶栏底色变量与抽屉遮罩的 blur 都保留', async () => {
   const css = await read('style.css');
-  assert.match(css, /--topbar-bg: rgba\(45, 45, 52, 0\.82\);/);
-  assert.match(css, /:root\[data-theme="light"\][^}]*--topbar-bg: rgba\(255, 255, 255, 0\.82\);/);
+  assert.match(css, /--topbar-bg: var\(--bg\);/);
+  assert.doesNotMatch(css, /:root\[data-theme="light"\][^}]*--topbar-bg:/, '亮色不再单独覆盖顶栏底色，须与 --bg 一致');
   const topbar = [...css.matchAll(/#topbar \{([^}]*)\}/g)].map((m) => m[1])
     .find((body) => /background: var\(--topbar-bg\)/.test(body));
   assert.match(topbar, /background: var\(--topbar-bg\)/);

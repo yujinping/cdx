@@ -32,7 +32,7 @@
   --code-bg: #35353d;
   /* CodeMirror 滚动条与交角叠在正文上，必须跟编辑器底色一致（浅色下为 #fbfcfd）。 */
   --cm-bg: var(--code-bg);
-  --topbar-bg: rgba(45, 45, 52, 0.82);
+  --topbar-bg: var(--bg);
   --radius: 10px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.45);
   --hover: rgba(255, 255, 255, 0.055);
@@ -2814,7 +2814,6 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
   --ok: #15803d;
   --code-bg: #f6f6f7;
   --cm-bg: #fbfcfd;
-  --topbar-bg: rgba(255, 255, 255, 0.82);
   --shadow: 0 1px 2px rgba(24, 24, 27, 0.05), 0 8px 24px rgba(24, 24, 27, 0.08);
   --hover: rgba(24, 24, 27, 0.05);
   --press: rgba(24, 24, 27, 0.09);
