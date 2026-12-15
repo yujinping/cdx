@@ -257,3 +257,194 @@ func codeOf(body map[string]any) string {
 	code, _ := e["code"].(string)
 	return code
 }
+
+// ---------------------------------------------------------------- 暗色调色板
+
+// md2x 的 embed 暗色按 GitHub 深色画布 #0d1117 调；宿主面板是 #33333b，
+// 直接沿用会让代码块变成更暗的洞、边框消失。服务端注入 cdx 的调色板覆盖。
+const md2xPaletteSample = `<!doctype html><html lang="zh-CN" data-theme="dark" data-md2x-embed="1"><head><meta charset="utf-8"><style>md2x-own</style></head><body><article class="markdown-body">ok</article></body></html>`
+
+// md2xResultScriptMeta 同 md2xResultScript，但可指定 --meta 里的 version。
+func md2xResultScriptMeta(version, html string) string {
+	meta := strings.Replace(okMeta, `"version":"1.8.11"`, `"version":"`+version+`"`, 1)
+	return "cat <<'HTML'\n" + html + "\nHTML\n" +
+		"printf '%s\\n' '" + meta + "' >&2\n"
+}
+
+// 1.8.12 起支持 --var dark.key=value，不再需要 HTML 注入。
+func TestMd2xPreviewPassesPaletteVars(t *testing.T) {
+	_, ts, cwd := newServer(t)
+	doc := writeDoc(t, cwd, "a.md", "# a")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("MD2X_ARGS_FILE", argsFile)
+	t.Setenv("MD2X_BIN", fakeMd2x(t, `printf '%s\n' "$@" > "$MD2X_ARGS_FILE"`+"\n"+md2xResultScriptMeta("1.8.12", md2xPaletteSample)))
+
+	res := request(t, ts, "GET", previewURL(cwd, doc, "dark"), nil, nil)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d body=%s", res.StatusCode, body)
+	}
+	if bytes.Contains(body, []byte("data-cdx-palette")) {
+		t.Fatalf("md2x 1.8.12 不该再注入：%s", body)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := string(raw)
+	for _, want := range []string{
+		"dark.fg=#ededef", "dark.fg_dim=#c9c9cf", "dark.border=#4d4d58",
+		"dark.code_bg=#393942", "dark.accent=#4f8cff",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("argv 缺少 %q：%s", want, args)
+		}
+	}
+	if n := strings.Count(args, "--var"); n != 5 {
+		t.Fatalf("--var 出现 %d 次，want 5：%s", n, args)
+	}
+}
+
+// 亮色也带 dark.*：iframe 不重渲染就切暗色时，暗块必须已经就位；输出必须逐字节不变。
+func TestMd2xPreviewLightKeepsVarsAndStaysByteIdentical(t *testing.T) {
+	_, ts, cwd := newServer(t)
+	doc := writeDoc(t, cwd, "a.md", "# a")
+	argsFile := filepath.Join(t.TempDir(), "args")
+	out := strings.Replace(md2xPaletteSample, `data-theme="dark"`, `data-theme="light"`, 1)
+	t.Setenv("MD2X_ARGS_FILE", argsFile)
+	t.Setenv("MD2X_BIN", fakeMd2x(t, `printf '%s\n' "$@" > "$MD2X_ARGS_FILE"`+"\n"+md2xResultScriptMeta("1.8.12", out)))
+
+	res := request(t, ts, "GET", previewURL(cwd, doc, "light"), nil, nil)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d body=%s", res.StatusCode, body)
+	}
+	if got, want := string(body), out+"\n"; got != want {
+		t.Fatalf("亮色响应被改动\n got: %q\nwant: %q", got, want)
+	}
+	raw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "dark.code_bg=#393942") {
+		t.Fatalf("亮色渲染也要带 dark.* 参数：%s", raw)
+	}
+}
+
+func TestMd2xSupportsPaletteVars(t *testing.T) {
+	cases := map[string]bool{
+		"1.8.11":     false,
+		"1.8.12":     true,
+		"1.8.13":     true,
+		"1.10.0":     true,
+		"2.0.0":      true,
+		"1.8.12-rc1": true,
+		"1.8":        false,
+		"":           false,
+		"dev":        false,
+	}
+	for v, want := range cases {
+		if got := md2xSupportsPaletteVars(v); got != want {
+			t.Fatalf("md2xSupportsPaletteVars(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+func TestMd2xPreviewInjectsCdxDarkPalette(t *testing.T) {
+	_, ts, cwd := newServer(t)
+	doc := writeDoc(t, cwd, "a.md", "# a")
+	t.Setenv("MD2X_BIN", fakeMd2x(t, md2xResultScript(md2xPaletteSample)))
+
+	res := request(t, ts, "GET", previewURL(cwd, doc, "dark"), nil, nil)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d body=%s", res.StatusCode, body)
+	}
+	s := string(body)
+	if n := strings.Count(s, "data-cdx-palette"); n != 1 {
+		t.Fatalf("palette 注入 %d 次，want 1\n%s", n, s)
+	}
+	for _, want := range []string{"--fg:#ededef", "--fg-dim:#c9c9cf", "--border:#4d4d58", "--accent:#4f8cff", "--code-bg:#393942"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("缺少 %q\n%s", want, s)
+		}
+	}
+	own, palette, head := strings.Index(s, "md2x-own"), strings.Index(s, "data-cdx-palette"), strings.Index(s, "</head>")
+	if !(own >= 0 && palette > own && palette < head) {
+		t.Fatalf("注入位置不对：md2x 自带样式 %d / palette %d / </head> %d", own, palette, head)
+	}
+}
+
+func TestMd2xPreviewLightIsByteIdentical(t *testing.T) {
+	_, ts, cwd := newServer(t)
+	doc := writeDoc(t, cwd, "a.md", "# a")
+	out := strings.Replace(md2xPaletteSample, `data-theme="dark"`, `data-theme="light"`, 1)
+	t.Setenv("MD2X_BIN", fakeMd2x(t, md2xResultScript(out)))
+
+	res := request(t, ts, "GET", previewURL(cwd, doc, "light"), nil, nil)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("status = %d body=%s", res.StatusCode, body)
+	}
+	if got, want := string(body), out+"\n"; got != want {
+		t.Fatalf("亮色响应被改动\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestInjectMd2xPalette(t *testing.T) {
+	noHead := []byte(`<html><body>x</body></html>`)
+	if got := injectMd2xPalette(noHead, "dark"); string(got) != string(noHead) {
+		t.Fatalf("缺 </head> 应原样返回，got %q", got)
+	}
+	if got := injectMd2xPalette([]byte(md2xPaletteSample), "light"); string(got) != md2xPaletteSample {
+		t.Fatalf("light 应原样返回，got %q", got)
+	}
+	got := string(injectMd2xPalette([]byte(md2xPaletteSample), "dark"))
+	if n := strings.Count(got, "data-cdx-palette"); n != 1 {
+		t.Fatalf("dark 注入 %d 次，want 1", n)
+	}
+	if head := strings.Index(got, "</head>"); strings.Contains(got[head:], "data-cdx-palette") {
+		t.Fatalf("palette 落在 </head> 之后：%s", got)
+	}
+}
+
+func TestMd2xPreviewCachesInjectedHTML(t *testing.T) {
+	_, ts, cwd := newServer(t)
+	doc := writeDoc(t, cwd, "a.md", "# a")
+	count := filepath.Join(t.TempDir(), "count")
+	t.Setenv("MD2X_COUNT_FILE", count)
+	t.Setenv("MD2X_BIN", fakeMd2x(t, `printf 'x\n' >> "$MD2X_COUNT_FILE"`+"\n"+md2xResultScript(md2xPaletteSample)))
+
+	for i := 0; i < 2; i++ {
+		res := request(t, ts, "GET", previewURL(cwd, doc, "dark"), nil, nil)
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("第 %d 次 status = %d", i+1, res.StatusCode)
+		}
+		if !bytes.Contains(body, []byte("data-cdx-palette")) {
+			t.Fatalf("第 %d 次响应缺少调色板（缓存存了未注入的字节？）", i+1)
+		}
+	}
+	if n := countLines(t, count); n != 1 {
+		t.Fatalf("md2x 执行 %d 次，want 1", n)
+	}
+}
+
+func TestMd2xPaletteMatchesCdxTheme(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join("..", "..", "public", "style.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(css)
+	for _, v := range md2xDarkPalette {
+		want := v.Token + ": " + v.Value + ";"
+		if !strings.Contains(s, want) {
+			t.Fatalf("palette %s=%s 依赖的 %q 不在 style.css 里（token 漂移）", v.CSSVar, v.Value, want)
+		}
+	}
+}

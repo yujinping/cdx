@@ -45,6 +45,78 @@ type md2xMeta struct {
 	LinkMode string   `json:"link_mode"`
 }
 
+// md2xPaletteVar 是 md2x embed 模板变量到 cdx 主题 token 的映射。
+// md2x 的暗色默认按 GitHub 深色画布 #0d1117 调：canvas-subtle(#161b22) 比画布略亮、
+// 边框(#30363d) 也比画布亮。cdx 的 iframe 背景透明，实际画布是面板色 #33333b（更亮），
+// 照搬会让"抬升面"变成更暗的洞（1.38:1）、边框几乎消失（1.03:1）。这里换成 cdx 的
+// 同名语义 token：--panel-2 当抬升面、--border 当分隔线，方向与亮色主题一致。
+type md2xPaletteVar struct {
+	Name   string // md2x 1.8.12+ 的模板变量名：--var dark.<Name>=<Value>
+	CSSVar string // 旧版兜底注入时用的 CSS 变量名
+	Token  string // public/style.css 里的暗色 token（测试会查，防漂移）
+	Value  string // 该 token 的暗色值
+}
+
+var md2xDarkPalette = []md2xPaletteVar{
+	{"fg", "--fg", "--text", "#ededef"},
+	{"fg_dim", "--fg-dim", "--text-dim", "#c9c9cf"},
+	{"border", "--border", "--border", "#4d4d58"},
+	{"accent", "--accent", "--accent", "#4f8cff"},
+	{"code_bg", "--code-bg", "--panel-2", "#393942"},
+}
+
+// md2xPaletteVarsMin 是第一个支持 --var dark.key=value 的 md2x 版本。
+var md2xPaletteVarsMin = [3]int{1, 8, 12}
+
+// md2xSupportsPaletteVars 比较 meta 里的版本号；解析失败（空串 / dev）保守返回
+// false，让调用方继续走 HTML 注入，旧版 md2x 的暗色不会退化。
+func md2xSupportsPaletteVars(version string) bool {
+	var maj, min, patch int
+	if n, _ := fmt.Sscanf(version, "%d.%d.%d", &maj, &min, &patch); n != 3 {
+		return false
+	}
+	got := [3]int{maj, min, patch}
+	for i := range got {
+		if got[i] != md2xPaletteVarsMin[i] {
+			return got[i] > md2xPaletteVarsMin[i]
+		}
+	}
+	return true
+}
+
+// md2xDarkPaletteCSS 覆盖 md2x embed 的暗色默认值。只挂 html[data-theme="dark"]：
+// 父页 postMessage 切到 light 时选择器自然失效，不需要重新渲染。
+var md2xDarkPaletteCSS = func() []byte {
+	var b strings.Builder
+	b.WriteString("<style data-cdx-palette>\n")
+	b.WriteString("/* cdx 暗色调色板：md2x 默认按 GitHub 深色 #0d1117 调，宿主画布是 #33333b */\n")
+	b.WriteString(`html[data-theme="dark"]{`)
+	for i, v := range md2xDarkPalette {
+		if i > 0 {
+			b.WriteString(";")
+		}
+		b.WriteString(v.CSSVar + ":" + v.Value)
+	}
+	b.WriteString("}\n</style>")
+	return []byte(b.String())
+}()
+
+// injectMd2xPalette 在 </head> 前插入 cdx 调色板；亮色与畸形输出原样返回。
+func injectMd2xPalette(html []byte, theme string) []byte {
+	if theme != "dark" {
+		return html
+	}
+	i := bytes.LastIndex(html, []byte("</head>"))
+	if i < 0 {
+		return html
+	}
+	out := make([]byte, 0, len(html)+len(md2xDarkPaletteCSS))
+	out = append(out, html[:i]...)
+	out = append(out, md2xDarkPaletteCSS...)
+	out = append(out, html[i:]...)
+	return out
+}
+
 type md2xCacheEntry struct {
 	html []byte
 	meta md2xMeta
@@ -176,9 +248,15 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd := exec.CommandContext(ctx, bin, "render", abs, "-o", "-",
+	args := []string{"render", abs, "-o", "-",
 		"--embed", "--theme", theme, "--meta=stderr", "--no-config",
-		"--root", cwd, "--max-output", "16MiB")
+		"--root", cwd, "--max-output", "16MiB"}
+	// 暗色调色板走 md2x 1.8.12 的 --var dark.key=value（只写暗色块）。亮色也带上：
+	// iframe 不重渲染就切主题，暗块必须已经在文档里。旧版会静默忽略这些未知 key。
+	for _, v := range md2xDarkPalette {
+		args = append(args, "--var", "dark."+v.Name+"="+v.Value)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var out cappedBuffer
 	out.limit = md2xMaxBytes
 	var errOut cappedBuffer
@@ -206,6 +284,12 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	html := append([]byte(nil), out.buf.Bytes()...)
+	// 1.8.12 起 --var dark.* 已经写进 html[data-theme="dark"]，不用再注入；
+	// 更早的版本忽略未知 key，靠注入兜底。
+	if theme == "dark" && !md2xSupportsPaletteVars(meta.Version) {
+		html = injectMd2xPalette(html, theme)
+	}
+	// 缓存存最终字节：否则第二次（缓存命中）会退回未处理的样子。
 	s.md2xCachePut(key, html, meta)
 	sendMd2xHTML(w, html, meta)
 }
