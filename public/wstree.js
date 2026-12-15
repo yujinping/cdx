@@ -1,19 +1,141 @@
-// 左栏工作区树：按目录路径把扁平的「工作区 → 会话」列表推导成嵌套树。
-// 顺序即输入顺序（置顶块在前、保存顺序、当前目录、其余），兄弟保持相对顺序。
+// 左栏工作区树：按目录路径把扁平的「工作区 → 会话」列表推导成嵌套森林。
+// 规则：真实工作区永远保留；合成目录只在分叉时显示（单子目录压平）；
+// POSIX /、Windows 盘符、UNC 共享各自成森林，不显示合成总根与卷根。
 
 function normPath(p) {
   let s = String(p || '').replace(/\\/g, '/');
+  if (!s) return '';
+  s = s.replace(/^([a-z]):/, (_, c) => c.toUpperCase() + ':');
+  if (s.startsWith('//')) {
+    s = '//' + s.slice(2).replace(/\/+/g, '/');
+  } else {
+    s = s.replace(/\/+/g, '/');
+  }
+  if (s === '/' || /^[A-Z]:\/$/.test(s)) return s;
   if (s.length > 1) s = s.replace(/\/+$/, '');
   return s;
 }
 
+function parsePath(p) {
+  const s = normPath(p);
+  if (!s) return null;
+  if (/^[A-Z]:/.test(s)) {
+    const drive = s.slice(0, 2);
+    const rest = s.slice(2).replace(/^\/+/, '');
+    return {
+      volume: { key: drive, root: drive + '/', ci: true },
+      segments: rest ? rest.split('/') : [],
+    };
+  }
+  if (s.startsWith('//')) {
+    const parts = s.slice(2).split('/').filter(Boolean);
+    const root = '//' + parts.slice(0, 2).join('/');
+    return {
+      volume: { key: root.toLowerCase(), root, ci: true },
+      segments: parts.slice(2),
+    };
+  }
+  if (s.startsWith('/')) {
+    return {
+      volume: { key: '/', root: '/', ci: false },
+      segments: s.slice(1).split('/').filter(Boolean),
+    };
+  }
+  return {
+    volume: { key: 'rel', root: '', ci: false },
+    segments: s.split('/').filter(Boolean),
+  };
+}
+
+function segKey(seg, volume) {
+  return volume.ci ? seg.toLowerCase() : seg;
+}
+
+function segsKey(segments, volume) {
+  return segments.map((seg) => segKey(seg, volume)).join('/');
+}
+
+function joinVolume(root, segments) {
+  if (!segments.length) return root || '';
+  if (!root) return segments.join('/');
+  return root.endsWith('/') ? root + segments.join('/') : root + '/' + segments.join('/');
+}
+
+function syntheticNode(path, segments) {
+  return {
+    path,
+    name: segments.length ? segments[segments.length - 1] : (path || ''),
+    pinned: false,
+    exists: true,
+    threads: [],
+    children: [],
+    total: 0,
+    synthetic: true,
+  };
+}
+
+function compress(nodes) {
+  const out = [];
+  for (const node of nodes) {
+    node.children = compress(node.children || []);
+    if (node.synthetic && node.children.length === 1) out.push(node.children[0]);
+    else out.push(node);
+  }
+  return out;
+}
+
+function convertNode(node) {
+  const children = compress((node.children || []).map(convertNode));
+  if (node.group) {
+    return { ...node.group, children, total: 0, synthetic: false };
+  }
+  return {
+    path: node.path,
+    name: node.name,
+    pinned: false,
+    exists: true,
+    threads: [],
+    children,
+    total: 0,
+    synthetic: true,
+  };
+}
+
+// 所有路径的最长公共目录前缀，按分隔符边界逐段比较；单条路径返回它本身。
+export function commonDir(paths) {
+  const list = (paths || []).map(normPath).filter(Boolean);
+  if (!list.length) return '';
+  if (list.length === 1) return list[0];
+  const parsed = list.map(parsePath);
+  const volume = parsed[0].volume;
+  for (const p of parsed.slice(1)) {
+    if (p.volume.key !== volume.key) return '';
+  }
+  let common = parsed[0].segments;
+  for (const p of parsed.slice(1)) {
+    let i = 0;
+    while (
+      i < common.length &&
+      i < p.segments.length &&
+      segKey(common[i], volume) === segKey(p.segments[i], volume)
+    ) i++;
+    common = common.slice(0, i);
+  }
+  if (!common.length) return volume.root;
+  return joinVolume(volume.root, common);
+}
+
 // a 是 b 的严格目录祖先，按分隔符边界判断（/a 不是 /a/bc 的祖先）。
 export function isAncestor(ancestor, path) {
-  const a = normPath(ancestor);
-  const b = normPath(path);
-  if (!a || !b || a === b) return false;
-  const prefix = a.endsWith('/') ? a : a + '/';
-  return b.length > prefix.length && b.startsWith(prefix);
+  const a = parsePath(ancestor);
+  const b = parsePath(path);
+  if (!a || !b) return false;
+  if (a.volume.key !== b.volume.key) return false;
+  if (a.segments.length >= b.segments.length) return false;
+  for (let i = 0; i < a.segments.length; i++) {
+    if (segKey(a.segments[i], a.volume) !== segKey(b.segments[i], b.volume)) return false;
+  }
+  return true;
 }
 
 export function nodeTotal(node) {
@@ -22,31 +144,61 @@ export function nodeTotal(node) {
   return own + kids.reduce((sum, child) => sum + nodeTotal(child), 0);
 }
 
+function applyTotals(node) {
+  for (const child of node.children || []) applyTotals(child);
+  node.total = nodeTotal(node);
+}
+
 export function buildWorkspaceTree(groups) {
-  const seen = new Set();
-  const nodes = [];
+  const volumes = new Map();
   for (const group of groups || []) {
-    if (!group || !group.path || seen.has(group.path)) continue;
-    seen.add(group.path);
-    nodes.push({ ...group, children: [], total: 0 });
-  }
-  const roots = [];
-  for (const node of nodes) {
-    let parent = null;
-    let parentLen = -1;
-    for (const candidate of nodes) {
-      if (candidate === node || !isAncestor(candidate.path, node.path)) continue;
-      const len = normPath(candidate.path).length;
-      if (len > parentLen) {
-        parent = candidate;
-        parentLen = len;
-      }
+    if (!group || !group.path) continue;
+    const parsed = parsePath(group.path);
+    if (!parsed) continue;
+    const { volume, segments } = parsed;
+    let vol = volumes.get(volume.key);
+    if (!vol) {
+      vol = {
+        volume,
+        root: { path: volume.root, children: [], synthetic: true },
+        byKey: new Map(),
+      };
+      volumes.set(volume.key, vol);
     }
-    if (parent) parent.children.push(node);
-    else roots.push(node);
+    if (!segments.length) {
+      if (!vol.root.group) vol.root.group = { ...group };
+      continue;
+    }
+    let cur = vol.root;
+    const prefix = [];
+    for (const seg of segments) {
+      prefix.push(seg);
+      const k = segsKey(prefix, volume);
+      let node = vol.byKey.get(k);
+      if (!node) {
+        node = syntheticNode(joinVolume(volume.root, prefix), prefix);
+        vol.byKey.set(k, node);
+        cur.children.push(node);
+      }
+      cur = node;
+    }
+    if (cur.group) continue;
+    cur.group = { ...group };
   }
-  for (const node of nodes) node.total = nodeTotal(node);
-  return roots;
+
+  const forest = [];
+  for (const vol of volumes.values()) {
+    const root = convertNode(vol.root);
+    if (!root.synthetic) {
+      forest.push(root);
+      continue;
+    }
+    let roots = root.children;
+    if (roots.length === 1 && roots[0].synthetic) roots = roots[0].children;
+    for (const node of roots) forest.push(node);
+  }
+  for (const node of forest) applyTotals(node);
+  return forest;
 }
 
 // 返回父节点路径；根节点为 null；树里没有该路径为 undefined。

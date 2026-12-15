@@ -80,7 +80,9 @@ test('treeKey：空行列表是空串', () => {
 test('文件树：打开目录使用独立图标，展开箭头更大', async () => {
   const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   assert.match(js, /function folderIcon\(open = false\)/);
-  assert.match(js, /fill-opacity="\.62"/);
+  assert.match(js, /M2\.55912 7\.93683/);
+  assert.match(js, /opacity="0\.16"/);
+  assert.match(js, /M1\.50439 3\.11059/);
   assert.match(js, /caret\.innerHTML = '<svg/);
 
   const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
@@ -90,6 +92,28 @@ test('文件树：打开目录使用独立图标，展开箭头更大', async ()
   assert.match(caret[1], /top: 1px/);
   assert.match(css, /\.fp-caret svg \{ width: 13px; height: 13px/);
   assert.match(css, /\.fp-spacer \{ width: 14px/);
+  assert.match(css, /\.fp-icon-dir \{ color: var\(--folder-ink\); \}/);
+  assert.match(css, /\.fp-icon-dir svg \{ display: block; width: 12px; height: 12px; \}/);
+  assert.match(css, /\.fp-icon:not\(\.fp-icon-dir\) svg \{/);
+});
+
+test('文件夹图标使用 DSH 中性色，亮暗主题均有对比', async () => {
+  const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
+  const dark = css.match(/:root \{([\s\S]*?)\n\}/);
+  const light = css.match(/:root\[data-theme="light"\] \{([\s\S]*?)\n\}/);
+  assert.ok(dark && light);
+  assert.match(dark[1], /--folder-ink:\s*#adb2b8;/);
+  assert.match(light[1], /--folder-ink:\s*#81858c;/);
+});
+
+test('文件树：展开 / 收起目录时切换文件夹图标', async () => {
+  const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+  const at = js.indexOf("const open = !fp.expanded.has(p);");
+  assert.ok(at >= 0);
+  const block = js.slice(at, at + 700);
+  assert.match(block, /\.fp-caret'\)\?\.classList\.toggle\('open', open\)/);
+  assert.match(block, /querySelector\('\.fp-icon-dir'\)/);
+  assert.match(block, /dirIcon\.innerHTML = folderIcon\(open\)/);
 });
 
 test('文件树：常见文件类型有独立形状和主题感知配色', async () => {

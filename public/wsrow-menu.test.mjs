@@ -31,7 +31,7 @@ test('行内按钮是「⋯」在前、「＋」在后，没有裸的「✕ 从�
 
 test('「⋯」菜单 = dirMenuItems 全部项 + 分隔线 + 危险样式的从列表移除', async () => {
   const js = await read('app.js');
-  const at = js.indexOf('function wsMenuItems(dir)');
+  const at = js.indexOf('function wsMenuItems(dir, removable = true)');
   assert.ok(at >= 0, '缺少 wsMenuItems');
   const block = js.slice(at, at + 400);
   assert.match(block, /dirMenuItems\(dir, true\)/);
@@ -41,6 +41,44 @@ test('「⋯」菜单 = dirMenuItems 全部项 + 分隔线 + 危险样式的从�
   assert.match(block, /removeWorkspace\(dir\)/);
 });
 
+test('不可移除的节点（合成目录）菜单不含「从列表移除」', async () => {
+  const js = await read('app.js');
+  const at = js.indexOf('function wsMenuItems(dir, removable = true)');
+  assert.ok(at >= 0, '缺少 wsMenuItems');
+  const block = js.slice(at, at + 400);
+  assert.match(block, /if \(!removable\) return items;/);
+  assert.ok(
+    block.indexOf('if (!removable) return items;') < block.indexOf("label: '从列表移除'"),
+    '不可移除分支必须在构造移除项之前返回',
+  );
+});
+
+test('工作区树节点不加左侧高亮边', async () => {
+  const [js, css] = await Promise.all([read('app.js'), read('style.css')]);
+  assert.doesNotMatch(css, /\.ws-row\.branch-active/);
+  assert.doesNotMatch(js, /branch-active/);
+});
+
+test('合成树节点用文件夹图标区分，真实工作区行不加图标', async () => {
+  const [js, css] = await Promise.all([read('app.js'), read('style.css')]);
+  const at = js.indexOf('function wsNodeHtml(');
+  assert.ok(at >= 0);
+  const block = js.slice(at, js.indexOf('function setCwd(', at));
+  assert.match(block, /const folder = node\.synthetic/);
+  assert.match(block, /<span class="ws-folder" aria-hidden="true">\$\{folderIcon\(expanded\)\}<\/span>/);
+  assert.match(block, /\$\{folder\}/);
+  assert.match(css, /\.ws-folder\s*\{[^}]*width:\s*12px;[^}]*height:\s*12px;[^}]*color:\s*var\(--folder-ink\);/);
+  assert.match(css, /\.ws-folder svg\s*\{[^}]*width:\s*12px;[^}]*height:\s*12px;/);
+  assert.ok(js.includes("String(p).replace(/\\\\/g, '/')"), 'baseName 应兼容 Windows 反斜杠');
+});
+
+test('右栏当前工作区文件头显示打开的文件夹图标', async () => {
+  const [html, js, css] = await Promise.all([read('index.html'), read('app.js'), read('style.css')]);
+  assert.match(html, /<span class="fp-folder" id="fp-folder" aria-hidden="true"><\/span>\s*<span class="fp-title" id="fp-root">/);
+  assert.match(js, /function fpSyncChrome\(\) \{[\s\S]*?\$\('#fp-folder'\)[\s\S]*?\.innerHTML = folderIcon\(true\)/);
+  assert.match(css, /\.fp-folder\s*\{[^}]*width:\s*12px;[^}]*height:\s*12px;[^}]*color:\s*var\(--folder-ink\);/);
+});
+
 test('点「⋯」按按钮位置打开 wsMenuItems，并阻止冒泡', async () => {
   const js = await read('app.js');
   const at = js.indexOf("act.dataset.act === 'ws-menu'");
@@ -48,7 +86,7 @@ test('点「⋯」按按钮位置打开 wsMenuItems，并阻止冒泡', async ()
   const block = js.slice(at, at + 420);
   assert.match(block, /e\.stopPropagation\(\)/);
   assert.match(block, /getBoundingClientRect\(\)/);
-  assert.match(block, /openCtxMenu\(rect\.left, rect\.bottom \+ 4, wsMenuItems\(p\)\)/);
+  assert.match(block, /openCtxMenu\(rect\.left, rect\.bottom \+ 4, wsMenuItems\(p, !wsNodeOf\(p\)\?\.synthetic\)\)/);
   assert.match(block, /setAttribute\('aria-expanded', 'true'\)/);
 });
 

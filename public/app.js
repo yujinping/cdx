@@ -211,6 +211,8 @@ const state = {
   usageCtxPct: 0,
   // 侧栏会话排序：updated（服务端最近更新优先）/ name（本地按标题）。
   sort: LS.get('sort', '') === 'name' ? 'name' : 'updated',
+  // 左栏工作区显示方式：workspace（扁平）/ tree（按路径成树）。
+  viewMode: LS.get('ws-view', 'tree') === 'workspace' ? 'workspace' : 'tree',
 };
 
 const openState = new Map();
@@ -1450,8 +1452,9 @@ async function loadThreads({ reset = false } = {}) {
 
 function baseName(p) {
   if (!p) return '未命名';
-  if (p === '/') return '/';
-  const parts = p.replace(/\/+$/, '').split('/');
+  const s = String(p).replace(/\\/g, '/');
+  if (s === '/') return '/';
+  const parts = s.replace(/\/+$/, '').split('/');
   return parts[parts.length - 1] || p;
 }
 
@@ -1546,23 +1549,38 @@ function wsExpanded(path) {
   return state.expanded[path] ?? (path === state.cwd || isAncestor(path, state.cwd));
 }
 
-function wsMenuItems(dir) {
+function wsMenuItems(dir, removable = true) {
+  const items = dirMenuItems(dir, true);
+  if (!removable) return items;
   return [
-    ...dirMenuItems(dir, true),
+    ...items,
     { sep: true },
     { label: '从列表移除', danger: true, action: () => removeWorkspace(dir) },
   ];
 }
 
+function wsNodeOf(path, nodes = wsTree) {
+  for (const node of nodes || []) {
+    if (node.path === path) return node;
+    const found = wsNodeOf(path, node.children);
+    if (found) return found;
+  }
+  return null;
+}
+
 function paintWorkspaces() {
   const box = $('#ws-tree');
   if (!box) return;
-  wsTree = buildWorkspaceTree(threadGroups());
-  if (!wsTree.length) {
+  const groups = threadGroups();
+  if (!groups.length) {
+    wsTree = [];
     box.innerHTML = '<div class="ws-empty">还没有工作区，点右上角的目录图标添加</div>';
     $('#btn-more').hidden = true;
     return;
   }
+  wsTree = state.viewMode === 'workspace'
+    ? groups.map((g) => ({ ...g, children: [], total: g.threads.length }))
+    : buildWorkspaceTree(groups);
   box.innerHTML = wsTree.map((node) => wsNodeHtml(node, 0)).join('');
   $('#btn-more').hidden = !state.nextCursor;
 }
@@ -1570,9 +1588,12 @@ function paintWorkspaces() {
 function wsNodeHtml(node, depth) {
   const expanded = wsExpanded(node.path);
   const active = node.path === state.cwd ? ' active' : '';
-  const branch = node.path !== state.cwd && isAncestor(node.path, state.cwd) ? ' branch-active' : '';
   const missing = node.exists ? '' : ' missing';
+  const synthetic = node.synthetic ? ' synthetic' : '';
   const savedRow = (state.workspaces || []).some((w) => w.path === node.path);
+  const folder = node.synthetic
+    ? `<span class="ws-folder" aria-hidden="true">${folderIcon(expanded)}</span>`
+    : '';
   const pin = node.pinned
     ? `<span class="ws-pin" title="已置顶" aria-label="已置顶">${WS_PIN_SVG}</span>`
     : '';
@@ -1595,9 +1616,10 @@ function wsNodeHtml(node, depth) {
   const body = expanded
     ? `${kids ? `<div class="ws-children">${kids}</div>` : ''}${threadsHtml}`
     : '';
-  return `<div class="ws${expanded ? '' : ' collapsed'}${missing}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}" style="--depth:${depth}">
-      <div class="ws-row${active}${branch}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}"${savedRow ? ' draggable="true"' : ''} aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(node.path)}">
+  return `<div class="ws${expanded ? '' : ' collapsed'}${missing}${synthetic}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}" style="--depth:${depth}">
+      <div class="ws-row${active}${node.pinned ? ' pinned' : ''}" data-path="${esc(node.path)}"${savedRow ? ' draggable="true"' : ''} aria-expanded="${expanded ? 'true' : 'false'}" title="${esc(node.path)}">
         <span class="ws-caret" data-act="toggle" data-path="${esc(node.path)}">›</span>
+        ${folder}
         ${pin}
         <span class="ws-name">${esc(baseName(node.path))}</span>
         <span class="ws-meta">${node.total}</span>
@@ -1965,9 +1987,9 @@ const CONVENTIONAL_FILE_SPECS = {
 
 function folderIcon(open = false) {
   if (open) {
-    return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h5.3a1 1 0 0 1 1 1v2.2H4.8L2.4 12.8a1 1 0 0 1-.6-.93z" fill="currentColor" stroke="none"/><path d="M4.5 8.4h9.6l-1.55 4.2a1 1 0 0 1-.94.65H3.1a1 1 0 0 1-.94-1.35z" fill="currentColor" fill-opacity=".62" stroke="none"/></svg>';
+    return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.55912 7.93683C2.67584 7.49906 3.0723 7.19446 3.52536 7.19446H13.6491C14.3061 7.19446 14.7846 7.81725 14.6153 8.45209L13.4411 12.856C13.3244 13.2938 12.9279 13.5984 12.4748 13.5984H2.35113C1.69411 13.5984 1.21562 12.9756 1.38489 12.3407L2.55912 7.93683Z" fill="currentColor" opacity="0.16"></path><path d="M13.6491 6.69446C14.6346 6.69453 15.3522 7.62895 15.0983 8.58118L13.9245 12.9845C13.7494 13.6412 13.1539 14.0988 12.4743 14.0988H2.35126C1.36574 14.0988 0.648153 13.1643 0.902044 12.212L2.07587 7.80774C2.25102 7.15128 2.84567 6.69455 3.52509 6.69446H13.6491ZM3.52509 7.69446C3.29865 7.69455 3.10004 7.84674 3.04169 8.06555L1.86786 12.4698C1.78345 12.7872 2.02285 13.0988 2.35126 13.0988H12.4743C12.7007 13.0988 12.8992 12.9463 12.9577 12.7277L14.1325 8.32336C14.2171 8.00598 13.9776 7.69453 13.6491 7.69446H3.52509Z" fill="currentColor"></path><path d="M4.7666 1.90137C5.13227 1.90144 5.48571 2.03525 5.75977 2.27734L7.27246 3.61328C7.36379 3.69382 7.48174 3.73828 7.60352 3.73828H12.3994C13.2276 3.73841 13.8993 4.41005 13.8994 5.23828V6.7168C13.8183 6.70327 13.735 6.69436 13.6494 6.69434H12.8994V5.23828C12.8993 4.96233 12.6754 4.73841 12.3994 4.73828H7.60352C7.23781 4.73828 6.88446 4.60438 6.61035 4.3623L5.09766 3.02637C5.00636 2.94576 4.88838 2.90144 4.7666 2.90137H2.0498C1.77366 2.90137 1.5498 3.12523 1.5498 3.40137V9.78223L0.902344 12.2119C0.648452 13.1642 1.36604 14.0986 2.35156 14.0986H2.0498C1.2214 14.0986 0.549838 13.427 0.549805 12.5986V3.40137C0.549805 2.57294 1.22138 1.90137 2.0498 1.90137H4.7666Z" fill="currentColor"></path></svg>';
   }
-  return '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 4.4h4.2l1.3 1.5h6.9v7a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" fill="currentColor" stroke="none"/></svg>';
+  return '<svg viewBox="0 0 16 16" fill="none" stroke-width="1" aria-hidden="true"><path d="M1.50439 3.11059C1.50439 2.55831 1.95211 2.1106 2.50439 2.1106H5.43389C5.67773 2.1106 5.91318 2.19969 6.09593 2.36113L7.71649 3.79265C7.89924 3.95409 8.1347 4.04319 8.3785 4.04319H13.4958C14.0481 4.04319 14.4958 4.4909 14.4958 5.04319V12.8894C14.4958 13.4417 14.0481 13.8894 13.4958 13.8894H2.50439C1.95211 13.8894 1.50439 13.4417 1.50439 12.8894V4.04319V3.11059Z" stroke="currentColor"></path><path d="M3.63501 7.66614H12.3647" stroke="currentColor"></path></svg>';
 }
 
 // 暗色主题保留鲜明配色；亮色主题自动压深约 18%，避免黄/青等颜色在白底发飘。
@@ -2528,6 +2550,8 @@ function initFileTree() {
       else fp.expanded.delete(p);
       row.setAttribute('aria-expanded', open ? 'true' : 'false');
       row.querySelector('.fp-caret')?.classList.toggle('open', open);
+      const dirIcon = row.querySelector('.fp-icon-dir');
+      if (dirIcon) dirIcon.innerHTML = folderIcon(open);
       if (!open) {
         // 收起只移除这段子树（连续兄弟节点），不重建其它行。
         let el = row.nextElementSibling;
@@ -2938,6 +2962,8 @@ const FP_COMPRESS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9
 
 function fpSyncChrome() {
   fpRefreshTitle();
+  const folder = $('#fp-folder');
+  if (folder) folder.innerHTML = folderIcon(true);
   const btn = $('#fp-full');
   if (!btn) return;
   btn.innerHTML = fp.full ? FP_COMPRESS_SVG : FP_EXPAND_SVG;
@@ -8564,7 +8590,7 @@ function bindAgentTabs() {
   });
 }
 
-/* 侧栏「视图选项」菜单：排序 / 归档筛选 / 刷新。 */
+/* 侧栏「视图选项」菜单：显示方式 / 排序 / 归档筛选 / 刷新。 */
 function initViewMenu() {
   const btn = $('#btn-view');
   const menu = $('#ws-menu');
@@ -8579,7 +8605,7 @@ function initViewMenu() {
     if (focus) btn.focus();
   };
   const open = () => {
-    menu.innerHTML = menuHtml({ sort: state.sort, archived: state.archivedView });
+    menu.innerHTML = menuHtml({ sort: state.sort, archived: state.archivedView, view: state.viewMode });
     menu.hidden = false;
     btn.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
@@ -8603,6 +8629,13 @@ function initViewMenu() {
     const item = e.target.closest('.ws-menu-item');
     if (!item) return;
     const act = item.dataset.act;
+    if (act === 'view') {
+      state.viewMode = item.dataset.value === 'workspace' ? 'workspace' : 'tree';
+      LS.set('ws-view', state.viewMode);
+      close({ focus: true });
+      paintWorkspaces();
+      return;
+    }
     if (act === 'sort') {
       state.sort = item.dataset.value === 'name' ? 'name' : 'updated';
       LS.set('sort', state.sort);
@@ -9026,7 +9059,7 @@ function wireUI() {
         e.stopPropagation();
         const rect = act.getBoundingClientRect();
         act.setAttribute('aria-expanded', 'true');
-        openCtxMenu(rect.left, rect.bottom + 4, wsMenuItems(p));
+        openCtxMenu(rect.left, rect.bottom + 4, wsMenuItems(p, !wsNodeOf(p)?.synthetic));
       } else if (act.dataset.act === 'toggle') toggleWorkspace(p);
       else if (act.dataset.act === 'new-in') {
         setCwd(p);

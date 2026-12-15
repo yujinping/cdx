@@ -8,6 +8,8 @@ const CLOCK = svg('<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColo
 const SORT = svg('<path d="M5 3.4v9.2M2.7 10.3 5 12.6l2.3-2.3M11 12.6V3.4M8.7 5.7 11 3.4l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>');
 const ARCHIVE = svg('<path d="M3.4 6.2h9.2M4.4 6.2v6.4h7.2V6.2M6.2 4h3.6l1.1 2.2H5.1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>');
 const REFRESH = svg('<path d="M12.6 8A4.6 4.6 0 1 1 11 4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M12.8 2.6v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>');
+const WORKSPACE = svg('<path d="M2.6 5.1c0-.7.5-1.2 1.2-1.2h2.6l1.2 1.4h4.6c.7 0 1.2.5 1.2 1.2v4.9c0 .7-.5 1.2-1.2 1.2H3.8c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>');
+const TREE = svg('<path d="M4.6 3.2v9.6M4.6 5.4h3.4M4.6 10.4h3.4M8 4.4h3.8M8 9.4h3.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>');
 
 function radioItem({ act, value, label, icon, checked }) {
   return `<button type="button" class="ws-menu-item" role="menuitemradio" data-act="${act}" data-value="${value}" aria-checked="${checked ? 'true' : 'false'}">
@@ -26,10 +28,14 @@ function actionItem({ act, label, icon }) {
 
 /**
  * 视图选项菜单的完整 HTML。
- * @param {{sort?:'updated'|'name', archived?:boolean}} view
+ * @param {{sort?:'updated'|'name', archived?:boolean, view?:'workspace'|'tree'}} opts
  */
-export function menuHtml({ sort = 'updated', archived = false } = {}) {
+export function menuHtml({ sort = 'updated', archived = false, view = 'tree' } = {}) {
   return [
+    '<div class="ws-menu-head">显示方式</div>',
+    radioItem({ act: 'view', value: 'workspace', label: '按工作区', icon: WORKSPACE, checked: view !== 'tree' }),
+    radioItem({ act: 'view', value: 'tree', label: '按工作区树', icon: TREE, checked: view === 'tree' }),
+    '<div class="ws-menu-sep" role="separator"></div>',
     '<div class="ws-menu-head">排序方式</div>',
     radioItem({ act: 'sort', value: 'updated', label: '最近更新', icon: CLOCK, checked: sort !== 'name' }),
     radioItem({ act: 'sort', value: 'name', label: '按名称', icon: SORT, checked: sort === 'name' }),

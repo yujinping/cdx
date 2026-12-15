@@ -5,10 +5,17 @@ import { menuHtml, sortThreads } from './sidemenu.js';
 
 const tagOf = (html, attr) => (html.match(new RegExp(`<button[^>]*${attr}[^>]*>`)) || [''])[0];
 
-test('菜单：两组单选，只保留刷新动作', () => {
+test('菜单：三组单选，只保留刷新动作', () => {
   const html = menuHtml({ sort: 'updated', archived: false });
-  assert.equal((html.match(/role="menuitemradio"/g) || []).length, 4);
-  assert.equal((html.match(/aria-checked="true"/g) || []).length, 2);
+  assert.equal((html.match(/role="menuitemradio"/g) || []).length, 6);
+  assert.equal((html.match(/aria-checked="true"/g) || []).length, 3);
+
+  // 默认按工作区树
+  assert.match(tagOf(html, 'data-value="tree"'), /aria-checked="true"/);
+  assert.match(tagOf(html, 'data-value="workspace"'), /aria-checked="false"/);
+  assert.match(html, /显示方式/);
+  assert.match(html, /按工作区树/);
+  assert.match(html, /按工作区/);
 
   assert.match(tagOf(html, 'data-value="updated"'), /aria-checked="true"/);
   assert.match(tagOf(html, 'data-value="name"'), /aria-checked="false"/);
@@ -18,7 +25,7 @@ test('菜单：两组单选，只保留刷新动作', () => {
   // 分组标题 + 分隔线
   assert.match(html, /排序方式/);
   assert.match(html, /筛选会话/);
-  assert.equal((html.match(/ws-menu-sep/g) || []).length, 2);
+  assert.equal((html.match(/ws-menu-sep/g) || []).length, 3);
 
   // 动作：刷新会话；添加目录由工作区标题右侧的独立按钮负责
   const refresh = tagOf(html, 'data-act="refresh"');
@@ -27,8 +34,14 @@ test('菜单：两组单选，只保留刷新动作', () => {
   assert.match(html, /刷新会话/);
 
   // 每行左侧都有图标
-  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 5);
-  assert.equal((html.match(/<svg/g) || []).length, 5);
+  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 7);
+  assert.equal((html.match(/<svg/g) || []).length, 7);
+});
+
+test('菜单：按工作区模式时勾选按工作区', () => {
+  const html = menuHtml({ sort: 'updated', archived: false, view: 'workspace' });
+  assert.match(tagOf(html, 'data-value="workspace"'), /aria-checked="true"/);
+  assert.match(tagOf(html, 'data-value="tree"'), /aria-checked="false"/);
 });
 
 test('菜单：按名称 + 仅显示已归档时勾选跟着走', () => {
@@ -37,7 +50,7 @@ test('菜单：按名称 + 仅显示已归档时勾选跟着走', () => {
   assert.match(tagOf(html, 'data-value="updated"'), /aria-checked="false"/);
   assert.match(tagOf(html, 'data-value="only"'), /aria-checked="true"/);
   assert.match(tagOf(html, 'data-value="hide"'), /aria-checked="false"/);
-  assert.equal((html.match(/aria-checked="true"/g) || []).length, 2);
+  assert.equal((html.match(/aria-checked="true"/g) || []).length, 3);
 });
 
 test('sortThreads：按名称用中文排序，数字按大小', () => {

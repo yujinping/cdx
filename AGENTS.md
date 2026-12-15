@@ -14,8 +14,9 @@
 
 ## 发布
 
-1. 更新 `internal/version/version.go`、`CHANGELOG.md`，撰写 `RELEASE_NOTES.md` 版本声明，提交并推送 `master`。
-2. 打注释 tag `vX.Y.Z` 并推送，用 `gh release create --notes-file RELEASE_NOTES.md` 按 GitHub 流程发版，`gh release view` 核验附件与声明。
+1. 版本基准：以 GitHub 最新 release 的 tag 为准，补丁位 +1（如 `v0.16.0` → `v0.16.1`，`v0.16.9` → `v0.16.10`），除非用户指定具体版本号；不按本地 `internal/version/version.go` 推断。取最新 tag 可用 `gh release view --json tagName -q .tagName`。
+2. 先做本地版本：更新 `internal/version/version.go`、`CHANGELOG.md`，撰写 `RELEASE_NOTES.md`；`node --test public/*.test.mjs`、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过后，`install -m 755 cdx /usr/local/bin/cdx` 并 `cdx --version` 校验版本号，提示用户手动重启并等待本地测试确认。**本地测试确认前不得提交、推送、打 tag 或发版。**
+3. 本地测试没问题后再发 GitHub：提交并推送 `master`，打注释 tag `vX.Y.Z` 并推送，用 `gh release create --notes-file RELEASE_NOTES.md` 按 GitHub 流程发版，`gh release view` 核验附件与声明。
 
 ## 本地安装
 
