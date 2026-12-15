@@ -101,6 +101,20 @@ var md2xDarkPaletteCSS = func() []byte {
 	return []byte(b.String())
 }()
 
+const md2xFrameCSS = `<style data-cdx-frame>html{overflow-y:hidden}</style>`
+
+func injectMd2xFrameCSS(html []byte) []byte {
+	i := bytes.LastIndex(html, []byte("</head>"))
+	if i < 0 {
+		return html
+	}
+	out := make([]byte, 0, len(html)+len(md2xFrameCSS))
+	out = append(out, html[:i]...)
+	out = append(out, md2xFrameCSS...)
+	out = append(out, html[i:]...)
+	return out
+}
+
 // injectMd2xPalette 在 </head> 前插入 cdx 调色板；亮色与畸形输出原样返回。
 func injectMd2xPalette(html []byte, theme string) []byte {
 	if theme != "dark" {
@@ -284,6 +298,7 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	html := append([]byte(nil), out.buf.Bytes()...)
+	html = injectMd2xFrameCSS(html)
 	// 1.8.12 起 --var dark.* 已经写进 html[data-theme="dark"]，不用再注入；
 	// 更早的版本忽略未知 key，靠注入兜底。
 	if theme == "dark" && !md2xSupportsPaletteVars(meta.Version) {
