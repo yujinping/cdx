@@ -3291,10 +3291,12 @@ body.side-collapsed #topbar { padding-left: 54px; }
 @media (min-width: 821px) {
   body.fp-open #app { grid-template-columns: var(--side-w, 288px) minmax(0, 1fr) var(--fp-w, 300px); }
   body.side-collapsed.fp-open #app { grid-template-columns: 0 minmax(0, 1fr) var(--fp-w, 300px); }
-  body.fp-open .filepanel {
-    position: relative; width: auto; min-width: 280px; height: 100vh; height: 100dvh;
-    top: calc(var(--topbar-h) - var(--convo-tabs-h));
-    height: calc(100dvh - var(--topbar-h) + var(--convo-tabs-h));
+  /* 右栏底部跟 #app 的 Grid 内容盒走，不能从视口高度反推：standalone PWA
+     的 #app 可能带顶部安全区 / 12px 顶距，从 100dvh 算高会把右栏撑出视口。 */
+  html:not([data-layout="phone-landscape"]) body.fp-open:not(.fp-full) .filepanel {
+    position: relative; top: auto; right: auto; bottom: auto;
+    width: auto; min-width: 280px; height: auto; min-height: 0; align-self: stretch;
+    margin-top: calc(var(--topbar-h) - var(--convo-tabs-h));
     box-shadow: none;
   }
 }
@@ -3505,9 +3507,8 @@ body.side-collapsed #topbar { padding-left: 54px; }
 }
 
 
-/* 右侧栏与顶栏对齐，避免页面出现多余的纵向滚动条 */
+/* 文件 tab 行与顶栏第二行对齐。 */
 @media (min-width: 821px) {
-  body.fp-open .filepanel { height: calc(100dvh - var(--topbar-h) + var(--convo-tabs-h)); }
   /* 文件 tab 行与「会话 / 产物」同高：中心线与顶栏底边都对齐。
      顶边线用 inset 阴影画，不占行高，否则 tab 会往下偏 0.5px。 */
   body.fp-open:not(.fp-full) .fp-tabs {
