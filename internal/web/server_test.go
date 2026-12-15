@@ -860,62 +860,19 @@ func TestShutdownEndpoint(t *testing.T) {
 	}
 }
 
-func TestWorkspaceImages(t *testing.T) {
+func TestWorkspaceImageEndpointsRemoved(t *testing.T) {
 	s, ts, _ := newServer(t)
 	cwd := s.cfg.CWD
-	if err := os.Mkdir(filepath.Join(cwd, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
-	if err := os.WriteFile(filepath.Join(cwd, "a.png"), png, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cwd, "icon.svg"), []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cwd, "notes.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	res := request(t, ts, "GET", "/api/workspace-images?path="+url.QueryEscape(cwd), nil, nil)
-	data := decode(t, res)
-	want := NormalizePath(cwd, s.store.Home)
-	if data["ok"] != true || data["path"] != want {
-		t.Fatalf("list = %#v", data)
-	}
-	dirs, _ := data["dirs"].([]any)
-	images, _ := data["images"].([]any)
-	if len(dirs) != 1 || len(images) != 2 {
-		t.Fatalf("dirs=%d images=%d", len(dirs), len(images))
-	}
-	names := map[string]bool{}
-	for _, it := range images {
-		m := it.(map[string]any)
-		names[m["name"].(string)] = true
-		imgURL, _ := m["url"].(string)
-		res := request(t, ts, "GET", imgURL, nil, nil)
-		if res.StatusCode != 200 {
-			t.Fatalf("image %v = %d", m["name"], res.StatusCode)
-		}
-		wantCT := "image/png"
-		if m["name"] == "icon.svg" {
-			wantCT = "image/svg+xml"
-		}
-		if ct := res.Header.Get("Content-Type"); ct != wantCT {
-			t.Fatalf("image %v content-type = %q", m["name"], ct)
+	for _, path := range []string{
+		"/api/workspace-images?path=" + url.QueryEscape(cwd),
+		"/api/workspace-image?path=" + url.QueryEscape(filepath.Join(cwd, "a.png")),
+	} {
+		res := request(t, ts, "GET", path, nil, nil)
+		if res.StatusCode != http.StatusNotFound {
+			t.Fatalf("%s status = %d", path, res.StatusCode)
 		}
 		res.Body.Close()
 	}
-	if !names["icon.svg"] || !names["a.png"] {
-		t.Fatalf("names = %#v", names)
-	}
-
-	// A path outside the configured workspace must not be browsable.
-	res = request(t, ts, "GET", "/api/workspace-images?path="+url.QueryEscape(filepath.Dir(cwd)), nil, nil)
-	if res.StatusCode != 403 {
-		t.Fatalf("outside path = %d", res.StatusCode)
-	}
-	res.Body.Close()
 }
 
 func TestLocalImage(t *testing.T) {

@@ -10,6 +10,10 @@ export function editMenuState({ selectionStart, selectionEnd, readOnly, disabled
   };
 }
 
+export function useNativeContextMenu(pointerType, coarsePointer) {
+  return pointerType === 'touch' || Boolean(coarsePointer);
+}
+
 function boundedRange(value, start, end) {
   const length = String(value).length;
   const a = Math.max(0, Math.min(length, Number.isFinite(start) ? start : length));

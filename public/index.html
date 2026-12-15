@@ -148,11 +148,6 @@
                      placeholder="给 Codex 派个活…（/ 或 $ 技能，@ 文件）"></textarea>
         <div class="composer-foot">
           <div class="composer-tools">
-            <button id="btn-attach" class="add-btn" title="选择图片" aria-label="添加图片">
-              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-            </button>
-            <button id="btn-edit-text" class="add-btn" type="button" title="文本编辑" aria-label="文本编辑"
-                    aria-haspopup="menu" aria-expanded="false">编辑</button>
             <div class="dd" id="dd-perm" data-placeholder="权限"></div>
           </div>
           <div class="composer-actions">
@@ -372,27 +367,6 @@
 </button>
 
 <div id="thread-menu" class="menu-pop" hidden role="menu" aria-label="会话操作"></div>
-<div id="attach-modal" class="modal" hidden>
-  <div class="attach-panel" role="dialog" aria-modal="true" aria-labelledby="attach-title" tabindex="-1">
-    <div class="attach-head">
-      <div>
-        <h2 id="attach-title">选择图片</h2>
-        <p>从当前工作区里选择一张图片。</p>
-      </div>
-      <button id="attach-close" class="mini" title="关闭" aria-label="关闭">✕</button>
-    </div>
-    <div class="attach-pane">
-      <div class="attach-path">
-        <button id="attach-up" class="mini" title="上一级" aria-label="上一级">↑</button>
-        <span id="attach-path-text" class="attach-path-text"></span>
-        <button id="attach-refresh" class="mini" title="刷新" aria-label="刷新">↻</button>
-      </div>
-      <div id="attach-grid" class="attach-grid"></div>
-      <div id="attach-empty" class="attach-empty" hidden>这个目录里没有图片</div>
-    </div>
-  </div>
-</div>
-
 <div id="lightbox" class="lightbox" hidden title="滚轮缩放 · 拖动查看 · 点击空白或 Esc 关闭"><img alt="图片预览" draggable="false" /></div>
 <button id="quote-pop" class="quote-pop" type="button" hidden aria-label="引用选中的文字"><span class="quote-mark" aria-hidden="true">“</span>引用</button>
 <div id="sr-status" class="sr-only" aria-live="polite"></div>

@@ -300,10 +300,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleOpen(w, r)
 	case r.Method == http.MethodPost && p == "/api/reveal":
 		s.handleReveal(w, r)
-	case r.Method == http.MethodGet && p == "/api/workspace-images":
-		s.handleWorkspaceImages(w, r)
-	case r.Method == http.MethodGet && p == "/api/workspace-image":
-		s.handleWorkspaceImage(w, r)
 	case r.Method == http.MethodGet && p == "/api/image":
 		s.handleLocalImage(w, r)
 	case r.Method == http.MethodPost && p == "/api/upload":

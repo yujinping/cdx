@@ -30,7 +30,7 @@ import { selectionMenuItems, selectionSnapshot } from './selectionmenu.js';
 import {
   codeMirrorSelection, formatSourceReference, insertReferenceIntoDraft, lineRangeAtOffsets,
 } from './sourceref.js';
-import { editMenuState, replaceTextRange, deleteTextRange } from './contextmenu.js';
+import { editMenuState, replaceTextRange, deleteTextRange, useNativeContextMenu } from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { relativePathForCopy } from './pathmenu.js';
 import { fileTabPath, tabHtml, tabClosable, defaultFpTab } from './fptabs.js';
@@ -1955,7 +1955,7 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
-  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], .ap-menu-btn[aria-expanded="true"], #btn-edit-text[aria-expanded="true"]')
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], .ap-menu-btn[aria-expanded="true"]')
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -2749,6 +2749,10 @@ function initFileTree() {
   }, true);
 
   document.addEventListener('contextmenu', (e) => {
+    if (useNativeContextMenu(e.pointerType, window.matchMedia('(pointer: coarse)').matches)) {
+      e.stopPropagation();
+      return;
+    }
     e.preventDefault();
     hideCtxMenu();
   }, true);
@@ -7651,111 +7655,6 @@ async function addFiles(files) {
   }
 }
 
-/* ------------------------------------------------------- attach picker */
-
-const attachPick = {
-  open: false, path: '', root: '', parent: '',
-  dirs: [], images: [], loading: false,
-};
-
-function openAttach() {
-  if (state.images.length >= 6) { toast('最多一次附 6 张图片'); return; }
-  attachPick.open = true;
-  $('#attach-modal').hidden = false;
-  const start = state.cwd || state.boot?.cwd || '';
-  const fallback = state.boot?.cwd || '';
-  loadAttachDir(start).catch(async (err) => {
-    if (fallback && start !== fallback) {
-      try { await loadAttachDir(fallback); return; } catch (err2) { err = err2; }
-    }
-    paintAttachError(err.message || '读取目录失败');
-  });
-  $('.attach-panel').focus();
-}
-
-function closeAttach() {
-  attachPick.open = false;
-  $('#attach-modal').hidden = true;
-  $('#btn-attach')?.focus();
-}
-
-async function loadAttachDir(path) {
-  attachPick.loading = true;
-  attachPick.path = path || attachPick.root || '';
-  const grid = $('#attach-grid');
-  grid.innerHTML = '<div class="attach-loading">正在读取…</div>';
-  $('#attach-empty').hidden = true;
-  try {
-    const res = await fetch(withBase('/api/workspace-images?path=' + encodeURIComponent(path || '')), {
-      credentials: 'same-origin',
-    });
-    if (res.status === 401) { showFatal('访问令牌已失效，请用新网址重新打开。'); return; }
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok || !j.ok) throw new Error(j.error?.message || '读取目录失败');
-    attachPick.root = j.root || '';
-    attachPick.path = j.path || '';
-    attachPick.parent = j.parent || '';
-    attachPick.dirs = j.dirs || [];
-    attachPick.images = j.images || [];
-    paintAttach();
-  } catch (err) {
-    paintAttachError(err.message || '读取目录失败');
-    throw err;
-  } finally {
-    attachPick.loading = false;
-  }
-}
-
-function paintAttachError(message) {
-  const grid = $('#attach-grid');
-  grid.innerHTML = '';
-  const empty = $('#attach-empty');
-  empty.hidden = false;
-  empty.textContent = message;
-  $('#attach-path-text').textContent = shortPath(attachPick.path || '');
-  $('#attach-up').disabled = true;
-}
-
-function paintAttach() {
-  const grid = $('#attach-grid');
-  const dirs = attachPick.dirs.map((d) => `<button type="button" class="attach-cell" data-dir="${esc(d.path)}" title="${esc(d.path)}">
-      <span class="attach-folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 7.5h6l1.6 2h9.4v8.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5V7.5Z"/><path d="M3.5 9.5V6.8A1.3 1.3 0 0 1 4.8 5.5h4.1l1.5 2h7.5"/></svg></span>
-      <span class="name">${esc(d.name)}</span></button>`);
-  const imgs = attachPick.images.map((im) => `<button type="button" class="attach-cell" data-img-path="${esc(im.path)}" data-img-url="${esc(im.url)}" data-img-name="${esc(im.name)}" title="${esc(im.name)}">
-      <img src="${esc(withBase(im.url))}" alt="" loading="lazy" />
-      <span class="name">${esc(im.name)}</span></button>`);
-  grid.innerHTML = dirs.join('') + imgs.join('');
-  $('#attach-path-text').textContent = shortPath(attachPick.path || attachPick.root || '');
-  $('#attach-up').disabled = !attachPick.parent;
-  const empty = $('#attach-empty');
-  empty.hidden = dirs.length + imgs.length > 0;
-  if (!empty.hidden) empty.textContent = '这个目录里没有图片';
-}
-
-function attachWorkspaceImage(path, url, name) {
-  if (state.images.length >= 6) { toast('最多一次附 6 张图片'); return; }
-  state.images.push({ path, url, name: (name || '图片').slice(0, 40) });
-  paintAttachments();
-  closeAttach();
-  toast('已加入 ' + (name || '图片'));
-}
-
-function initAttachPicker() {
-  $('#btn-attach').addEventListener('click', openAttach);
-  $('#attach-close').addEventListener('click', closeAttach);
-  $('#attach-modal').addEventListener('click', (e) => { if (e.target.id === 'attach-modal') closeAttach(); });
-  $('#attach-refresh').addEventListener('click', () => loadAttachDir(attachPick.path).catch(() => {}));
-  $('#attach-up').addEventListener('click', () => {
-    if (attachPick.parent) loadAttachDir(attachPick.parent).catch(() => {});
-  });
-  $('#attach-grid').addEventListener('click', (e) => {
-    const dir = e.target.closest('[data-dir]');
-    if (dir) { loadAttachDir(dir.dataset.dir).catch((err) => toast(err.message)); return; }
-    const img = e.target.closest('[data-img-path]');
-    if (img) attachWorkspaceImage(img.dataset.imgPath, img.dataset.imgUrl, img.dataset.imgName);
-  });
-}
-
 /* ------------------------------------------------------------------ send */
 
 function normalizeCwd(p) {
@@ -8857,14 +8756,6 @@ function wireUI() {
     const snapshot = composerSelection(input);
     openCtxMenuAtEvent(e, input, composerMenuItems(input, snapshot));
   });
-  $('#btn-edit-text')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const btn = e.currentTarget;
-    const snapshot = composerSelection(input);
-    btn.setAttribute('aria-expanded', 'true');
-    const rect = btn.getBoundingClientRect();
-    openCtxMenu(rect.left, rect.bottom + 4, composerMenuItems(input, snapshot));
-  });
   input.addEventListener('keyup', noteComposerSelection);
   input.addEventListener('click', noteComposerSelection);
   input.addEventListener('select', noteComposerSelection);
@@ -8977,8 +8868,6 @@ function wireUI() {
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
   $('#ws-tree').addEventListener('scroll', maybeLoadMoreThreads, { passive: true });
-  initAttachPicker();
-
   // Permission risk gate (the only modal the merged mode control needs).
   $('#risk-ack').addEventListener('change', (e) => { $('#risk-ok').disabled = !e.target.checked; });
   $('#risk-cancel').addEventListener('click', () => {
@@ -9568,8 +9457,7 @@ function wireUI() {
   document.addEventListener('keydown', (e) => {
     const meta = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
-      if (!$('#attach-modal').hidden) closeAttach();
-      else if (!$('#settings').hidden) closeSettings();
+      if (!$('#settings').hidden) closeSettings();
       else if (!$('#dialog').hidden) closeDialog(null);
       else if (!$('#lightbox').hidden) closeLightbox();
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
