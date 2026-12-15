@@ -46,9 +46,9 @@ import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from
 import { rowCenterCss, localRowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
-  collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
+  collectArtifacts, artifactCandidates, findArtifactSpans,
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
-  sortArtifactsForDock, artifactKindRank, pushArtifactTurn, parseArtifactTurns,
+  sortArtifactsForDock, pushArtifactTurn, parseArtifactTurns,
 } from './artifacts.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
@@ -1955,7 +1955,7 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
-  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], #btn-edit-text[aria-expanded="true"]')
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], .ap-menu-btn[aria-expanded="true"], #btn-edit-text[aria-expanded="true"]')
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -2108,6 +2108,14 @@ function fileSpec(name) {
     return { svg, color: iconColor(badge[1]), badge: badge[0] };
   }
   return { svg: SVG_PAGE, color: iconColor('#8a9099') };
+}
+
+function fileIconParts(name) {
+  const spec = fileSpec(name);
+  return {
+    color: spec.color,
+    html: spec.svg + (spec.badge ? `<span class="fp-badge">${esc(spec.badge)}</span>` : ''),
+  };
 }
 
 function openerLabel(id) {
@@ -2409,9 +2417,9 @@ function fpRow(entry, depth) {
     spacer.className = 'fp-spacer';
     const icon = document.createElement('span');
     icon.className = 'fp-icon';
-    const spec = fileSpec(entry.name);
-    icon.style.color = spec.color;
-    icon.innerHTML = spec.svg + (spec.badge ? `<span class="fp-badge">${spec.badge}</span>` : '');
+    const iconSpec = fileIconParts(entry.name);
+    icon.style.color = iconSpec.color;
+    icon.innerHTML = iconSpec.html;
     const name = document.createElement('span');
     name.className = 'fp-name fp-file';
     name.textContent = entry.name;
@@ -2518,6 +2526,10 @@ function openFilePanel({ persist = !isPhoneLandscape() } = {}) {
   fpSyncFilesBtn();
   const tab = fpTabById(fp.active) || fp.tabs[0];
   if (tab) activateFpTab(tab.id, { persist: false });
+  // 右栏关闭期间不会跟随 SSE 刷新，重新打开时补一次 Git 状态，避免「变更」数字过期。
+  if (tab?.kind !== 'changes' && (fpTabById('changes') || fp.tabs.some((t) => t.kind === 'diff'))) {
+    refreshChanges().catch(() => {});
+  }
   return true;
 }
 
@@ -4813,6 +4825,9 @@ function applyConvoView() {
   const messages = $('#messages');
   if (messages) messages.hidden = art || agentViewer.open;
   if (art) paintArtifactView();
+  invalidateRailPositions();
+  hideRailPreview();
+  scheduleRailRender();
 }
 
 function setConvoView(mode) {
@@ -4918,25 +4933,15 @@ function artifactTurnsView() {
   return out;
 }
 
-function artifactGlyph(kind) {
-  if (kind === 'markdown') return '⧉';
-  if (kind === 'image') return '◧';
-  return '⌘';
-}
-
-function artifactRowHtml(a) {
-  const kind = previewKindOf(a.abs);
+function artifactCardHtml(a) {
   const name = a.base || a.rel || a.abs;
-  // 工作区内复制相对路径，工作区外没有相对路径可给，退回绝对路径
-  const copy = a.outside ? a.abs : (a.rel || a.abs);
-  return `<div class="ap-row" data-path="${esc(a.abs)}" data-kind="${esc(kind)}">
-    <button type="button" class="ap-open" data-path="${esc(a.abs)}" title="${esc('在右栏打开 ' + (a.rel || a.abs))}">
-      <span class="artifact-glyph" aria-hidden="true">${artifactGlyph(kind)}</span>
+  const icon = fileIconParts(name);
+  return `<div class="ap-card" data-path="${esc(a.abs)}">
+    <button type="button" class="ap-open" title="${esc('在右栏打开 ' + name)}">
+      <span class="fp-icon ap-icon" style="color:${esc(icon.color)}" aria-hidden="true">${icon.html}</span>
       <span class="ap-row-name">${esc(name)}</span>
     </button>
-    <button type="button" class="ap-copy" data-copy="${esc(copy)}" title="${esc('点击复制路径 ' + copy)}">
-      <span class="ap-row-rel">${esc(a.outside ? a.abs : (a.rel || a.abs))}</span>
-    </button>
+    <button type="button" class="ap-menu-btn mini" title="文件操作" aria-label="${esc('文件操作：' + name)}" aria-haspopup="menu" aria-expanded="false">⋯</button>
   </div>`;
 }
 
@@ -4947,34 +4952,44 @@ function artifactTotal() {
   return seen.size;
 }
 
-/** 产物页：按回合倒序分组，组内 文档 → 图片 → 其它，同一路径只出现一次。 */
+/** 产物页实际渲染的分组摘要，供右侧步骤条使用。 */
+let artifactRailGroups = [];
+
+/** 产物页：按回合倒序分组，组内沿用坞内顺序，同一路径只出现一次。 */
 function paintArtifactView() {
   const box = $('#artifact-view');
   if (!box) return;
-  if (convoView.mode !== 'artifacts') { box.hidden = true; return; }
+  if (convoView.mode !== 'artifacts') {
+    box.hidden = true;
+    artifactRailGroups = [];
+    return;
+  }
   const turns = artifactTurnsView();
   const seen = new Set();
   const groups = [];
   for (const t of turns) {
-    const buckets = [[], [], []];
+    const list = [];
     for (const a of sortArtifactsForDock(t.list)) {
       if (seen.has(a.abs)) continue;
       seen.add(a.abs);
-      buckets[artifactKindRank(a)].push(a);
+      list.push(a);
     }
-    if (!buckets.some((b) => b.length)) continue;
-    groups.push({ label: t.label, buckets });
+    if (list.length) groups.push({ turnId: t.turnId, label: t.label, list });
   }
-  const subs = ['文档', '图片', '其它'];
+  artifactRailGroups = groups.map((g) => ({
+    turnId: g.turnId,
+    label: g.label,
+    names: g.list.map((a) => a.base || a.rel || a.abs),
+  }));
   box.innerHTML = groups.length
-    ? `${groups.map((g) => `<section class="ap-group">
-        <h3 class="ap-group-head">${esc(g.label)}</h3>${
-          g.buckets.map((b, i) => (b.length
-            ? `<div class="ap-sub">${subs[i]}</div>${b.map(artifactRowHtml).join('')}`
-            : '')).join('')
-        }</section>`).join('')}
+    ? `${groups.map((g) => `<section class="ap-group" data-turn-id="${esc(g.turnId)}">
+        <h3 class="ap-group-head">${esc(g.label)}</h3>
+        <div class="ap-grid">${g.list.map(artifactCardHtml).join('')}</div>
+      </section>`).join('')}
         <p class="ap-hint">产物来自本机工作区，不调用模型</p>`
     : '<div class="ap-empty">还没有产物</div>';
+  invalidateRailPositions();
+  scheduleRailRender();
 }
 
 const scheduleArtifactRefresh = debounce(() => refreshArtifacts(), 120);
@@ -4989,21 +5004,24 @@ function bindArtifactView() {
   const box = $('#artifact-view');
   if (!box) return;
   box.addEventListener('click', (e) => {
-    const copy = e.target.closest('.ap-copy');
-    if (copy) {
-      const text = copy.dataset.copy || '';
-      if (!text) return;
-      copyText(text).then(() => toast(`已复制路径：${text}`)).catch(() => toast('复制失败', 4000));
+    const menu = e.target.closest('.ap-menu-btn');
+    if (menu) {
+      e.stopPropagation();
+      const card = menu.closest('.ap-card');
+      if (!card || !card.dataset.path) return;
+      const rect = menu.getBoundingClientRect();
+      menu.setAttribute('aria-expanded', 'true');
+      openCtxMenu(rect.left, rect.bottom + 4, fileMenuItems(card.dataset.path));
       return;
     }
-    const open = e.target.closest('.ap-open');
-    if (open && open.dataset.path) openArtifact(open.dataset.path);
+    const card = e.target.closest('.ap-card');
+    if (card && card.dataset.path) openArtifact(card.dataset.path);
   });
   box.addEventListener('contextmenu', (e) => {
-    const row = e.target.closest('.ap-row');
-    if (!row || !row.dataset.path) return;
+    const card = e.target.closest('.ap-card');
+    if (!card || !card.dataset.path) return;
     e.preventDefault();
-    openCtxMenuAtEvent(e, row, fileMenuItems(row.dataset.path));
+    openCtxMenuAtEvent(e, card, fileMenuItems(card.dataset.path));
   });
 }
 
@@ -5337,7 +5355,7 @@ let rebuilding = false;
 
 const EMPTY_HTML = `
   <div id="empty" class="empty">
-    <div class="mark">✦</div>
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z" fill="currentColor" /></svg></div>
     <h2>让 Codex 动手</h2>
     <p>在左侧工作区树里选一个目录，然后描述任务。它会读代码、改文件、跑命令，需要权限时先问你。</p>
     <div class="chips">
@@ -5358,14 +5376,24 @@ function updateEmpty() {
   if (e) e.hidden = state.order.length > 0;
 }
 
+function sessionTurnCount() {
+  return Math.max((state.historyTurns || []).length, turnGroups().length);
+}
+
 // 分支行右侧的「x 轮」，排在用量胶囊前面；新会话没有轮次时不显示。
 function updateTurnCount() {
+  const n = sessionTurnCount();
   const el = $('#stat-turns');
-  if (!el) return;
-  const n = Math.max((state.historyTurns || []).length, turnGroups().length);
-  el.hidden = n < 1;
-  const text = el.querySelector('.stat-text');
-  if (text) text.textContent = n >= 1 ? `${n} 轮` : '';
+  if (el) {
+    el.hidden = n < 1;
+    const text = el.querySelector('.stat-text');
+    if (text) text.textContent = n >= 1 ? `${n} 轮` : '';
+  }
+  const tabCount = $('#agent-tabs [data-act="tab-main"] .agent-tab-count');
+  if (tabCount) {
+    tabCount.hidden = n < 1;
+    tabCount.textContent = n >= 1 ? String(n) : '';
+  }
 }
 
 function syncHistoryTurns(turns, { reset = false } = {}) {
@@ -5864,6 +5892,8 @@ function paintAgentTabs() {
   const open = menuOpen();
   const total = artifactTotal();
   const onArt = convoView.mode === 'artifacts';
+  const turns = sessionTurnCount();
+  const chatCount = `<span class="agent-tab-count"${turns ? '' : ' hidden'}>${turns || ''}</span>`;
   let dot = '';
   if (agg.tone === 'running') {
     dot = `<span class="agent-dot" data-state="running" title="${agg.running} 个任务运行中" aria-hidden="true"></span>`;
@@ -5874,7 +5904,7 @@ function paintAgentTabs() {
   const chatTab = `<button type="button" class="agent-tab${onArt ? '' : ' is-active'}" role="tab" data-act="tab-main"
       aria-selected="${onArt ? 'false' : 'true'}" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
       title="${has ? '切换会话 / 子智能体' : '会话'}">
-      <span class="agent-tab-text">会话</span>${dot}${has ? '<span class="agent-tab-caret" aria-hidden="true">›</span>' : ''}
+      <span class="agent-tab-text">会话</span>${chatCount}${dot}${has ? '<span class="agent-tab-caret" aria-hidden="true">›</span>' : ''}
     </button>`;
   const artTab = total
     ? `<button type="button" class="agent-tab${onArt ? ' is-active' : ''}" role="tab" data-act="tab-artifacts"
@@ -7285,6 +7315,40 @@ function railNode(id) {
   return $(`#messages .item[data-id="${cssEsc(id)}"]`);
 }
 
+function railArtifactText(names) {
+  if (!names.length) return '';
+  const shown = names.slice(0, 6).join('、');
+  return names.length > 6 ? `${shown} 等 ${names.length} 个文件` : shown;
+}
+
+/** 步骤条跟随内容区视图：会话看轮次，产物看实际渲染的产物分组。 */
+function railModel() {
+  if (convoView.mode === 'artifacts') {
+    return {
+      kind: 'artifacts',
+      scroller: $('#artifact-view'),
+      groups: artifactRailGroups.map((g) => ({
+        id: g.turnId,
+        heading: g.label,
+        title: '',
+        text: railArtifactText(g.names),
+      })),
+      node: (id) => $(`#artifact-view .ap-group[data-turn-id="${cssEsc(id)}"]`),
+    };
+  }
+  return {
+    kind: 'chat',
+    scroller: $('#messages'),
+    groups: turnGroups().map((g, i) => ({
+      id: g.itemId,
+      heading: `第 ${i + 1} 轮`,
+      title: g.title || '（无文字消息）',
+      text: g.answer.slice(0, 240),
+    })),
+    node: railNode,
+  };
+}
+
 function scheduleRailRender() {
   if (railRaf) return;
   railRaf = requestAnimationFrame(() => {
@@ -7296,7 +7360,8 @@ function scheduleRailRender() {
 function renderTurnRail() {
   const track = $('#rail-track');
   if (!track) return;
-  const groups = turnGroups();
+  const model = railModel();
+  const groups = model.groups;
   if (groups.length < 2) {
     track.innerHTML = '';
     railSig = '';
@@ -7305,13 +7370,16 @@ function renderTurnRail() {
     hideRailPreview();
     return;
   }
-  const sig = groups.map((g) => g.itemId).join('|');
+  const sig = model.kind + ':' + groups.map((g) => g.id).join('|');
   if (sig !== railSig) {
     railSig = sig;
     railActive = -1;
     invalidateRailPositions();
+    hideRailPreview();
     track.innerHTML = groups.map((g, i) => {
-      const label = `跳到第 ${i + 1} 轮：${(g.title || '空消息').slice(0, 60)}`;
+      const label = model.kind === 'artifacts'
+        ? `跳到${g.heading}的产物`
+        : `跳到第 ${i + 1} 轮：${(g.title || '空消息').slice(0, 60)}`;
       return `<button type="button" class="rail-mark" data-i="${i}" aria-label="${esc(label)}" aria-current="false"></button>`;
     }).join('');
   }
@@ -7328,19 +7396,20 @@ function scheduleRailActive() {
 
 function updateRailActive() {
   const track = $('#rail-track');
-  const box = $('#messages');
+  const model = railModel();
+  const box = model.scroller;
   if (!track || !box || !track.children.length) return;
   // 窄屏 / 移动端轮次条是 display:none，滚动时不必逐帧量所有轮次的位置。
   if (!track.clientWidth) return;
-  const groups = turnGroups();
+  const groups = model.groups;
   const st = box.scrollTop;
-  const sig = groups.map((g) => g.itemId).join('|');
+  const sig = model.kind + ':' + groups.map((g) => g.id).join('|');
   if (railTops.sig !== sig) {
     const base = box.getBoundingClientRect().top - st;
     railTops = {
       sig,
       tops: groups.map((g) => {
-        const el = railNode(g.itemId);
+        const el = model.node(g.id);
         return el ? el.getBoundingClientRect().top - base : 0;
       }),
     };
@@ -7351,7 +7420,7 @@ function updateRailActive() {
     if (railTops.tops[i] <= probe) active = i;
     else break;
   }
-  if (state.nearBottom) active = groups.length - 1;
+  if (model.kind === 'chat' && state.nearBottom) active = groups.length - 1;
   if (active === railActive) return;
   railActive = active;
   for (let i = 0; i < track.children.length; i++) {
@@ -7368,11 +7437,11 @@ function hideRailPreview() {
 function showRailPreview(index, mark) {
   const p = $('#rail-preview');
   const rail = $('#turn-rail');
-  const g = turnGroups()[index];
+  const g = railModel().groups[index];
   if (!p || !rail || !g || !mark) return;
-  p.innerHTML = `<div class="rp-turn">第 ${index + 1} 轮</div>` +
-    `<div class="rp-title">${esc(g.title || '（无文字消息）')}</div>` +
-    (g.answer ? `<div class="rp-text">${esc(g.answer.slice(0, 240))}</div>` : '');
+  p.innerHTML = `<div class="rp-turn">${esc(g.heading)}</div>` +
+    (g.title ? `<div class="rp-title">${esc(g.title)}</div>` : '') +
+    (g.text ? `<div class="rp-text">${esc(g.text)}</div>` : '');
   p.hidden = false;
   const rr = rail.getBoundingClientRect();
   const mr = mark.getBoundingClientRect();
@@ -7387,17 +7456,19 @@ function showRailPreview(index, mark) {
 
 let jumpSeq = 0;
 function jumpToTurn(index) {
-  const g = turnGroups()[index];
-  const box = $('#messages');
+  const model = railModel();
+  const g = model.groups[index];
+  const box = model.scroller;
   if (!g || !box) return;
-  const el = railNode(g.itemId);
+  const el = model.node(g.id);
   if (!el) return;
   const seq = ++jumpSeq;
   const targetTop = () => el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 16;
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   box.scrollTo({ top: targetTop(), behavior: reduce ? 'auto' : 'smooth' });
-  state.nearBottom = false;
   hideRailPreview();
+  if (model.kind !== 'chat') return;
+  state.nearBottom = false;
   // 条目用了 content-visibility：滚动前，视口外历史按估算高度占位，
   // 进入视口后才换成真实高度，落点会偏几百像素，且要布局稳定几次。
   // 滚动落定后连续回测对齐，偏差归零即停。
@@ -7423,6 +7494,7 @@ function jumpToTurn(index) {
 function initTurnRail() {
   const track = $('#rail-track');
   const box = $('#messages');
+  const artBox = $('#artifact-view');
   if (!track || !box) return;
   track.addEventListener('pointerover', (e) => {
     const m = e.target.closest('.rail-mark');
@@ -7442,8 +7514,13 @@ function initTurnRail() {
     if (m) jumpToTurn(Number(m.dataset.i));
   });
   box.addEventListener('scroll', scheduleRailActive, { passive: true });
+  if (artBox) artBox.addEventListener('scroll', scheduleRailActive, { passive: true });
   window.addEventListener('resize', () => { invalidateRailPositions(); scheduleRailRender(); });
-  if ('ResizeObserver' in window) new ResizeObserver(() => scheduleRailRender()).observe(box);
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(() => scheduleRailRender());
+    ro.observe(box);
+    if (artBox) ro.observe(artBox);
+  }
 }
 
 function renderBanner() {
