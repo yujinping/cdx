@@ -28,6 +28,8 @@
   --warn: #eab308;
   --ok: #4ade80;
   --code-bg: #35353d;
+  /* CodeMirror 滚动条与交角叠在正文上，必须跟编辑器底色一致（浅色下为 #fbfcfd）。 */
+  --cm-bg: var(--code-bg);
   --topbar-bg: rgba(45, 45, 52, 0.82);
   --radius: 10px;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.45);
@@ -2803,6 +2805,7 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
   --warn: #a16207;
   --ok: #15803d;
   --code-bg: #f6f6f7;
+  --cm-bg: #fbfcfd;
   --topbar-bg: rgba(255, 255, 255, 0.82);
   --shadow: 0 1px 2px rgba(24, 24, 27, 0.05), 0 8px 24px rgba(24, 24, 27, 0.08);
   --hover: rgba(24, 24, 27, 0.05);
@@ -3254,6 +3257,15 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 .cm-host .CodeMirror-selected,
 .cm-host .CodeMirror-focused .CodeMirror-selected { background: var(--select) !important; }
 .cm-host .CodeMirror-matchingbracket { color: var(--text) !important; border-bottom: 1px solid var(--accent); }
+
+/* CodeMirror 5 的滚动条是叠在正文上的假滚动条容器：透明轨道会让文字从滑块和轨道下
+   透出，交角 filler 默认是 vendor CSS 的白色。把它们铺成编辑器底色，遮住下方文字。 */
+.cm-host .CodeMirror-vscrollbar,
+.cm-host .CodeMirror-hscrollbar,
+.cm-host .CodeMirror-scrollbar-filler,
+.cm-host .CodeMirror-gutter-filler { background: var(--cm-bg); }
+.cm-host .CodeMirror-vscrollbar::-webkit-scrollbar-track,
+.cm-host .CodeMirror-hscrollbar::-webkit-scrollbar-track { background: var(--cm-bg); }
 
 /* cm-s-cdx：沿用配色里的语法色（与 diff / ANSI 调色一致）。 */
 .cm-s-cdx .cm-keyword { color: #c792ea; }
