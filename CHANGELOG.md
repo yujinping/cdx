@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.17 — 2026-12-15
+
+### 修复
+
+- macOS Safari 安装态 PWA 打开右侧栏后，长文件树或长 Markdown 会把整页撑出纵向滚动条，并把对话输入框推到屏幕外。右栏改成 Grid 拉伸后仍保留 `min-height: auto`，内容最小高度会反向撑大隐式 Grid 行，使右栏和主区一起超过 `#app` 的固定高度
+- 桌面普通右栏补上 `min-height: 0`，长内容只占 `#app` 的剩余高度；文件树、变更和文档预览继续使用各自已有的 `overflow: auto` 在侧栏内部滚动
+- 不使用 `overflow: hidden` 收紧右栏，保留伸出左缘 4px 的拖拽手柄；全屏右栏与手机横屏继续使用各自的高度模型
+
+### 测试
+
+- `public/right-panel-layout.test.mjs` 新增 `min-height: 0` 与禁止 `overflow: hidden` 的回归断言
+- 长文件树复现：修复前 Grid 行高 8281.64px、输入区落在 8293.64px；修复后行高 788px、右栏和输入区底边均为 800px，文件树内部可滚动
+- `node --test public/*.test.mjs` 193 通过；`go vet ./...`、`go test ./...`、构建通过；macOS Safari PWA 内人工复测通过
+
 ## 0.15.16 — 2026-12-15
 
 ### 修复
