@@ -42,8 +42,8 @@ import {
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { pinnedMaxOf, moveWorkspace } from './wspins.js';
-import { buildWorkspaceTree, isAncestor, parentPath } from './wstree.js';
-import { rowCenterCss } from './topbar.js';
+import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from './wstree.js';
+import { rowCenterCss, localRowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
   collectArtifacts, previewKindOf, artifactCandidates, findArtifactSpans,
@@ -1434,10 +1434,10 @@ async function loadThreads({ reset = false } = {}) {
   if (state.archivedView) qs.set('archived', '1');
   if (!reset && state.nextCursor) qs.set('cursor', state.nextCursor);
   const j = await api('/api/threads?' + qs.toString());
-  if (seq !== loadSeq) return;
+  if (seq !== loadSeq) return false;
   if (!j.ok) {
     toast(j.error?.message || '加载会话失败');
-    return;
+    return false;
   }
   const keep = reset
     ? state.threads.filter((t) => t.id === state.threadId || state.threadMeta[t.id]?.running)
@@ -1448,6 +1448,24 @@ async function loadThreads({ reset = false } = {}) {
   state.nextCursor = j.nextCursor || null;
   state.readStates = j.readStates || state.readStates || {};
   paintWorkspaces();
+  return true;
+}
+
+let moreLoading = false;
+
+// 左侧列表滚到底自动加载下一页；全部树收起时没有会话列表可滚，不触发。
+function maybeLoadMoreThreads() {
+  if (moreLoading || !state.nextCursor) return;
+  if (!hasExpandedWorkspace(wsTree, wsExpanded)) return;
+  const box = $('#ws-tree');
+  if (!box) return;
+  if (box.scrollHeight - box.scrollTop - box.clientHeight > 120) return;
+  moreLoading = true;
+  const cursor = state.nextCursor;
+  loadThreads().then((ok) => {
+    moreLoading = false;
+    if (ok && state.nextCursor && state.nextCursor !== cursor) requestAnimationFrame(maybeLoadMoreThreads);
+  }, () => { moreLoading = false; });
 }
 
 function baseName(p) {
@@ -1575,14 +1593,13 @@ function paintWorkspaces() {
   if (!groups.length) {
     wsTree = [];
     box.innerHTML = '<div class="ws-empty">还没有工作区，点右上角的目录图标添加</div>';
-    $('#btn-more').hidden = true;
     return;
   }
   wsTree = state.viewMode === 'workspace'
     ? groups.map((g) => ({ ...g, children: [], total: g.threads.length }))
     : buildWorkspaceTree(groups);
   box.innerHTML = wsTree.map((node) => wsNodeHtml(node, 0)).join('');
-  $('#btn-more').hidden = !state.nextCursor;
+  maybeLoadMoreThreads();
 }
 
 function wsNodeHtml(node, depth) {
@@ -5828,11 +5845,14 @@ function taskProgressText(member, state) {
  * 行中心量 .title-wrap 而不是减 padding 与行高：副标题有无、字号变化都不失准。
  */
 function syncTopbarHeight() {
-  const h = $('#topbar')?.getBoundingClientRect().height;
-  if (!h) return;
-  document.documentElement.style.setProperty('--topbar-h', Math.round(h) + 'px');
-  const center = rowCenterCss($('.title-wrap')?.getBoundingClientRect());
+  const barRect = $('#topbar')?.getBoundingClientRect();
+  if (!barRect?.height) return;
+  document.documentElement.style.setProperty('--topbar-h', Math.round(barRect.height) + 'px');
+  const titleRect = $('.title-wrap')?.getBoundingClientRect();
+  const center = rowCenterCss(titleRect);
   if (center) document.documentElement.style.setProperty('--topbar-row1-center', center);
+  const local = localRowCenterCss(titleRect, barRect);
+  if (local) document.documentElement.style.setProperty('--topbar-row1-local', local);
 }
 
 function paintAgentTabs() {
@@ -8879,7 +8899,7 @@ function wireUI() {
   });
   $('#btn-new').addEventListener('click', () => { newThread(); showSidebar(false); });
   $('#btn-add-ws').addEventListener('click', () => openPicker(state.cwd));
-  $('#btn-more').addEventListener('click', () => loadThreads());
+  $('#ws-tree').addEventListener('scroll', maybeLoadMoreThreads, { passive: true });
   initAttachPicker();
 
   // Permission risk gate (the only modal the merged mode control needs).

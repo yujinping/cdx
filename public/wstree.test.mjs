@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { commonDir, isAncestor, buildWorkspaceTree, nodeTotal, parentPath } from './wstree.js';
+import { commonDir, isAncestor, buildWorkspaceTree, nodeTotal, parentPath, hasExpandedWorkspace } from './wstree.js';
 
 const g = (path, extra = {}) => ({ path, pinned: false, exists: true, threads: [], ...extra });
 const threads = (n) => Array.from({ length: n }, (_, i) => ({ id: `${n}-${i}` }));
@@ -190,4 +190,20 @@ test('parentPath：根返回 null，子节点返回父路径，未知路径 unde
 test('空输入返回空数组', () => {
   assert.deepEqual(buildWorkspaceTree([]), []);
   assert.deepEqual(buildWorkspaceTree(null), []);
+});
+
+test('hasExpandedWorkspace：只有可见且展开的真实工作区才算打开', () => {
+  const leaf = (path, expanded) => ({ path, synthetic: false, children: [], expanded });
+  const roots = [
+    { path: '/group', synthetic: true, expanded: true, children: [leaf('/group/a', false), leaf('/group/b', false)] },
+  ];
+  const isExpanded = (p) => p === '/group' || p === '/group/b';
+  assert.equal(hasExpandedWorkspace(roots, (p) => p === '/group'), false, '只展开合成目录不算');
+  assert.equal(hasExpandedWorkspace(roots, isExpanded), true);
+  assert.equal(hasExpandedWorkspace(roots, (p) => p === '/group' || p === '/group/a'), true);
+  assert.equal(hasExpandedWorkspace(roots, (p) => p === '/group/a'), false, '父目录收起时子节点不可见');
+  assert.equal(hasExpandedWorkspace(roots, () => false), false, '全部收起');
+  assert.equal(hasExpandedWorkspace(roots, () => true), true);
+  assert.equal(hasExpandedWorkspace([], () => true), false);
+  assert.equal(hasExpandedWorkspace(null, () => true), false);
 });

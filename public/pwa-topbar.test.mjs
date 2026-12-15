@@ -75,11 +75,13 @@ test('状态栏让位：App 整体让开 iOS 顶部安全区，玻璃下面只�
   assert.doesNotMatch(app[1], /padding-bottom: env\(safe-area-inset-top\)/);
 });
 
-test('固定定位的左栏也要让开顶部安全区（它不吃 #app 的内边距）', async () => {
+test('固定定位的左栏让开顶部安全区并对齐顶栏第一行中心', async () => {
   const css = await read('style.css');
   const padded = [...css.matchAll(/([^{}]*#sidebar) \{([^}]*)\}/g)]
-    .filter(([, , body]) => /padding-top: calc\(14px \+ env\(safe-area-inset-top\)\);/.test(body));
+    .filter(([, , body]) => /padding-top: calc\(var\(--topbar-row1-center\) - 15px\);/.test(body));
   assert.ok(padded.length >= 2, `竖屏抽屉与横屏抽屉都要补，实际只有 ${padded.length} 处`);
+  assert.match(css, /@media \(max-width: 820px\) \{[\s\S]*?:root \{ --topbar-row1-center: calc\(25px \+ env\(safe-area-inset-top\)\); \}/,
+    '固定抽屉的默认行中心要包含顶部安全区');
 });
 
 test('全屏右栏是 fixed，同样补顶部安全区', async () => {

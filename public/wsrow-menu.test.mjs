@@ -118,3 +118,31 @@ test('工作区行右键取消自定义菜单，只阻止原生菜单', async ()
   assert.doesNotMatch(block, /openCtxMenu/);
   assert.doesNotMatch(js, /openCtxMenuAtEvent\(e, row, dirMenuItems/);
 });
+
+test('会话列表滚动到底自动加载，不再显示「加载更多」按钮', async () => {
+  const [js, html, css] = await Promise.all([read('app.js'), read('index.html'), read('style.css')]);
+  assert.doesNotMatch(html, /id="btn-more"/);
+  assert.doesNotMatch(js, /btn-more/);
+  assert.doesNotMatch(css, /\.more-btn/);
+  assert.match(js, /\$\('#ws-tree'\)\.addEventListener\('scroll', maybeLoadMoreThreads/);
+  assert.match(js, /import \{[^}]*hasExpandedWorkspace[^}]*\} from '\.\/wstree\.js';/);
+  const at = js.indexOf('function paintWorkspaces()');
+  assert.ok(at >= 0);
+  const block = js.slice(at, js.indexOf('function wsNodeHtml(', at));
+  assert.match(block, /maybeLoadMoreThreads\(\);/);
+  const moreAt = js.indexOf('function maybeLoadMoreThreads()');
+  assert.ok(moreAt >= 0, '缺少 maybeLoadMoreThreads');
+  const more = js.slice(moreAt, moreAt + 700);
+  assert.match(more, /hasExpandedWorkspace\(wsTree, wsExpanded\)/);
+  assert.match(more, /scrollHeight - box\.scrollTop - box\.clientHeight/);
+  assert.match(more, /loadThreads\(\)/);
+});
+
+test('左栏工作区列表显示纵向滚动条，可拖动', async () => {
+  const css = await read('style.css');
+  const block = css.match(/\.ws-tree \{([^}]*)\}/)[1];
+  assert.match(block, /overflow-y:\s*auto;/);
+  assert.match(block, /margin:\s*0 -12px 0 -4px;/, '右侧负边距应抵消侧栏 12px 内边距，滚动条贴右边线');
+  assert.doesNotMatch(block, /scrollbar-width:\s*none/);
+  assert.doesNotMatch(css, /\.ws-tree::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
+});

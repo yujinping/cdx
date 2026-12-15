@@ -16,3 +16,10 @@ export function rowCenterCss(rect) {
   if (!height) return null;
   return Math.round(rect.top + height / 2) + 'px';
 }
+
+/** 行中心相对容器顶边的偏移，供同处顶部的流式元素共用。 */
+export function localRowCenterCss(rect, originRect) {
+  const height = rect?.height || 0;
+  if (!height || !originRect) return null;
+  return rowCenterCss({ top: rect.top - originRect.top, height });
+}

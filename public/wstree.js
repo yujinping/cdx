@@ -213,3 +213,13 @@ export function parentPath(roots, path) {
   };
   return walk(roots, null);
 }
+
+// 是否有「可见且展开」的真实工作区：合成目录只是分组，展开它但子工作区
+// 都收着时没有会话列表可看，不应显示「加载更多」。
+export function hasExpandedWorkspace(nodes, isExpanded) {
+  return (nodes || []).some((node) => {
+    if (!isExpanded(node.path)) return false;
+    if (!node.synthetic) return true;
+    return hasExpandedWorkspace(node.children, isExpanded);
+  });
+}
