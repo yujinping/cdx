@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.15.19 — 2026-12-15
+
+### 新增
+
+- 文件树为公司约定明确、名称固定的仓库文件显示语义图标：`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、README、LICENSE、CHANGELOG、CONTRIBUTING、SECURITY、CODE_OF_CONDUCT 和 CODEOWNERS 不再与普通文本或 Markdown 混用图标
+- 约定图标只匹配白名单完整名称与受限文档后缀，不按目录或内容猜测；`README.js`、`license-parser.go` 等相似名称不会误命中
+
+### 修复
+
+- md2x Markdown 预览在 WebKit 中反复出现右侧白色间隙并抖动：iframe 根视口暂时出现纵向滚动条后，会占用宽度并改变表格、代码块和图表的换行高度；高度消息又把滚动条撑走，形成循环
+- iframe 现在禁止根视口再显示纵向滚动条；文档仍按全文高度展开并由 cdx 右栏滚动，代码块、表格和 Mermaid 的内部横向滚动不受影响
+
+### 测试
+
+- 新增约定图标匹配、误命中、优先级和文件树接入测试；`node --test public/*.test.mjs` 240 通过
+- md2x 新增亮色、暗色、旧版、畸形 HTML 与缓存命中测试；`go test ./...`、`go vet ./...` 通过
+- 真实文档在 `WKWebView` 中由持续交替高度恢复稳定；Chrome 冒烟确认整篇文档仍可由右栏正常滚动
+
+
 ## 0.15.18 — 2026-12-15
 
 ### 新增
