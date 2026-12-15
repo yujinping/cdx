@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.20 — 2026-12-15
+
+### 修复
+
+- 右栏 Markdown「源码」视图（CodeMirror）的文字会从右侧与底部滚动条下透出：CodeMirror 的滚动条是叠在正文上的透明轨道，长行文字一直画到容器边缘；现在滚动条轨道与容器铺上编辑器底色，文字在滚动条边缘被遮断
+- 暗色主题（含 Safari PWA）下两条滚动条交角出现白色小方块：CodeMirror 自带的 filler 使用上游 CSS 的白色背景，现在改为跟随主题的编辑器底色（暗色 `--code-bg`，浅色 `#fbfcfd`）
+- 修复只作用于 CodeMirror 源码视图；全局滚动条样式、滚动行为与其他面板外观不变
+
+### 测试
+
+- 新增 `public/cm-scrollbar-chrome.test.mjs` 3 例源码测试；`node --test public/*.test.mjs` 243 通过
+- headless Chrome 强制经典滚动条对比修复前后，并在 Safari PWA 暗色下人工复测通过；`go build ./cmd/cdx` 通过
+
 ## 0.15.19 — 2026-12-15
 
 ### 新增

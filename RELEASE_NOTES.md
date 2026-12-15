@@ -1,22 +1,17 @@
-# v0.15.19 — 约定文件图标与 md2x 高度抖动修复
+# v0.15.20 — 源码视图滚动条与暗色交角修复
 
-这一版让仓库约定文件在文件树中更容易辨认，并修复 Safari / WebKit 右栏预览 Markdown 时反复出现白色间隙和高度抖动的问题。
-
-## 新功能
-
-- **约定文件图标**：`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、README、LICENSE、CHANGELOG、CONTRIBUTING、SECURITY、CODE_OF_CONDUCT 和 CODEOWNERS 会按用途显示专属图标。
-- **严格白名单**：支持常见文档扩展名和多语言 README，也支持大小写混写；`README.js`、`license-parser.go` 等相似名称仍使用原有文件类型图标。
+这一版修复右栏 Markdown「源码」视图里文字透出滚动条、暗色主题右下角出现白色小方块的问题。
 
 ## 修复
 
-- **md2x 预览不再抖动**：WebKit 中原生纵向滚动条会占用 12px 宽度，触发表格、代码块和 Mermaid 重新换行，高度变化又让滚动条消失，形成反复循环。
-- iframe 不再创建自己的纵向滚动条，而是按全文高度展开，由 cdx 右栏负责纵向滚动；内容块自身的横向滚动保持可用。
-- 亮色、暗色、旧版 md2x 和缓存命中采用相同处理，不修改 md2x 上游或 iframe 高度协议。
+- **文字不再叠在滚动条上**：CodeMirror 的滚动条是叠在正文上方的透明轨道，长行文字会从轨道和滑块下面透出来。现在滚动条区域铺上编辑器底色，文字在滚动条边缘被遮断。
+- **暗色右下角不再有白块**：两条滚动条交角的 filler 原本沿用上游 CSS 的白色背景；现在跟随主题使用编辑器底色（暗色 `--code-bg`，浅色 `#fbfcfd`）。
+- 修复只作用于 CodeMirror 源码视图，全局滚动条样式、滚动方式和其他面板外观不变。
 
 ## 验证
 
-- `node --test public/*.test.mjs` 240 通过；`go test ./...`、`go vet ./...`、`go build ./...` 通过。
-- 真实文档在 `WKWebView` 中由持续交替高度恢复稳定；Chrome 冒烟确认整篇文档仍可由右栏正常滚动。
+- `node --test public/*.test.mjs` 243 通过；`go build ./cmd/cdx` 通过。
+- headless Chrome 强制经典滚动条对比修复前后，并在 Safari PWA 暗色下人工复测通过。
 
 ## 升级方式
 
