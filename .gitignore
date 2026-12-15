@@ -6,3 +6,4 @@ codex-web-data/
 audit.jsonl
 /cdx
 dist/
+/.superpowers/

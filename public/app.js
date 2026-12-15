@@ -8,7 +8,7 @@ import {
   presetFromPolicy, sandboxPolicyFor,
 } from './permissions.js';
 import { changeKind, collectChanges } from './changes.js';
-import { showCodeView, highlightRenderedCode } from './filecm.js';
+import { currentCodeEditor, showCodeView, highlightRenderedCode } from './filecm.js';
 import {
   normalizeThreadItem, isTeamItem, agentDisplayName, agentDepth, toolMeta,
   statusClass, statusLabel, memberStatusLabel, reduceActivity, reduceCollab,
@@ -23,10 +23,17 @@ import {
 import {
   usageChoices, resolveStatPick, usageIcon,
 } from './stats.js';
-import { menuHtml, sortThreads } from './sidemenu.js';
+import { menuHtml } from './sidemenu.js';
+import { mergeThreadRecord, normalizeThreads, orderThreads } from './threadorder.js';
+import { shouldKeepTitle } from './titlepolicy.js';
+import { selectionMenuItems, selectionSnapshot } from './selectionmenu.js';
+import {
+  codeMirrorSelection, formatSourceReference, insertReferenceIntoDraft, lineRangeAtOffsets,
+} from './sourceref.js';
 import { editMenuState, replaceTextRange, deleteTextRange } from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
-import { tabHtml, tabClosable } from './fptabs.js';
+import { relativePathForCopy } from './pathmenu.js';
+import { fileTabPath, tabHtml, tabClosable } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
 import { conventionalFileBadge, conventionalFileRole } from './fileicons.js';
 import {
@@ -1581,14 +1588,7 @@ async function syncActiveThread({ merge = false } = {}) {
 /* ------------------------------------------------------------------ threads */
 
 function mergeThread(prev, next) {
-  if (!prev) return next;
-  const out = { ...prev, ...next };
-  // thread/started 与 thread/list 的字段完整度不同；空值不要覆盖乐观插入的
-  // cwd / 标题 / 时间，否则新会话会从对应工作区里消失。
-  for (const key of ['cwd', 'name', 'preview', 'createdAt', 'updatedAt']) {
-    if (next[key] == null || next[key] === '') out[key] = prev[key];
-  }
-  return out;
+  return mergeThreadRecord(prev, next);
 }
 
 function upsertThread(t) {
@@ -1613,18 +1613,10 @@ async function loadThreads({ reset = false } = {}) {
   }
   const keep = reset
     ? state.threads.filter((t) => t.id === state.threadId || state.threadMeta[t.id]?.running)
-    : [];
-  if (reset) state.threads = [];
-  for (const t of j.data || []) {
-    if (state.threads.some((x) => x.id === t.id)) continue;
-    const prev = keep.find((x) => x.id === t.id);
-    state.threads.push(mergeThread(prev, t));
-  }
-  // 新会话刚 thread/start，第一次 thread/list 往往还没落盘；把当前/运行中的
-  // 乐观条目补回来，避免执行中的会话从左侧栏消失。
-  for (const t of keep) {
-    if (!state.threads.some((x) => x.id === t.id)) state.threads.push(t);
-  }
+    : state.threads;
+  // 先放当前记录，再合并服务端记录：列表提供完整字段，本地保留尚未落盘的
+  // 新会话和较新的临时活动时间。显示顺序由当前排序器决定。
+  state.threads = normalizeThreads([...keep, ...(j.data || [])]);
   state.nextCursor = j.nextCursor || null;
   state.readStates = j.readStates || state.readStates || {};
   paintWorkspaces();
@@ -1679,7 +1671,7 @@ function threadGroups() {
     path: p,
     pinned: savedByPath.get(p)?.pinned === true,
     exists: workspaceExists(p),
-    threads: sortThreads(
+    threads: orderThreads(
       state.threads.filter((t) => (t.cwd || '') === p),
       state.sort,
       threadLabel,
@@ -1707,10 +1699,11 @@ function titleFromQuestion(text) {
 
 // 每轮把会话标题更新成这一轮的问题，并持久化到 app-server；
 // 用户手动重命名过的会话保持原名。
-function autoTitleThread(text) {
+function autoTitleThread(text, hasAttachments = false) {
   const id = state.threadId;
   if (!id || rebuilding) return;
   if (LS.get('renamed:' + id)) return;
+  if (shouldKeepTitle({ text, enabled: keepTitleOnShortCommandEnabled(), hasAttachments })) return;
   const title = titleFromQuestion(text);
   if (!title || title === state.title) return;
   state.title = title;
@@ -2039,6 +2032,10 @@ function relToRoot(p) {
   return p.startsWith(root + '/') ? p.slice(root.length + 1) : p;
 }
 
+function workspaceRoot() {
+  return fp.root || state.cwd;
+}
+
 function shortPath(p) {
   const home = state.boot?.home || '';
   if (home && p.startsWith(home)) return '~' + p.slice(home.length);
@@ -2245,14 +2242,32 @@ function revealMenuItem(file) {
   return { label: revealLabel(), action: () => revealPath(file) };
 }
 
-async function copyLocalPath(path) {
+async function copyPathText(path, label) {
   const ok = await copyText(path);
-  if (ok) toast('已复制本地路径', 2200);
-  else toast('复制本地路径失败', 4000);
+  if (ok) toast(`已复制${label}`, 2200);
+  else toast(`复制${label}失败`, 4000);
 }
 
-function localPathMenuItem(path) {
-  return { label: '复制本地路径', action: () => copyLocalPath(path) };
+function copyAbsolutePath(path) {
+  return copyPathText(path, '绝对路径');
+}
+
+function copyRelativePath(path) {
+  return copyPathText(path, '相对路径');
+}
+
+function absolutePathMenuItem(path) {
+  return { label: '复制绝对路径', action: () => copyAbsolutePath(path) };
+}
+
+function relativePathMenuItem(path) {
+  const relative = relativePathForCopy(path, workspaceRoot());
+  if (relative == null) return null;
+  return { label: '复制相对路径', action: () => copyRelativePath(relative) };
+}
+
+function pathMenuItems(path) {
+  return [relativePathMenuItem(path), absolutePathMenuItem(path)].filter(Boolean);
 }
 
 // Real system app icons, converted from the installed .icns bundles by the
@@ -2403,7 +2418,7 @@ function fileMenuItems(file) {
         action: () => openWith(file, o.id),
       })),
     },
-    localPathMenuItem(file),
+    ...pathMenuItems(file),
     revealMenuItem(file),
   ];
 }
@@ -2411,12 +2426,16 @@ function fileMenuItems(file) {
 const WS_PIN_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 
 function dirMenuItems(dir, withPin = false) {
-  if (!withPin) return [localPathMenuItem(dir), revealMenuItem(dir)];
+  if (!withPin) return [
+    { label: '添加到会话', action: () => insertMention(relToRoot(dir)) },
+    ...pathMenuItems(dir),
+    revealMenuItem(dir),
+  ];
   const entry = (state.workspaces || []).find((w) => w.path === dir);
   const pinItem = entry?.pinned
     ? { label: '取消置顶', action: () => setWorkspacePinned(dir, false) }
     : { label: '置顶', action: () => setWorkspacePinned(dir, true) };
-  return [pinItem, localPathMenuItem(dir), revealMenuItem(dir)];
+  return [pinItem, absolutePathMenuItem(dir), revealMenuItem(dir)];
 }
 
 async function setWorkspacePinned(p, pinned) {
@@ -2697,6 +2716,16 @@ function initFileTree() {
   });
 
   $('#messages').addEventListener('contextmenu', (e) => {
+    const selected = conversationSelectionAt(e);
+    if (selected) {
+      e.preventDefault();
+      hideQuotePop();
+      openCtxMenuAtEvent(e, e.target, selectionMenuItems(selected.snapshot, {
+        copy: (text) => copyConversationSelection(selected, text),
+        quote: (text) => applyQuote(text),
+      }));
+      return;
+    }
     const link = e.target.closest('a.fileref, a.artifact-ref, .fileref-editor');
     if (link && link.dataset.path) {
       e.preventDefault();
@@ -2730,7 +2759,23 @@ function initFileTree() {
     e.preventDefault();
     closeFpTab(tab.dataset.id);
   });
+  strip?.addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.fp-tab');
+    if (!el) return;
+    const path = fileTabPath(fpTabById(el.dataset.id), state.cwd);
+    if (!path) return;
+    e.preventDefault();
+    openCtxMenuAtEvent(e, el, fileMenuItems(path));
+  });
   strip?.addEventListener('keydown', (e) => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const el = e.target.closest('.fp-tab');
+      const path = fileTabPath(fpTabById(el?.dataset.id), state.cwd);
+      if (!path) return;
+      e.preventDefault();
+      openCtxMenuAtEvent(e, el, fileMenuItems(path));
+      return;
+    }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     if (!fp.tabs.length) return;
     e.preventDefault();
@@ -4315,6 +4360,10 @@ function changesTabEnabled() {
   return state.settings?.changesTab === true;
 }
 
+function keepTitleOnShortCommandEnabled() {
+  return state.settings?.keepTitleOnShortCommand !== false;
+}
+
 async function loadSettings() {
   try {
     const j = await api('/api/settings');
@@ -4343,6 +4392,10 @@ async function saveChangesTab(on) {
   const st = await saveSetting({ changesTab: !!on });
   applyChangesTabSetting();
   return st;
+}
+
+async function saveKeepTitleOnShortCommand(on) {
+  return saveSetting({ keepTitleOnShortCommand: !!on });
 }
 
 async function savePinnedMax(n) {
@@ -4412,6 +4465,8 @@ function syncSettingsUi() {
   if (gi) gi.checked = gitIgnoreFilterOn();
   const ct = $('#settings-changes');
   if (ct) ct.checked = changesTabEnabled();
+  const title = $('#settings-short-title');
+  if (title) title.checked = keepTitleOnShortCommandEnabled();
   state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
   state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
   paintCost();
@@ -6290,7 +6345,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
     if (!rebuilding && merged.type === 'userMessage') {
       scheduleRailRender();
       updateTurnCount();
-      autoTitleThread(userTextOf(merged));
+      autoTitleThread(userTextOf(merged), (merged.content || []).some((part) => part.type !== 'text'));
     }
   } else {
     schedulePaint(merged);
@@ -8378,8 +8433,9 @@ function checkQuoteSelection() {
   pop.style.top = `${y}px`;
 }
 
-function applyQuote() {
-  const text = quoteText.trim();
+function applyQuote(selectedText = quoteText) {
+  const source = typeof selectedText === 'string' ? selectedText : quoteText;
+  const text = source.trim();
   if (!text) return;
   const input = $('#input');
   const start = composerSel.start;
@@ -8406,6 +8462,147 @@ function applyQuote() {
   updateSendEnabled();
   updateSkillPop();
   updateFilePop();
+}
+
+function selectionPointInRange(range, x, y) {
+  const pos = document.caretRangeFromPoint?.(x, y) || document.caretPositionFromPoint?.(x, y);
+  if (!pos) return true;
+  const node = pos.startContainer || pos.offsetNode;
+  const offset = pos.startOffset ?? pos.offset ?? 0;
+  if (!node) return true;
+  try { return range.isPointInRange(node, offset); } catch { return false; }
+}
+
+function conversationSelectionAt(e) {
+  const selection = document.getSelection();
+  const root = $('#messages');
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || !root) return null;
+  const range = selection.getRangeAt(0);
+  if ((e.clientX || e.clientY) && !selectionPointInRange(range, e.clientX, e.clientY)) return null;
+  const snapshot = selectionSnapshot(range, root);
+  return snapshot ? { snapshot, range: range.cloneRange() } : null;
+}
+
+function restoreConversationSelection(selected, text) {
+  const selection = document.getSelection();
+  if (!selection || !selected.range) return;
+  const current = selection.toString();
+  if (current && current !== text) return;
+  selection.removeAllRanges();
+  selection.addRange(selected.range);
+}
+
+async function copyConversationSelection(selected, text) {
+  const copied = await copyText(text);
+  if (!copied) {
+    toast('复制失败，请允许剪贴板访问后重试', 4200);
+    return;
+  }
+  restoreConversationSelection(selected, text);
+}
+
+function compareCodeMirrorPositions(a, b) {
+  return (a.line - b.line) || (a.ch - b.ch);
+}
+
+function codeMirrorPointInSelection(editor, selection, x, y) {
+  if (!editor?.coordsChar || (!x && !y)) return true;
+  const point = editor.coordsChar({ left: x, top: y }, 'window');
+  const a = selection.anchor;
+  const b = selection.head;
+  const from = compareCodeMirrorPositions(a, b) <= 0 ? a : b;
+  const to = compareCodeMirrorPositions(a, b) <= 0 ? b : a;
+  return compareCodeMirrorPositions(point, from) >= 0 && compareCodeMirrorPositions(point, to) <= 0;
+}
+
+function textOffsetWithin(root, node, offset) {
+  const range = document.createRange();
+  range.selectNodeContents(root);
+  range.setEnd(node, offset);
+  return range.toString().length;
+}
+
+function sourceSelectionAt(e) {
+  const tab = fpActiveTab();
+  const body = $('#fp-view-body');
+  if (!tab || tab.kind !== 'view' || !body) return null;
+  if (body.classList.contains('has-cm')) {
+    const editor = currentCodeEditor();
+    if (!editor?.somethingSelected?.()) return null;
+    const wrapper = editor.getWrapperElement?.();
+    if (wrapper && !wrapper.contains(e.target)) return null;
+    const selection = editor.listSelections?.()[0];
+    const snapshot = codeMirrorSelection(editor);
+    if (!selection || !snapshot || !codeMirrorPointInSelection(editor, selection, e.clientX, e.clientY)) return null;
+    return { snapshot, tab, editor, anchor: selection.anchor, head: selection.head };
+  }
+  if (!body.classList.contains('has-src')) return null;
+  const pre = body.querySelector('.fp-file-src');
+  const selection = document.getSelection();
+  if (!pre || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  if (!pre.contains(range.commonAncestorContainer)) return null;
+  if ((e.clientX || e.clientY) && !selectionPointInRange(range, e.clientX, e.clientY)) return null;
+  const text = range.toString();
+  if (!text) return null;
+  const start = textOffsetWithin(pre, range.startContainer, range.startOffset);
+  const end = textOffsetWithin(pre, range.endContainer, range.endOffset);
+  const lines = lineRangeAtOffsets(tab._text || '', start, end);
+  return {
+    snapshot: { text, ...lines },
+    tab,
+    range: range.cloneRange(),
+  };
+}
+
+function restoreSourceSelection(selected, text) {
+  if (selected.editor) {
+    if (selected.editor.getSelection() && selected.editor.getSelection() !== text) return;
+    selected.editor.setSelection(selected.anchor, selected.head);
+    return;
+  }
+  restoreConversationSelection(selected, text);
+}
+
+async function copySourceSelection(selected) {
+  const copied = await copyText(selected.snapshot.text);
+  if (!copied) {
+    toast('复制失败，请允许剪贴板访问后重试', 4200);
+    return;
+  }
+  restoreSourceSelection(selected, selected.snapshot.text);
+}
+
+function insertSourceReference(reference) {
+  if (!reference) return;
+  const input = $('#input');
+  if (!input) return;
+  const inserted = insertReferenceIntoDraft(
+    input.value,
+    input.selectionStart ?? input.value.length,
+    input.selectionEnd ?? input.value.length,
+    reference,
+  );
+  input.value = inserted.value;
+  const pos = inserted.caret;
+  input.focus();
+  input.setSelectionRange(pos, pos);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  autosize();
+}
+
+function sourceMenuItems(selected) {
+  const items = [{ label: '复制', action: () => copySourceSelection(selected) }];
+  const reference = formatSourceReference(
+    selected.tab.path,
+    state.cwd,
+    selected.snapshot.startLine,
+    selected.snapshot.endLine,
+  );
+  if (reference) {
+    items.push({ label: '添加到对话', action: () => insertSourceReference(reference) });
+  }
+  return items;
 }
 
 /* ------------------------------------------------------------------ wiring */
@@ -8549,7 +8746,7 @@ function bindAgentTabs() {
   });
 }
 
-/* 侧栏「视图选项」菜单：排序 / 归档筛选 / 添加目录 / 刷新。 */
+/* 侧栏「视图选项」菜单：排序 / 归档筛选 / 刷新。 */
 function initViewMenu() {
   const btn = $('#btn-view');
   const menu = $('#ws-menu');
@@ -8603,8 +8800,7 @@ function initViewMenu() {
       return;
     }
     close({ focus: true });
-    if (act === 'add-ws') openPicker(state.cwd);
-    else if (act === 'refresh') loadThreads({ reset: true });
+    if (act === 'refresh') loadThreads({ reset: true });
   });
   menu.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -8634,7 +8830,15 @@ function wireUI() {
   const input = $('#input');
   const quotePop = $('#quote-pop');
   quotePop.addEventListener('mousedown', (e) => e.preventDefault());
-  quotePop.addEventListener('click', applyQuote);
+  quotePop.addEventListener('click', () => applyQuote());
+  $('#ctx-menu')?.addEventListener('mousedown', (e) => e.preventDefault());
+  $('#fp-view-body')?.addEventListener('contextmenu', (e) => {
+    const selected = sourceSelectionAt(e);
+    if (!selected) return;
+    e.preventDefault();
+    hideQuotePop();
+    openCtxMenuAtEvent(e, e.target, sourceMenuItems(selected));
+  }, true);
   document.addEventListener('selectionchange', scheduleQuoteCheck);
   buildSettingsSelects();
 
@@ -8668,6 +8872,13 @@ function wireUI() {
     const box = e.target;
     saveChangesTab(box.checked).catch((err) => {
       box.checked = changesTabEnabled();
+      toast(err.message || '保存设置失败');
+    });
+  });
+  $('#settings-short-title')?.addEventListener('change', (e) => {
+    const box = e.target;
+    saveKeepTitleOnShortCommand(box.checked).catch((err) => {
+      box.checked = keepTitleOnShortCommandEnabled();
       toast(err.message || '保存设置失败');
     });
   });
@@ -8775,8 +8986,22 @@ function wireUI() {
     if (!p) return;
     copyText(p).then(() => toast('已复制工作区路径：' + p)).catch(() => toast('复制失败', 4000));
   };
-  $('#fp-head')?.addEventListener('click', copyCwd);
-  $('#fp-head')?.addEventListener('keydown', (e) => {
+  const head = $('#fp-head');
+  head?.addEventListener('click', copyCwd);
+  head?.addEventListener('contextmenu', (e) => {
+    const root = workspaceRoot();
+    if (!root) return;
+    e.preventDefault();
+    openCtxMenuAtEvent(e, head, dirMenuItems(root));
+  });
+  head?.addEventListener('keydown', (e) => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const root = workspaceRoot();
+      if (!root) return;
+      e.preventDefault();
+      openCtxMenuAtEvent(e, head, dirMenuItems(root));
+      return;
+    }
     if (e.key !== 'Enter' && e.key !== ' ') return;
     e.preventDefault();
     copyCwd();

@@ -274,9 +274,10 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 // instead of localStorage so every tab, browser and the server-side listing
 // helpers agree on one value for the whole workspace.
 type AppSettings struct {
-	GitIgnoreFilter bool `json:"gitIgnoreFilter"`
-	ChangesTab      bool `json:"changesTab"`
-	PinnedMax       int  `json:"pinnedMax"`
+	GitIgnoreFilter         bool `json:"gitIgnoreFilter"`
+	ChangesTab              bool `json:"changesTab"`
+	KeepTitleOnShortCommand bool `json:"keepTitleOnShortCommand"`
+	PinnedMax               int  `json:"pinnedMax"`
 	// DefaultPermission is the initial composer permission for new sessions:
 	// read-only, workspace-write or full-access.
 	DefaultPermission string `json:"defaultPermission"`
@@ -311,16 +312,17 @@ func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settin
 // LoadSettings reads settings.json. A missing file, an unparsable one or a
 // missing key all mean "defaults": gitignore filtering on, changes tab off.
 func (s *Store) LoadSettings() AppSettings {
-	st := AppSettings{GitIgnoreFilter: true, PinnedMax: 3, DefaultPermission: DefaultPermissionFallback}
+	st := AppSettings{GitIgnoreFilter: true, KeepTitleOnShortCommand: true, PinnedMax: 3, DefaultPermission: DefaultPermissionFallback}
 	raw, err := os.ReadFile(s.settingsFile())
 	if err != nil {
 		return st
 	}
 	var parsed struct {
-		GitIgnoreFilter   *bool   `json:"gitIgnoreFilter"`
-		ChangesTab        *bool   `json:"changesTab"`
-		PinnedMax         *int    `json:"pinnedMax"`
-		DefaultPermission *string `json:"defaultPermission"`
+		GitIgnoreFilter         *bool   `json:"gitIgnoreFilter"`
+		ChangesTab              *bool   `json:"changesTab"`
+		KeepTitleOnShortCommand *bool   `json:"keepTitleOnShortCommand"`
+		PinnedMax               *int    `json:"pinnedMax"`
+		DefaultPermission       *string `json:"defaultPermission"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
 		return st
@@ -330,6 +332,9 @@ func (s *Store) LoadSettings() AppSettings {
 	}
 	if parsed.ChangesTab != nil {
 		st.ChangesTab = *parsed.ChangesTab
+	}
+	if parsed.KeepTitleOnShortCommand != nil {
+		st.KeepTitleOnShortCommand = *parsed.KeepTitleOnShortCommand
 	}
 	if parsed.PinnedMax != nil {
 		st.PinnedMax = ClampPinnedMax(*parsed.PinnedMax)
@@ -345,10 +350,11 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	defer s.mu.Unlock()
 	s.ensureDir()
 	fields := map[string]any{
-		"version":         1,
-		"gitIgnoreFilter": st.GitIgnoreFilter,
-		"changesTab":      st.ChangesTab,
-		"pinnedMax":       ClampPinnedMax(st.PinnedMax),
+		"version":                 1,
+		"gitIgnoreFilter":         st.GitIgnoreFilter,
+		"changesTab":              st.ChangesTab,
+		"keepTitleOnShortCommand": st.KeepTitleOnShortCommand,
+		"pinnedMax":               ClampPinnedMax(st.PinnedMax),
 	}
 	// Invalid values are not persisted; LoadSettings falls back to the default.
 	if ValidDefaultPermission(st.DefaultPermission) {

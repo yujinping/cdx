@@ -3,6 +3,16 @@
 
 import { escapeHtml as esc } from './md.js';
 
+export function fileTabPath(tab, cwd = '') {
+  if (!tab || (tab.kind !== 'view' && tab.kind !== 'diff')) return null;
+  const path = String(tab.path || '');
+  if (!path) return null;
+  if (/^(?:[A-Za-z]:[\\/]|[\\/]{2}|\/)/.test(path)) return path;
+  if (!cwd) return null;
+  if (path.split(/[\\/]/).includes('..')) return null;
+  return `${String(cwd).replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`;
+}
+
 export function tabClosable(kind) {
   // 文件树与横屏「对话」都是常驻页：没有关闭按钮，中键等入口也忽略。
   return kind !== 'files' && kind !== 'chat';

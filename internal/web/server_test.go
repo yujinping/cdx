@@ -1130,6 +1130,34 @@ func TestChangesTabSetting(t *testing.T) {
 	res.Body.Close()
 }
 
+func TestKeepTitleOnShortCommandSetting(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	j := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ := j["settings"].(map[string]any)
+	if settings["keepTitleOnShortCommand"] != true {
+		t.Fatalf("默认 keepTitleOnShortCommand = %v", settings["keepTitleOnShortCommand"])
+	}
+
+	saved := decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"keepTitleOnShortCommand": false}, nil))
+	st, _ := saved["settings"].(map[string]any)
+	if saved["ok"] != true || st["keepTitleOnShortCommand"] != false || st["gitIgnoreFilter"] != true {
+		t.Fatalf("保存后 settings = %v", st)
+	}
+
+	j = decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+	settings, _ = j["settings"].(map[string]any)
+	if settings["keepTitleOnShortCommand"] != false || settings["gitIgnoreFilter"] != true {
+		t.Fatalf("持久化后 settings = %v", settings)
+	}
+
+	res := request(t, ts, "POST", "/api/settings", map[string]any{"keepTitleOnShortCommand": "yes"}, nil)
+	if res.StatusCode != 400 {
+		t.Fatalf("非法 keepTitleOnShortCommand = %d", res.StatusCode)
+	}
+	res.Body.Close()
+}
+
 func TestDefaultPermissionSetting(t *testing.T) {
 	_, ts, state := newServer(t)
 	get := func() any {

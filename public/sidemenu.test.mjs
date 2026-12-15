@@ -5,7 +5,7 @@ import { menuHtml, sortThreads } from './sidemenu.js';
 
 const tagOf = (html, attr) => (html.match(new RegExp(`<button[^>]*${attr}[^>]*>`)) || [''])[0];
 
-test('菜单：两组单选，每组只有一个勾选，动作项齐全', () => {
+test('菜单：两组单选，只保留刷新动作', () => {
   const html = menuHtml({ sort: 'updated', archived: false });
   assert.equal((html.match(/role="menuitemradio"/g) || []).length, 4);
   assert.equal((html.match(/aria-checked="true"/g) || []).length, 2);
@@ -20,17 +20,15 @@ test('菜单：两组单选，每组只有一个勾选，动作项齐全', () =>
   assert.match(html, /筛选会话/);
   assert.equal((html.match(/ws-menu-sep/g) || []).length, 2);
 
-  // 动作：添加工作目录、刷新会话
-  const add = tagOf(html, 'data-act="add-ws"');
+  // 动作：刷新会话；添加目录由工作区标题右侧的独立按钮负责
   const refresh = tagOf(html, 'data-act="refresh"');
-  assert.match(add, /role="menuitem"/);
   assert.match(refresh, /role="menuitem"/);
-  assert.match(html, /添加工作目录/);
+  assert.doesNotMatch(html, /data-act="add-ws"|添加工作目录/);
   assert.match(html, /刷新会话/);
 
   // 每行左侧都有图标
-  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 6);
-  assert.equal((html.match(/<svg/g) || []).length, 6);
+  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 5);
+  assert.equal((html.match(/<svg/g) || []).length, 5);
 });
 
 test('菜单：按名称 + 仅显示已归档时勾选跟着走', () => {

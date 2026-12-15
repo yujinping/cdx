@@ -693,6 +693,15 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		st.ChangesTab = on
 		changed = true
 	}
+	if raw, ok := body["keepTitleOnShortCommand"]; ok {
+		var on bool
+		if err := json.Unmarshal(raw, &on); err != nil {
+			fail(w, 400, "keepTitleOnShortCommand 必须是布尔值")
+			return
+		}
+		st.KeepTitleOnShortCommand = on
+		changed = true
+	}
 	if raw, ok := body["defaultPermission"]; ok {
 		var v string
 		if err := json.Unmarshal(raw, &v); err != nil || !ValidDefaultPermission(v) {
@@ -736,10 +745,11 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		s.store.Audit("workspace.pinmax.trim", map[string]any{"count": unpinned, "pinnedMax": st.PinnedMax})
 	}
 	s.store.Audit("settings.update", map[string]any{
-		"gitIgnoreFilter":   st.GitIgnoreFilter,
-		"changesTab":        st.ChangesTab,
-		"pinnedMax":         st.PinnedMax,
-		"defaultPermission": st.DefaultPermission,
+		"gitIgnoreFilter":         st.GitIgnoreFilter,
+		"changesTab":              st.ChangesTab,
+		"keepTitleOnShortCommand": st.KeepTitleOnShortCommand,
+		"pinnedMax":               st.PinnedMax,
+		"defaultPermission":       st.DefaultPermission,
 	})
 	resp := map[string]any{"ok": true, "settings": st, "unpinned": unpinned}
 	if unpinned > 0 {

@@ -224,6 +224,10 @@ export async function highlightRenderedCode(root) {
 let host = null;
 let editor = null;
 
+export function currentCodeEditor() {
+  return editor;
+}
+
 export async function showCodeView(body, text, path, valid = () => true) {
   const spec = codeSpecFor(path);
   let CM;
