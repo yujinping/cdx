@@ -8,8 +8,21 @@ test('设置里的权限与置顶上限使用定制下拉，而不是原生 sele
   const html = await read('index.html');
   assert.match(html, /<div id="settings-default-permission" class="settings-select"/);
   assert.match(html, /<div id="settings-pinned-max" class="settings-select/);
+  assert.match(html, /<div id="settings-read-limit" class="settings-select/);
   assert.doesNotMatch(html, /<select id="settings-default-permission"/);
   assert.doesNotMatch(html, /<select id="settings-pinned-max"/);
+  assert.doesNotMatch(html, /<select id="settings-read-limit"/);
+  assert.match(html, /已读条数/);
+  assert.match(html, /0 不显示已读分组/);
+});
+
+test('已读条数设置读取 0–9 选项并默认 3', async () => {
+  const js = await read('app.js');
+  const av = await read('attentionview.js');
+  assert.match(js, /settings-read-limit/);
+  assert.match(js, /attentionReadLimitOf/);
+  assert.match(av, /READ_LIMIT_OPTIONS = \[0, 1, 2, 3, 4, 5, 6, 7, 8, 9\]/);
+  assert.match(av, /DEFAULT_READ_LIMIT = 3/);
 });
 
 test('设置下拉在选项右侧展开，并复用设置面板的描边样式', async () => {

@@ -1,18 +1,24 @@
-# v0.16.6 — 新增注意力状态接口 GET /api/state
+# v0.16.7 — 新增左栏关注视图
 
 ## 新增
 
-- **`GET /api/state`**（认证同其它 `/api/*`，`Cache-Control: no-store`）：返回本 cdx 实例里 codex 会话的注意力状态，供 dsh-auth 门户把多台机器的多个会话聚合成一个页面并做通知。
-  - 响应：`{ok, worst, updated_at, sessions:[{id,title,cwd,state,since}]}`。
-  - `state`：`needs-you`（有未答的审批 / 输入请求，或线程在等待）、`working`、`idle`、`error`；优先级 `needs-you > error > working > idle`，`sessions` 按此排序。
-  - 只跟踪本次 app-server 运行期间观察到的线程；`app-server` 未就绪时 `ok:false`、`worst:"unknown"`、`sessions: []`。
-  - 不新增依赖、不改前端、不改现有接口。
+- **左栏「关注」显示方式**：在「视图选项 → 显示方式」中新增第三项「关注」，把工作区树替换为按状态聚合的会话清单：等你处理、运行中、刚完成未看、已读；空组隐藏，四组都为空时显示「现在没有需要关注的会话」。
+  - 优先级互斥：`等你处理 > 运行中 > 刚完成未看 > 已读`；当前正在看的会话仍保留在「等你处理 / 运行中」，只从「刚完成未看」排除。
+  - 条目显示工作区名与会话标题，点击直接打开对应会话；不显示工作区行、折叠、置顶、拖拽与工作区菜单。
+  - 视图选择继续存本机 `localStorage`（`ws-view`）。
+- **已读队列**：页面内存 FIFO，刷新清空。完成时正在看该会话直接入队；不在看则进入「刚完成未看」，点开后入队；会话开始新回合移出队列；重复入队移到队尾；超限淘汰队首。
+- **已读条数设置**：设置「常规」新增「已读条数」0–9 下拉（默认 3），值存服务端 `settings.json` 的 `attentionReadLimit`，所有设备共享；设为 0 时隐藏「已读」分组并清空队列。
+
+## 修复
+
+- 右栏全屏预览 Markdown 时，标签点击偶尔需要点多次的问题；右栏标签栏禁止选中文本。
 
 ## 验证
 
-- `go test ./...`、`go vet ./...`、`go build -o cdx ./cmd/cdx` 通过（未改前端）
+- `node --test public/*.test.mjs`、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过。
+- 新增 `public/attentionview.test.mjs`、`TestSettingsAttentionReadLimit` 等服务端/前端测试。
 
 ## 升级方式
 
 - 本机：替换 `cdx` 二进制后**手动重启**（cdx 不会自动重启自己）。
-- 服务器：替换二进制后手动重启 cdx。
+- 服务器：替换 `/usr/local/bin/cdx` 后重启 `cdx.service`。

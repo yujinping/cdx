@@ -727,6 +727,15 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			unpinned = n
 		}
 	}
+	if raw, ok := body["attentionReadLimit"]; ok {
+		var n *int
+		if err := json.Unmarshal(raw, &n); err != nil || n == nil {
+			fail(w, 400, "attentionReadLimit 必须是整数")
+			return
+		}
+		st.AttentionReadLimit = ClampAttentionReadLimit(*n)
+		changed = true
+	}
 	if !changed {
 		fail(w, 400, "缺少设置项")
 		return
@@ -747,6 +756,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		"changesTab":              st.ChangesTab,
 		"keepTitleOnShortCommand": st.KeepTitleOnShortCommand,
 		"pinnedMax":               st.PinnedMax,
+		"attentionReadLimit":      st.AttentionReadLimit,
 		"defaultPermission":       st.DefaultPermission,
 	})
 	resp := map[string]any{"ok": true, "settings": st, "unpinned": unpinned}

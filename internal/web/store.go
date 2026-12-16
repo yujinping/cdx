@@ -278,6 +278,7 @@ type AppSettings struct {
 	ChangesTab              bool `json:"changesTab"`
 	KeepTitleOnShortCommand bool `json:"keepTitleOnShortCommand"`
 	PinnedMax               int  `json:"pinnedMax"`
+	AttentionReadLimit      int  `json:"attentionReadLimit"`
 	// DefaultPermission is the initial composer permission for new sessions:
 	// read-only, workspace-write or full-access.
 	DefaultPermission string `json:"defaultPermission"`
@@ -307,12 +308,24 @@ func ClampPinnedMax(n int) int {
 	return n
 }
 
+// ClampAttentionReadLimit keeps the attention view read queue in 0..9;
+// 0 disables and hides the read group.
+func ClampAttentionReadLimit(n int) int {
+	if n < 0 {
+		return 0
+	}
+	if n > 9 {
+		return 9
+	}
+	return n
+}
+
 func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settings.json") }
 
 // LoadSettings reads settings.json. A missing file, an unparsable one or a
 // missing key all mean "defaults": gitignore filtering on, changes tab off.
 func (s *Store) LoadSettings() AppSettings {
-	st := AppSettings{GitIgnoreFilter: true, KeepTitleOnShortCommand: true, PinnedMax: 3, DefaultPermission: DefaultPermissionFallback}
+	st := AppSettings{GitIgnoreFilter: true, KeepTitleOnShortCommand: true, PinnedMax: 3, AttentionReadLimit: 3, DefaultPermission: DefaultPermissionFallback}
 	raw, err := os.ReadFile(s.settingsFile())
 	if err != nil {
 		return st
@@ -322,6 +335,7 @@ func (s *Store) LoadSettings() AppSettings {
 		ChangesTab              *bool   `json:"changesTab"`
 		KeepTitleOnShortCommand *bool   `json:"keepTitleOnShortCommand"`
 		PinnedMax               *int    `json:"pinnedMax"`
+		AttentionReadLimit      *int    `json:"attentionReadLimit"`
 		DefaultPermission       *string `json:"defaultPermission"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil {
@@ -339,6 +353,9 @@ func (s *Store) LoadSettings() AppSettings {
 	if parsed.PinnedMax != nil {
 		st.PinnedMax = ClampPinnedMax(*parsed.PinnedMax)
 	}
+	if parsed.AttentionReadLimit != nil {
+		st.AttentionReadLimit = ClampAttentionReadLimit(*parsed.AttentionReadLimit)
+	}
 	if parsed.DefaultPermission != nil && ValidDefaultPermission(*parsed.DefaultPermission) {
 		st.DefaultPermission = *parsed.DefaultPermission
 	}
@@ -355,6 +372,7 @@ func (s *Store) SaveSettings(st AppSettings) error {
 		"changesTab":              st.ChangesTab,
 		"keepTitleOnShortCommand": st.KeepTitleOnShortCommand,
 		"pinnedMax":               ClampPinnedMax(st.PinnedMax),
+		"attentionReadLimit":      ClampAttentionReadLimit(st.AttentionReadLimit),
 	}
 	// Invalid values are not persisted; LoadSettings falls back to the default.
 	if ValidDefaultPermission(st.DefaultPermission) {

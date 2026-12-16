@@ -940,6 +940,58 @@ func TestSettingsPinnedMaxClamp(t *testing.T) {
 	}
 }
 
+func TestSettingsAttentionReadLimit(t *testing.T) {
+	_, ts, state := newServer(t)
+	getLimit := func() any {
+		w := decode(t, request(t, ts, "GET", "/api/settings", nil, nil))
+		settings, _ := w["settings"].(map[string]any)
+		return settings["attentionReadLimit"]
+	}
+	if got := getLimit(); got != float64(3) {
+		t.Fatalf("default attentionReadLimit = %#v", got)
+	}
+	post := func(v any) map[string]any {
+		return decode(t, request(t, ts, "POST", "/api/settings", map[string]any{"attentionReadLimit": v}, nil))
+	}
+	if w := post(5); w["ok"] != true {
+		t.Fatalf("set attentionReadLimit = %#v", w)
+	}
+	if got := getLimit(); got != float64(5) {
+		t.Fatalf("attentionReadLimit after 5 = %#v", got)
+	}
+	if w := post(0); w["ok"] != true {
+		t.Fatalf("set attentionReadLimit 0 = %#v", w)
+	}
+	if got := getLimit(); got != float64(0) {
+		t.Fatalf("attentionReadLimit after 0 = %#v", got)
+	}
+	post(99)
+	if got := getLimit(); got != float64(9) {
+		t.Fatalf("attentionReadLimit after 99 = %#v", got)
+	}
+	post(-1)
+	if got := getLimit(); got != float64(0) {
+		t.Fatalf("attentionReadLimit after -1 = %#v", got)
+	}
+	post(4)
+	raw, err := os.ReadFile(filepath.Join(state, "settings.json"))
+	if err != nil {
+		t.Fatalf("settings.json 未落盘：%v", err)
+	}
+	var disk map[string]any
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		t.Fatalf("settings.json 解析失败：%v", err)
+	}
+	if disk["attentionReadLimit"] != float64(4) {
+		t.Fatalf("settings.json attentionReadLimit = %#v", disk["attentionReadLimit"])
+	}
+	for _, bad := range []any{"x", 3.5, true, nil} {
+		if res := request(t, ts, "POST", "/api/settings", map[string]any{"attentionReadLimit": bad}, nil); res.StatusCode != 400 {
+			t.Fatalf("bad attentionReadLimit %#v status = %d", bad, res.StatusCode)
+		}
+	}
+}
+
 func TestShutdownEndpoint(t *testing.T) {
 	s, ts, _ := newServer(t)
 	res := request(t, ts, "POST", "/api/shutdown", map[string]any{}, nil)

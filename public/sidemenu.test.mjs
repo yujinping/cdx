@@ -7,15 +7,17 @@ const tagOf = (html, attr) => (html.match(new RegExp(`<button[^>]*${attr}[^>]*>`
 
 test('菜单：三组单选，只保留刷新动作', () => {
   const html = menuHtml({ sort: 'updated', archived: false });
-  assert.equal((html.match(/role="menuitemradio"/g) || []).length, 6);
+  assert.equal((html.match(/role="menuitemradio"/g) || []).length, 7);
   assert.equal((html.match(/aria-checked="true"/g) || []).length, 3);
 
   // 默认按工作区树
   assert.match(tagOf(html, 'data-value="tree"'), /aria-checked="true"/);
   assert.match(tagOf(html, 'data-value="workspace"'), /aria-checked="false"/);
+  assert.match(tagOf(html, 'data-value="attention"'), /aria-checked="false"/);
   assert.match(html, /显示方式/);
   assert.match(html, /按工作区树/);
   assert.match(html, /按工作区/);
+  assert.match(html, /关注/);
 
   assert.match(tagOf(html, 'data-value="updated"'), /aria-checked="true"/);
   assert.match(tagOf(html, 'data-value="name"'), /aria-checked="false"/);
@@ -34,13 +36,21 @@ test('菜单：三组单选，只保留刷新动作', () => {
   assert.match(html, /刷新会话/);
 
   // 每行左侧都有图标
-  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 7);
-  assert.equal((html.match(/<svg/g) || []).length, 7);
+  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 8);
+  assert.equal((html.match(/<svg/g) || []).length, 8);
 });
 
 test('菜单：按工作区模式时勾选按工作区', () => {
   const html = menuHtml({ sort: 'updated', archived: false, view: 'workspace' });
   assert.match(tagOf(html, 'data-value="workspace"'), /aria-checked="true"/);
+  assert.match(tagOf(html, 'data-value="tree"'), /aria-checked="false"/);
+  assert.match(tagOf(html, 'data-value="attention"'), /aria-checked="false"/);
+});
+
+test('菜单：关注模式时只勾选关注', () => {
+  const html = menuHtml({ sort: 'updated', archived: false, view: 'attention' });
+  assert.match(tagOf(html, 'data-value="attention"'), /aria-checked="true"/);
+  assert.match(tagOf(html, 'data-value="workspace"'), /aria-checked="false"/);
   assert.match(tagOf(html, 'data-value="tree"'), /aria-checked="false"/);
 });
 

@@ -42,6 +42,10 @@ import {
 } from './activity.js';
 import { workspaceChoices } from './workspaces.js';
 import { pinnedMaxOf, moveWorkspace } from './wspins.js';
+import {
+  attentionGroups, attentionReadLimitOf, enqueueRead, removeRead,
+  READ_LIMIT_OPTIONS, trimReadQueue,
+} from './attentionview.js';
 import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from './wstree.js';
 import { rowCenterCss, localRowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
@@ -161,6 +165,11 @@ function otherTabBusy(threadId) {
 
 const HISTORY_PAGE_TURNS = 40;
 
+function savedViewMode() {
+  const v = LS.get('ws-view', 'tree');
+  return v === 'workspace' || v === 'attention' || v === 'tree' ? v : 'tree';
+}
+
 const state = {
   fatal: false,
   boot: null,
@@ -198,6 +207,7 @@ const state = {
   costPricing: null,
   rateLimits: null,
   threadMeta: {},
+  readQueue: [],
   readStates: {},
   connected: false,
   booted: false,
@@ -211,8 +221,8 @@ const state = {
   usageCtxPct: 0,
   // 侧栏会话排序：updated（服务端最近更新优先）/ name（本地按标题）。
   sort: LS.get('sort', '') === 'name' ? 'name' : 'updated',
-  // 左栏工作区显示方式：workspace（扁平）/ tree（按路径成树）。
-  viewMode: LS.get('ws-view', 'tree') === 'workspace' ? 'workspace' : 'tree',
+  // 左栏工作区显示方式：workspace（扁平）/ tree（按路径成树）/ attention（关注）。
+  viewMode: savedViewMode(),
 };
 
 const openState = new Map();
@@ -1193,6 +1203,7 @@ function onNotification(method, p, tid) {
       const meta = metaOf(p.threadId);
       meta.running = true;
       meta.unread = false;
+      state.readQueue = removeRead(state.readQueue, p.threadId);
       if (current) {
         state.turnId = p.turn?.id || state.turnId;
         state.running = true;
@@ -1222,6 +1233,7 @@ function onNotification(method, p, tid) {
         finishArtifactTurn(t.id).catch(() => {});
         broadcast({ type: 'idle', threadId: p.threadId });
         if (t.status === 'failed') addSystemError(t.error?.message || '本回合失败');
+        state.readQueue = enqueueRead(state.readQueue, p.threadId, attentionReadLimitOf(state.settings));
         refreshBranch();
         scheduleFilesRefresh();
         updateStatus();
@@ -1589,6 +1601,10 @@ function wsNodeOf(path, nodes = wsTree) {
 function paintWorkspaces() {
   const box = $('#ws-tree');
   if (!box) return;
+  if (state.viewMode === 'attention') {
+    paintAttentionView(box);
+    return;
+  }
   const groups = threadGroups();
   if (!groups.length) {
     wsTree = [];
@@ -1600,6 +1616,44 @@ function paintWorkspaces() {
     : buildWorkspaceTree(groups);
   box.innerHTML = wsTree.map((node) => wsNodeHtml(node, 0)).join('');
   maybeLoadMoreThreads();
+}
+
+function attentionItemHtml(item) {
+  const t = item.thread;
+  const meta = state.threadMeta[t.id] || {};
+  const unread = meta.unread && t.id !== state.threadId;
+  const act = t.id === state.threadId ? ' active' : '';
+  const title = threadLabel(t);
+  const ws = item.workspace
+    ? `<span class="attention-ws" title="${esc(t.cwd || '')}">${esc(item.workspace)}</span>`
+    : '';
+  return `<div class="thread-item attention-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
+      ${unread ? '<span class="unread-dot" title="AI 已完成，未查看" aria-label="AI 已完成，未查看"></span>' : ''}
+      <span class="t attention-text">${ws}<span class="attention-title">${esc(title)}</span></span>
+      ${meta.running ? '<span class="spin" title="运行中"></span>' : ''}
+      <span class="when">${esc(relTime(t.updatedAt || t.createdAt))}</span>
+      <button class="mini row-menu" data-act="thread-menu" data-id="${esc(t.id)}" aria-label="会话操作" aria-haspopup="menu">⋯</button>
+    </div>`;
+}
+
+function paintAttentionView(box) {
+  wsTree = [];
+  const threads = threadGroups().flatMap((g) => g.threads);
+  const groups = attentionGroups({
+    threads,
+    meta: state.threadMeta,
+    currentId: state.threadId,
+    readQueue: state.readQueue,
+    limit: attentionReadLimitOf(state.settings),
+  });
+  if (!groups.length) {
+    box.innerHTML = '<div class="ws-empty attention-empty">现在没有需要关注的会话</div>';
+    return;
+  }
+  box.innerHTML = groups.map((g) => `<section class="attention-group" data-group="${esc(g.key)}">
+      <div class="attention-head"><span class="attention-label">${esc(g.label)}</span><span class="attention-count">${g.items.length}</span></div>
+      <div class="ws-threads attention-threads">${g.items.map(attentionItemHtml).join('')}</div>
+    </section>`).join('');
 }
 
 function wsNodeHtml(node, depth) {
@@ -1838,8 +1892,13 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   const st = thread.status || {};
   state.running = st.type === 'active';
   state.awaiting = (st.activeFlags || []).some((f) => f === 'waitingOnApproval' || f === 'waitingOnUserInput');
-  metaOf(id).unread = false;
-  metaOf(id).running = state.running;
+  const targetMeta = metaOf(id);
+  const wasUnread = targetMeta.unread;
+  targetMeta.unread = false;
+  targetMeta.running = state.running;
+  if (wasUnread) {
+    state.readQueue = enqueueRead(state.readQueue, id, attentionReadLimitOf(state.settings));
+  }
 
   LS.set('threadId', id);
   if (state.cwd) LS.set('last:' + state.cwd, id);
@@ -4295,6 +4354,15 @@ async function savePinnedMax(n) {
   return state.settings;
 }
 
+async function saveAttentionReadLimit(n) {
+  const j = await api('/api/settings', { attentionReadLimit: n });
+  if (!j.ok) throw new Error(j.error?.message || '保存设置失败');
+  state.settings = j.settings || { ...(state.settings || {}), attentionReadLimit: n };
+  state.readQueue = trimReadQueue(state.readQueue, attentionReadLimitOf(state.settings));
+  paintWorkspaces();
+  return state.settings;
+}
+
 async function saveDefaultPermission(value) {
   const st = await saveSetting({ defaultPermission: value });
   const saved = defaultPermissionOf(st);
@@ -4340,6 +4408,21 @@ function buildSettingsSelects() {
       },
     });
   }
+
+  const readLimit = $('#settings-read-limit');
+  if (readLimit && !state.ddSettingsReadLimit) {
+    state.ddSettingsReadLimit = createDropdown(readLimit, {
+      title: '已读条数',
+      options: READ_LIMIT_OPTIONS.map((n) => ({ value: String(n), label: String(n) })),
+      value: String(attentionReadLimitOf(state.settings)),
+      onSelect: (v) => {
+        saveAttentionReadLimit(Number(v)).catch((err) => {
+          state.ddSettingsReadLimit?.setValue(String(attentionReadLimitOf(state.settings)));
+          toast(err.message || '保存设置失败');
+        });
+      },
+    });
+  }
 }
 
 function syncSettingsUi() {
@@ -4353,6 +4436,7 @@ function syncSettingsUi() {
   if (title) title.checked = keepTitleOnShortCommandEnabled();
   state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
   state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
+  state.ddSettingsReadLimit?.setValue(String(attentionReadLimitOf(state.settings)));
 }
 
 function switchSettingsTab(tab) {
@@ -4396,6 +4480,8 @@ function openSettings(tab = 'general') {
   const changesBefore = changesTabEnabled();
   loadSettings().then(() => {
     syncSettingsUi();
+    state.readQueue = trimReadQueue(state.readQueue, attentionReadLimitOf(state.settings));
+    paintWorkspaces();
     // 另一个标签页改过开关时才动标签栏，避免把用户手动关掉的「变更」重新塞回来。
     if (changesTabEnabled() !== changesBefore) applyChangesTabSetting();
   }).catch(() => {});
@@ -8626,7 +8712,8 @@ function initViewMenu() {
     if (!item) return;
     const act = item.dataset.act;
     if (act === 'view') {
-      state.viewMode = item.dataset.value === 'workspace' ? 'workspace' : 'tree';
+      const v = item.dataset.value;
+      state.viewMode = v === 'workspace' || v === 'attention' ? v : 'tree';
       LS.set('ws-view', state.viewMode);
       close({ focus: true });
       paintWorkspaces();
