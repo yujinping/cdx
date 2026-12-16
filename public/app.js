@@ -30,7 +30,9 @@ import { selectionMenuItems, selectionSnapshot } from './selectionmenu.js';
 import {
   codeMirrorSelection, formatSourceReference, insertReferenceIntoDraft, lineRangeAtOffsets,
 } from './sourceref.js';
-import { editMenuState, replaceTextRange, deleteTextRange, useNativeContextMenu } from './contextmenu.js';
+import {
+  clipboardImageName, clipboardPastePlan, editMenuState, replaceTextRange, deleteTextRange, useNativeContextMenu,
+} from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { relativePathForCopy } from './pathmenu.js';
 import { fileTabPath, tabHtml, tabClosable, defaultFpTab } from './fptabs.js';
@@ -4798,6 +4800,34 @@ function applyComposerRange(input, next, inputType, data) {
   autosize();
 }
 
+/** ClipboardItem 中的受支持图片逐个转成待上传的 File，单张失败不阻断其余。 */
+async function clipboardPasteFiles(plan) {
+  const files = [];
+  const total = plan.images.length;
+  for (let i = 0; i < total; i += 1) {
+    const { item, type } = plan.images[i];
+    try {
+      const blob = await item.getType(type);
+      if (blob) files.push(new File([blob], clipboardImageName(type, i, total), { type }));
+    } catch { /* 单张读取失败时继续处理其他图片 */ }
+  }
+  return files;
+}
+
+/** 从 ClipboardItem 取 text/plain 正文，缺失或读取失败返回空串。 */
+async function clipboardItemText(items) {
+  const source = (items || []).find(
+    (item) => [...(item?.types || [])].some((type) => String(type).toLowerCase() === 'text/plain'),
+  );
+  if (!source) return '';
+  try {
+    const blob = await source.getType('text/plain');
+    return blob ? await blob.text() : '';
+  } catch {
+    return '';
+  }
+}
+
 async function composerEditAction(input, snapshot, action) {
   if (input.disabled || composerSnapshotChanged(input, snapshot)) return;
   restoreComposerSelection(input, snapshot);
@@ -4822,21 +4852,59 @@ async function composerEditAction(input, snapshot, action) {
     return;
   }
 
-  if (action !== 'paste' || typeof navigator.clipboard?.readText !== 'function') {
+  if (action !== 'paste') {
     toast('当前浏览器无法读取剪贴板，请使用 ⌘V / Ctrl+V', 4200);
     return;
   }
-  let inserted;
-  try {
-    inserted = await navigator.clipboard.readText();
-  } catch {
-    toast('无法读取剪贴板，请允许访问后重试或使用 ⌘V / Ctrl+V', 4600);
+  const canReadItems = typeof navigator.clipboard?.read === 'function';
+  const canReadText = typeof navigator.clipboard?.readText === 'function';
+  if (!canReadItems && !canReadText) {
+    toast('当前浏览器无法读取剪贴板，请使用 ⌘V / Ctrl+V', 4200);
     return;
   }
-  if (!inserted) {
-    toast('剪贴板里没有可粘贴的文字');
-    return;
+  let files = [];
+  let inserted = '';
+  if (canReadItems) {
+    let items;
+    try {
+      items = await navigator.clipboard.read();
+    } catch {
+      toast('无法读取剪贴板，请允许访问后重试或使用 ⌘V / Ctrl+V', 4600);
+      return;
+    }
+    const plan = clipboardPastePlan(items);
+    if (!plan.images.length && !plan.text) {
+      toast(plan.unsupported
+        ? '剪贴板里的图片格式不支持（仅支持 PNG/JPEG/GIF/WebP）'
+        : '剪贴板里没有可粘贴的内容');
+      return;
+    }
+    files = await clipboardPasteFiles(plan);
+    if (plan.text) inserted = await clipboardItemText(items);
+    if (!files.length && !inserted) {
+      // 有计划却一张都没读出来，通常是权限或浏览器拒绝，而非剪贴板为空。
+      if (plan.images.length) {
+        toast('无法读取剪贴板，请允许访问后重试或使用 ⌘V / Ctrl+V', 4600);
+      } else {
+        toast('剪贴板里没有可粘贴的内容');
+      }
+      return;
+    }
+    restoreComposerSelection(input, snapshot);
+  } else {
+    try {
+      inserted = await navigator.clipboard.readText();
+    } catch {
+      toast('无法读取剪贴板，请允许访问后重试或使用 ⌘V / Ctrl+V', 4600);
+      return;
+    }
+    if (!inserted) {
+      toast('剪贴板里没有可粘贴的内容');
+      return;
+    }
   }
+  if (files.length) await addFiles(files);
+  if (!inserted) return;
   if (composerSnapshotChanged(input, snapshot)) return;
   restoreComposerSelection(input, snapshot);
   let done = false;
@@ -4857,7 +4925,7 @@ function composerMenuItems(input, snapshot = composerSelection(input)) {
     selectionEnd: snapshot.end,
     readOnly: input.readOnly,
     disabled: input.disabled,
-    canPaste: typeof navigator.clipboard?.readText === 'function',
+    canPaste: typeof navigator.clipboard?.read === 'function' || typeof navigator.clipboard?.readText === 'function',
   });
   return [
     { label: '剪切', disabled: !available.cut, action: () => composerEditAction(input, snapshot, 'cut') },
@@ -7829,6 +7897,7 @@ async function addFiles(files) {
   if (state.images.length + list.length > 6) {
     toast('最多一次附 6 张图片');
   }
+  let dupNotified = false;
   for (const f of list.slice(0, Math.max(0, 6 - state.images.length))) {
     if (f.size > 10 * 1024 * 1024) { toast(`${f.name || '图片'} 超过 10MB，已跳过`); continue; }
     try {
@@ -7841,6 +7910,11 @@ async function addFiles(files) {
       if (res.status === 401) { showFatal('访问令牌已失效，请用新网址重新打开。'); return; }
       const j = await res.json();
       if (!j.ok) { toast(j.error?.message || '上传失败'); continue; }
+      // 服务端按内容哈希落盘：同一张图重复粘贴会拿到相同路径，只保留第一张。
+      if (state.images.some((img) => img.path === j.path)) {
+        if (!dupNotified) { toast('相同图片已在附件中'); dupNotified = true; }
+        continue;
+      }
       state.images.push({ path: j.path, url: j.url, name: (f.name || '粘贴的图片').slice(0, 40) });
       paintAttachments();
     } catch (err) {
