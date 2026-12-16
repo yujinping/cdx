@@ -50,13 +50,10 @@ jobs:
             exit 1
           fi
           first_line="$(sed -n '1s/^# //p' RELEASE_NOTES.md)"
-          case "$first_line" in
-            "$tag — "*) ;;
-            *)
-              echo "release notes title does not start with '$tag — ': $first_line" >&2
-              exit 1
-              ;;
-          esac
+          if [[ "$first_line" != "$tag" ]]; then
+            echo "release notes first line must be '# $tag': $first_line" >&2
+            exit 1
+          fi
       - name: Front-end tests
         run: node --test public/*.test.mjs
       - name: Syntax check
@@ -146,7 +143,6 @@ jobs:
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
-          title="$(sed -n '1s/^# //p' RELEASE_NOTES.md)"
           files=(
             dist/cdx-darwin-amd64
             dist/cdx-darwin-arm64
@@ -158,7 +154,7 @@ jobs:
             gh release create "$tag" "${files[@]}" \
               --verify-tag \
               --draft \
-              --title "$title" \
+              --title "$tag" \
               --notes-file RELEASE_NOTES.md
             gh release edit "$tag" --draft=false
           else
