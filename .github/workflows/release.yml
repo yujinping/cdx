@@ -1,0 +1,170 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已存在的版本 tag，例如 v0.16.8"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify tag, version, and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid release tag: $tag" >&2
+            exit 1
+          fi
+          actual="$(sed -n 's/^var Version = "\([^"]*\)"$/\1/p' internal/version/version.go)"
+          expected="${tag#v}"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "version mismatch: tag=$tag internal/version=$actual" >&2
+            exit 1
+          fi
+          first_line="$(sed -n '1s/^# //p' RELEASE_NOTES.md)"
+          case "$first_line" in
+            "$tag — "*) ;;
+            *)
+              echo "release notes title does not start with '$tag — ': $first_line" >&2
+              exit 1
+              ;;
+          esac
+      - name: Front-end tests
+        run: node --test public/*.test.mjs
+      - name: Syntax check
+        run: node --check public/app.js
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test ./...
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goos: darwin
+            goarch: amd64
+            asset: cdx-darwin-amd64
+          - goos: darwin
+            goarch: arm64
+            asset: cdx-darwin-arm64
+          - goos: linux
+            goarch: amd64
+            asset: cdx-linux-amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build ${{ matrix.asset }}
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -o "dist/${{ matrix.asset }}" ./cmd/cdx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs:
+      - verify
+      - build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: cdx-*
+          merge-multiple: true
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          assets=(
+            cdx-darwin-amd64
+            cdx-darwin-arm64
+            cdx-linux-amd64
+          )
+          for asset in "${assets[@]}"; do
+            test -s "dist/$asset"
+          done
+          (
+            cd dist
+            sha256sum "${assets[@]}" | sort -k2 > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          title="$(sed -n '1s/^# //p' RELEASE_NOTES.md)"
+          files=(
+            dist/cdx-darwin-amd64
+            dist/cdx-darwin-arm64
+            dist/cdx-linux-amd64
+            dist/SHA256SUMS
+          )
+          draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
+          if [[ -z "$draft" ]]; then
+            gh release create "$tag" "${files[@]}" \
+              --verify-tag \
+              --draft \
+              --title "$title" \
+              --notes-file RELEASE_NOTES.md
+            gh release edit "$tag" --draft=false
+          else
+            gh release upload "$tag" "${files[@]}" --clobber
+            if [[ "$draft" == "true" ]]; then
+              gh release edit "$tag" --draft=false
+            fi
+          fi
+          gh release view "$tag" --json url,assets -q '{url: .url, assets: [.assets[].name]}'
