@@ -678,9 +678,11 @@ func DetectEditor() string {
 
 // OpenerInfo describes an external application the UI can offer.
 type OpenerInfo struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Available bool   `json:"available"`
+	ID             string `json:"id"`
+	Label          string `json:"label"`
+	Available      bool   `json:"available"`
+	Kind           string `json:"kind,omitempty"`
+	DefaultBrowser bool   `json:"defaultBrowser,omitempty"`
 }
 
 var openerLabels = map[string]string{
@@ -705,8 +707,9 @@ func AvailableOpeners() []OpenerInfo {
 			_, err := exec.LookPath(id)
 			available = err == nil
 		}
-		out = append(out, OpenerInfo{ID: id, Label: openerLabels[id], Available: available})
+		out = append(out, OpenerInfo{ID: id, Label: openerLabels[id], Available: available, Kind: "general"})
 	}
+	out = append(out, browserCatalogEntries()...)
 	return out
 }
 

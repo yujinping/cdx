@@ -1,6 +1,11 @@
 // 侧栏「视图选项」菜单：分组标题 + 单选 + 动作项。
 // 只拼 HTML / 做排序，不碰 DOM，方便 node --test 直接跑。
 
+import {
+  normalizeWorkspaceSessionLimit,
+  WORKSPACE_SESSION_LIMIT_COUNTS,
+} from './threadwindow.js';
+
 const svg = (body, extra = '') =>
   `<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" ${extra}>${body}</svg>`;
 
@@ -27,16 +32,48 @@ function actionItem({ act, label, icon }) {
   </button>`;
 }
 
+function submenuItem({ act, label, icon }) {
+  return `<button type="button" class="ws-menu-item" role="menuitem" data-act="${act}" aria-haspopup="menu">
+    <span class="ws-menu-ico" aria-hidden="true">${icon}</span>
+    <span class="ws-menu-label">${label}</span>
+    <span class="ws-menu-more" aria-hidden="true">›</span>
+  </button>`;
+}
+
+function countItem({ value, checked }) {
+  return `<button type="button" class="ws-menu-item" role="menuitemradio" data-act="session-limit-count" data-value="${value}" aria-checked="${checked ? 'true' : 'false'}">
+    <span class="ws-menu-num" aria-hidden="true">${value}</span>
+    <span class="ws-menu-label">${value} 条</span>
+    <span class="ws-menu-check" aria-hidden="true">✓</span>
+  </button>`;
+}
+
 /**
  * 视图选项菜单的完整 HTML。
- * @param {{sort?:'updated'|'name', archived?:boolean, view?:'workspace'|'tree'|'attention'}} opts
+ * @param {{sort?:'updated'|'name', archived?:boolean, view?:'workspace'|'tree'|'attention', sessionLimit?:{enabled?:boolean,count?:number}, sessionLimitPanel?:boolean}} opts
  */
-export function menuHtml({ sort = 'updated', archived = false, view = 'tree' } = {}) {
+export function menuHtml({ sort = 'updated', archived = false, view = 'tree', sessionLimit, sessionLimitPanel = false } = {}) {
+  const limit = normalizeWorkspaceSessionLimit(sessionLimit);
+  if (sessionLimitPanel) {
+    return [
+      '<div class="ws-menu-head">每个工作区显示数量</div>',
+      ...WORKSPACE_SESSION_LIMIT_COUNTS.map((value) => countItem({ value, checked: limit.count === value })),
+      '<div class="ws-menu-sep" role="separator"></div>',
+      actionItem({ act: 'session-limit-disable', label: '关闭上限', icon: WORKSPACE }),
+    ].join('\n');
+  }
   return [
     '<div class="ws-menu-head">显示方式</div>',
     radioItem({ act: 'view', value: 'workspace', label: '按工作区', icon: WORKSPACE, checked: view === 'workspace' }),
     radioItem({ act: 'view', value: 'tree', label: '按工作区树', icon: TREE, checked: view === 'tree' }),
     radioItem({ act: 'view', value: 'attention', label: '关注', icon: ATTENTION, checked: view === 'attention' }),
+    '<div class="ws-menu-sep" role="separator"></div>',
+    '<div class="ws-menu-head">每个工作区会话上限</div>',
+    submenuItem({
+      act: 'session-limit-open',
+      label: limit.enabled ? `已启用 · ${limit.count} 条` : '启用上限',
+      icon: WORKSPACE,
+    }),
     '<div class="ws-menu-sep" role="separator"></div>',
     '<div class="ws-menu-head">排序方式</div>',
     radioItem({ act: 'sort', value: 'updated', label: '最近更新', icon: CLOCK, checked: sort !== 'name' }),

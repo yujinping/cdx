@@ -47,6 +47,7 @@ import {
   READ_LIMIT_OPTIONS, trimReadQueue,
 } from './attentionview.js';
 import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from './wstree.js';
+import { normalizeWorkspaceSessionLimit, workspaceSessionCount, workspaceThreadView } from './threadwindow.js';
 import { rowCenterCss, localRowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
@@ -54,6 +55,8 @@ import {
   normalizeArtifactPath, snapshotGitFiles, diffGitArtifacts, mergeArtifacts,
   sortArtifactsForDock, pushArtifactTurn, parseArtifactTurns,
 } from './artifacts.js';
+import { createArtifactTracker } from './artifacttracker.js';
+import { compatibleOpeners, currentOpener as resolveCurrentOpener, openerKind } from './openers.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -223,6 +226,7 @@ const state = {
   sort: LS.get('sort', '') === 'name' ? 'name' : 'updated',
   // 左栏工作区显示方式：workspace（扁平）/ tree（按路径成树）/ attention（关注）。
   viewMode: savedViewMode(),
+  sessionLimit: normalizeWorkspaceSessionLimit(LS.get('ws-session-limit', null)),
 };
 
 const openState = new Map();
@@ -235,6 +239,10 @@ const artifactCache = new Map();     // turnId -> { version, value: { list, cand
 const relinkTimers = new Map();      // turnId -> timeout id（合并同 turn 的多次更新）
 const unpreviewable = new Set();     // 右栏曾判定无法预览的绝对路径
 let artifactVersion = 0;
+const liveArtifacts = createArtifactTracker();
+let pendingArtifactBaseline = null;
+let artifactGitBusy = false;
+let artifactGitQueued = false;
 /* 明确文件候选的服务端确认缓存：cwd\0原文路径 -> { abs, rel } | null。 */
 const fileRefCache = new Map();
 let fileLinkSeq = 0;
@@ -1209,7 +1217,9 @@ function onNotification(method, p, tid) {
         state.running = true;
         state.turnStartedAt = Date.now();
         scheduleActivityLayout();
-        startArtifactTurn(state.turnId);
+        const prepared = pendingArtifactBaseline;
+        pendingArtifactBaseline = null;
+        startArtifactTurn(state.turnId, prepared?.threadId === state.threadId ? prepared.baseline : null);
         beginTurnUsage();
         paintStats();
         updateStatus();
@@ -1254,6 +1264,9 @@ function onNotification(method, p, tid) {
     case 'item/completed':
       if (current) {
         upsertItem(p.item, { final: true, turnId: p.turnId });
+        if (['commandExecution', 'mcpToolCall', 'dynamicToolCall'].includes(p.item?.type)) {
+          scheduleArtifactGitRefresh();
+        }
       }
       break;
     case 'item/agentMessage/delta':
@@ -1526,16 +1539,24 @@ function threadGroups() {
   const byTime = [...state.threads].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   for (const t of byTime) add(t.cwd);
 
-  return paths.map((p) => ({
-    path: p,
-    pinned: savedByPath.get(p)?.pinned === true,
-    exists: workspaceExists(p),
-    threads: orderThreads(
-      state.threads.filter((t) => (t.cwd || '') === p),
-      state.sort,
-      threadLabel,
-    ),
-  }));
+  return paths.map((p) => {
+    const candidates = state.threads.filter((t) => (t.cwd || '') === p);
+    const view = workspaceThreadView(candidates, {
+      limit: state.sessionLimit,
+      sort: state.sort,
+      currentId: state.threadId,
+      labelOf: threadLabel,
+    });
+    return {
+      path: p,
+      pinned: savedByPath.get(p)?.pinned === true,
+      exists: workspaceExists(p),
+      threads: view.threads,
+      total: view.total,
+      candidateTotal: view.total,
+      allThreads: orderThreads(candidates, state.sort, threadLabel),
+    };
+  });
 }
 
 function threadLabel(t) {
@@ -1638,7 +1659,7 @@ function attentionItemHtml(item) {
 
 function paintAttentionView(box) {
   wsTree = [];
-  const threads = threadGroups().flatMap((g) => g.threads);
+  const threads = threadGroups().flatMap((g) => g.allThreads);
   const groups = attentionGroups({
     threads,
     meta: state.threadMeta,
@@ -1668,6 +1689,7 @@ function wsNodeHtml(node, depth) {
   const pin = node.pinned
     ? `<span class="ws-pin" title="已置顶" aria-label="已置顶">${WS_PIN_SVG}</span>`
     : '';
+  const count = workspaceSessionCount(node);
   const items = node.threads.map((t) => {
     const meta = state.threadMeta[t.id] || {};
     const unread = meta.unread && t.id !== state.threadId;
@@ -1693,7 +1715,7 @@ function wsNodeHtml(node, depth) {
         ${folder}
         ${pin}
         <span class="ws-name">${esc(baseName(node.path))}</span>
-        <span class="ws-meta">${node.total}</span>
+        <span class="ws-meta"${count.title ? ` title="${esc(count.title)}"` : ''}>${esc(count.label)}</span>
         <span class="ws-acts">
           <button class="mini ws-menu-btn" data-act="ws-menu" data-path="${esc(node.path)}" title="工作区操作" aria-label="工作区操作" aria-haspopup="menu" aria-expanded="false">⋯</button>
           <button class="mini" data-act="new-in" data-path="${esc(node.path)}" title="在此目录新建会话" aria-label="在此目录新建会话">＋</button>
@@ -1892,6 +1914,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   const st = thread.status || {};
   state.running = st.type === 'active';
   state.awaiting = (st.activeFlags || []).some((f) => f === 'waitingOnApproval' || f === 'waitingOnUserInput');
+  scheduleArtifactGitRefresh();
   const targetMeta = metaOf(id);
   const wasUnread = targetMeta.unread;
   targetMeta.unread = false;
@@ -2178,8 +2201,13 @@ function fileIconParts(name) {
 }
 
 function openerLabel(id) {
-  const hit = openerCatalog().find((o) => o.id === id);
+  const list = Array.isArray(state.boot?.openers) && state.boot.openers.length ? state.boot.openers : OPENER_FALLBACK;
+  const hit = [...list, ...OPENER_FALLBACK].find((o) => o.id === id);
   return hit?.label || id;
+}
+
+function openerMenuLabel(opener) {
+  return opener?.defaultBrowser ? `${opener.label} · 系统默认` : (opener?.label || '');
 }
 
 function revealLabel() {
@@ -2243,7 +2271,7 @@ document.addEventListener('error', (ev) => {
   const span = document.createElement('span');
   span.className = 'opener-ico fallback';
   span.title = openerLabel(id);
-  span.textContent = (openerLabel(id) || '?').slice(0, 1);
+  span.innerHTML = SVG_OPEN_OTHER;
   img.replaceWith(span);
 }, true);
 
@@ -2320,50 +2348,56 @@ async function openWith(file, app, line = 1) {
   try {
     const j = await api('/api/open', { path: file, line: Number(line) || 1, app });
     if (!j.ok) throw new Error(j.error?.message || '打开失败');
-    if (app) LS.set('opener', app);
+    return true;
   } catch (err) {
     toast(err.message || '打开失败');
+    return false;
+  }
+}
+
+async function chooseOpener(file, app, line = 1) {
+  if (!(await openWith(file, app, line))) return;
+  try {
+    const automatic = openerCatalog(file).some((o) => o.id === app && o.defaultBrowser);
+    const j = await api('/api/openers/default', { kind: openerKind(file), id: automatic ? '' : app });
+    if (!j.ok) throw new Error(j.error?.message || '保存默认打开方式失败');
+    if (state.boot) state.boot.openPreferences = j.preferences || state.boot.openPreferences;
+    toast('已设为默认打开方式', 1800);
+  } catch (err) {
+    toast(err.message || '保存默认打开方式失败');
   }
 }
 
 const OPENER_FALLBACK = [
-  { id: 'zed', label: 'Zed', available: true },
-  { id: 'code', label: 'VS Code', available: true },
-  { id: 'cursor', label: 'Cursor', available: true },
-  { id: 'finder', label: 'Finder', available: true },
-  { id: 'default', label: '系统默认应用', available: true },
+  { id: 'zed', label: 'Zed', available: true, kind: 'general' },
+  { id: 'code', label: 'VS Code', available: true, kind: 'general' },
+  { id: 'cursor', label: 'Cursor', available: true, kind: 'general' },
+  { id: 'finder', label: 'Finder', available: true, kind: 'general' },
+  { id: 'default', label: '系统默认应用', available: true, kind: 'general' },
 ];
 
-function openerCatalog() {
-  const list = Array.isArray(state.boot?.openers) && state.boot.openers.length
-    ? state.boot.openers
-    : OPENER_FALLBACK;
-  const available = list.filter((o) => o.available !== false);
-  return available.length ? available : OPENER_FALLBACK;
+function openerCatalog(file = '') {
+  const list = Array.isArray(state.boot?.openers) && state.boot.openers.length ? state.boot.openers : OPENER_FALLBACK;
+  return compatibleOpeners(list, file);
 }
 
-function currentOpener() {
-  const list = openerCatalog();
-  const saved = LS.get('opener', '');
-  if (saved && list.some((o) => o.id === saved)) return saved;
-  const preferred = state.boot?.defaultOpener;
-  if (preferred && list.some((o) => o.id === preferred)) return preferred;
-  return list[0]?.id || 'default';
+function currentOpener(file = '') {
+  return resolveCurrentOpener(file, state.boot?.openers || OPENER_FALLBACK, state.boot?.openPreferences || {}, state.boot?.defaultOpener || '');
 }
 
 function editorMenuItems(file, line = 1) {
-  const current = currentOpener();
-  return openerCatalog().map((o) => ({
-    label: o.label,
+  const current = currentOpener(file);
+  return openerCatalog(file).map((o) => ({
+    label: openerMenuLabel(o),
     icon: openerIcon(o.id),
     checked: o.id === current,
-    action: () => openWith(file, o.id, line),
+    action: () => chooseOpener(file, o.id, line),
   }));
 }
 
 function fileMenuItems(file) {
   const rel = relToRoot(file);
-  const current = currentOpener();
+  const current = currentOpener(file);
   return [
     { label: '添加到会话', action: () => insertMention(rel) },
     { sep: true },
@@ -2371,11 +2405,11 @@ function fileMenuItems(file) {
       label: '打开文件',
       icon: openerIcon(current),
       action: () => openWith(file, current),
-      submenu: openerCatalog().map((o) => ({
-        label: o.label,
+      submenu: openerCatalog(file).map((o) => ({
+        label: openerMenuLabel(o),
         icon: openerIcon(o.id),
         checked: o.id === current,
-        action: () => openWith(file, o.id),
+        action: () => chooseOpener(file, o.id),
       })),
     },
     ...pathMenuItems(file),
@@ -2692,7 +2726,7 @@ function initFileTree() {
       }));
       return;
     }
-    const link = e.target.closest('a.fileref, a.artifact-ref, .fileref-editor');
+    const link = e.target.closest('a.fileref, a.artifact-ref, .fileref-openers');
     if (link && link.dataset.path) {
       e.preventDefault();
       openCtxMenuAtEvent(e, link, fileMenuItems(link.dataset.path));
@@ -2818,8 +2852,15 @@ function initFileTree() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#ctx-menu')) hideCtxMenu();
   });
-  // 编辑器图标：弹出与文件右键「打开文件」同源的编辑器菜单；右栏错误页仍用「打开方式」。
+  // 主图标直接外部打开；箭头只弹同源的打开方式菜单。
   document.addEventListener('click', (e) => {
+    const openBtn = e.target.closest('.fileref-open');
+    if (openBtn && openBtn.dataset.path) {
+      e.preventDefault();
+      e.stopPropagation();
+      openWith(openBtn.dataset.path, currentOpener(openBtn.dataset.path), Number(openBtn.dataset.line) || 1);
+      return;
+    }
     const editorBtn = e.target.closest('.fileref-editor');
     if (editorBtn && editorBtn.dataset.path) {
       e.preventDefault();
@@ -4846,7 +4887,7 @@ function artifactsForTurn(turnId) {
     const norm = normalizeArtifactPath(abs, state.cwd);
     if (norm) fromGit.push({ ...norm, kind: 'add', src: 'git' });
   }
-  const merged = mergeArtifacts(list, fromGit);
+  const merged = mergeArtifacts(mergeArtifacts(list, fromGit), liveArtifacts.list(key));
   const value = { list: merged, candidates: artifactCandidates(merged) };
   artifactCache.set(key, { version: artifactVersion, value });
   return value;
@@ -4944,32 +4985,78 @@ function loadArtifactTurns(id, { paint = true } = {}) {
   if (paint) refreshArtifacts();
 }
 
-/** 回合开始：拍 S0。失败（非 git 仓库 / 未装 git）就整轮退回 fileChange。 */
-function startArtifactTurn(turnId) {
-  const cwd = state.cwd;
-  if (!turnId || !cwd) { artDock.job = null; return; }
-  const p = api('/api/git/status?cwd=' + encodeURIComponent(cwd))
-    .then((j) => snapshotGitFiles(j))
-    .catch(() => null);
-  artDock.job = { turnId, cwd, p };
+async function readGitSnapshot(cwd) {
+  if (!cwd) return null;
+  let timer = null;
+  try {
+    const payload = await Promise.race([
+      api('/api/git/status?cwd=' + encodeURIComponent(cwd)),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 3000); }),
+    ]);
+    return snapshotGitFiles(payload);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
-/** 回合结束：用 S1 差分出产物，写坞 + 持久化。没有本回合的 S0 就跳过 git 来源。 */
+/** 提交前拍好的 S0 随 turn/started 交给当前回合；不能可靠取得时只退回 fileChange。 */
+function startArtifactTurn(turnId, baseline = null) {
+  const cwd = state.cwd;
+  if (!turnId || !cwd) { artDock.job = null; return; }
+  const token = liveArtifacts.start({ threadId: state.threadId, turnId, cwd, baseline });
+  artDock.job = { turnId, cwd, baseline, token };
+}
+
+function paintLiveArtifacts(turnId) {
+  artifactVersion++;
+  artifactCache.delete(turnId);
+  scheduleRelinkTurnArtifacts(turnId);
+  refreshArtifacts();
+}
+
+/** 只由工具完成和恢复可见触发；请求串行，期间的完成事件合并成下一次。 */
+function scheduleArtifactGitRefresh() {
+  const current = liveArtifacts.current();
+  if (!current || current.finalized || !current.hasBaseline || !state.running
+    || current.threadId !== state.threadId || current.turnId !== state.turnId) return;
+  if (document.hidden || artifactGitBusy) {
+    artifactGitQueued = true;
+    return;
+  }
+  artifactGitBusy = true;
+  artifactGitQueued = false;
+  void (async () => {
+    do {
+      artifactGitQueued = false;
+      const target = liveArtifacts.current();
+      if (!target || target.finalized || !target.hasBaseline || !state.running) break;
+      const snapshot = await readGitSnapshot(target.cwd);
+      if (snapshot && liveArtifacts.apply(target.token, snapshot)) paintLiveArtifacts(target.turnId);
+    } while (artifactGitQueued);
+  })().finally(() => {
+    artifactGitBusy = false;
+    if (artifactGitQueued && !document.hidden) scheduleArtifactGitRefresh();
+  });
+}
+
+/** 回合结束：用 S1 与提交前的 S0 对账；失败时保留运行中已经确认的视图。 */
 async function finishArtifactTurn(turnId) {
   const job = artDock.job;
   const owner = artDock.threadId;
   if (!turnId || !job || job.turnId !== turnId || job.cwd !== state.cwd) return;
   artDock.job = null;
-  const before = await job.p;
-  if (!before) return;
-  let after = null;
-  try {
-    after = snapshotGitFiles(await api('/api/git/status?cwd=' + encodeURIComponent(state.cwd)));
-  } catch { after = null; }
+  if (!job.baseline) return;
+  const after = await readGitSnapshot(job.cwd);
   if (!after) return;
   if (artDock.threadId !== owner) return; // 期间切换了会话，丢弃这次结果
-  const produced = diffGitArtifacts(before, after, state.cwd);
-  if (!produced.length) return; // 本轮没有新产物：坞保持上一轮内容（规格 §3.1）
+  const finalizedLive = liveArtifacts.finish(job.token, after);
+  const produced = diffGitArtifacts(job.baseline, after, job.cwd);
+  if (!produced.length) {
+    if (finalizedLive) paintLiveArtifacts(turnId);
+    return; // 本轮没有新产物：坞保持上一轮内容（规格 §3.1）
+  }
   artDock.turns = pushArtifactTurn(artDock.turns, {
     turnId, at: Date.now(), paths: produced.map((a) => a.abs),
   });
@@ -4979,6 +5066,10 @@ async function finishArtifactTurn(turnId) {
   scheduleRelinkTurnArtifacts(turnId);
   refreshArtifacts();
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) scheduleArtifactGitRefresh();
+});
 
 /** 会话内的回合顺序（1-based 轮次只在能对上时显示）。 */
 function turnOrdinals() {
@@ -5031,6 +5122,7 @@ function artifactCardHtml(a) {
       <span class="fp-icon ap-icon" style="color:${esc(icon.color)}" aria-hidden="true">${icon.html}</span>
       <span class="ap-row-name">${esc(name)}</span>
     </button>
+    ${openerControlHtml(a.abs, null, name)}
     <button type="button" class="ap-menu-btn mini" title="文件操作" aria-label="${esc('文件操作：' + name)}" aria-haspopup="menu" aria-expanded="false">⋯</button>
   </div>`;
 }
@@ -5094,6 +5186,20 @@ function bindArtifactView() {
   const box = $('#artifact-view');
   if (!box) return;
   box.addEventListener('click', (e) => {
+    const direct = e.target.closest('.fileref-open');
+    if (direct) {
+      e.stopPropagation();
+      openWith(direct.dataset.path, currentOpener(direct.dataset.path));
+      return;
+    }
+    const chooser = e.target.closest('.fileref-editor');
+    if (chooser) {
+      e.stopPropagation();
+      const rect = chooser.getBoundingClientRect();
+      chooser.setAttribute('aria-expanded', 'true');
+      openCtxMenu(rect.left, rect.bottom + 4, editorMenuItems(chooser.dataset.path));
+      return;
+    }
     const menu = e.target.closest('.ap-menu-btn');
     if (menu) {
       e.stopPropagation();
@@ -5115,22 +5221,23 @@ function bindArtifactView() {
   });
 }
 
-/** 链接旁中性的「用其他应用打开」图标；点击只开编辑器菜单。 */
+/** 链接旁的两个独立动作：主图标直接打开，菜单按钮只选默认应用。 */
 const SVG_OPEN_OTHER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 7.8 8.2M12 9.5v3.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V4.8a.8.8 0 0 1 .8-.8h3.2"/></svg>';
 
+function openerControlHtml(path, line, label) {
+  const current = currentOpener(path);
+  const name = label || fileBaseName(path);
+  const lineAttr = line != null ? ` data-line="${Number(line)}"` : '';
+  return `<span class="fileref-openers" data-copy-skip="1" data-path="${esc(path)}"${lineAttr}>
+    <button type="button" class="fileref-open" data-path="${esc(path)}"${lineAttr} title="${esc(`用 ${openerLabel(current)} 打开 ${name}`)}" aria-label="${esc(`用 ${openerLabel(current)} 打开 ${name}`)}">${openerIcon(current)}</button>
+    <button type="button" class="fileref-editor" data-path="${esc(path)}"${lineAttr} title="选择默认打开方式" aria-label="${esc(`选择 ${name} 的默认打开方式`)}" aria-haspopup="menu" aria-expanded="false">${SVG_OPEN_OTHER}</button>
+  </span>`;
+}
+
 function createFileEditorButton(path, line, label) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'fileref-editor';
-  b.dataset.path = path;
-  if (line != null) b.dataset.line = String(line);
-  b.dataset.copySkip = '1';
-  b.title = '用其他应用打开';
-  b.setAttribute('aria-label', `用其他应用打开 ${label || fileBaseName(path)}`);
-  b.setAttribute('aria-haspopup', 'menu');
-  b.setAttribute('aria-expanded', 'false');
-  b.innerHTML = SVG_OPEN_OTHER;
-  return b;
+  const host = document.createElement('span');
+  host.innerHTML = openerControlHtml(path, line, label);
+  return host.firstElementChild;
 }
 
 function makeFileRefAnchor(file, label) {
@@ -5176,7 +5283,7 @@ function collectFileRefOccurrences(root, artCandidates) {
     acceptNode(node) {
       const parent = node.parentElement;
       if (!parent) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('pre, code, a, button, .code-block-inner, .diff, .cmd-card, .artifact-openwith, .fileref-editor, .think-block, .reason-text')) {
+      if (parent.closest('pre, code, a, button, .code-block-inner, .diff, .cmd-card, .artifact-openwith, .fileref-openers, .think-block, .reason-text')) {
         return NodeFilter.FILTER_REJECT;
       }
       return NodeFilter.FILTER_ACCEPT;
@@ -7932,6 +8039,10 @@ async function startTurn(msg) {
       sandboxPolicy: settings.sandboxPolicy,
       effort: settings.effort,
     };
+    const baseline = await readGitSnapshot(settings.cwd || state.cwd);
+    pendingArtifactBaseline = baseline && state.threadId
+      ? { threadId: state.threadId, baseline }
+      : null;
     let res;
     try {
       res = await rpc('turn/start', turnParams);
@@ -7947,6 +8058,7 @@ async function startTurn(msg) {
     state.turnId = res?.turn?.id || state.turnId;
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
+    pendingArtifactBaseline = null;
     state.running = false;
     state.turnStartedAt = 0;
     scheduleActivityLayout();
@@ -8679,15 +8791,27 @@ function initViewMenu() {
   if (!btn || !menu) return;
   const items = () => [...menu.querySelectorAll('.ws-menu-item')];
   const paintTrigger = () => btn.classList.toggle('active', !!state.archivedView);
+  let limitPanel = false;
+  const renderMenu = () => {
+    menu.innerHTML = menuHtml({
+      sort: state.sort,
+      archived: state.archivedView,
+      view: state.viewMode,
+      sessionLimit: state.sessionLimit,
+      sessionLimitPanel: limitPanel,
+    });
+  };
   const close = ({ focus = false } = {}) => {
     if (menu.hidden) return;
+    limitPanel = false;
     menu.hidden = true;
     btn.classList.remove('open');
     btn.setAttribute('aria-expanded', 'false');
     if (focus) btn.focus();
   };
   const open = () => {
-    menu.innerHTML = menuHtml({ sort: state.sort, archived: state.archivedView, view: state.viewMode });
+    limitPanel = false;
+    renderMenu();
     menu.hidden = false;
     btn.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
@@ -8708,9 +8832,39 @@ function initViewMenu() {
     }
   });
   menu.addEventListener('click', (e) => {
+    e.stopPropagation();
     const item = e.target.closest('.ws-menu-item');
     if (!item) return;
     const act = item.dataset.act;
+    if (act === 'session-limit-open') {
+      if (!state.sessionLimit.enabled) {
+        state.sessionLimit = normalizeWorkspaceSessionLimit({ ...state.sessionLimit, enabled: true });
+        LS.set('ws-session-limit', state.sessionLimit);
+        paintWorkspaces();
+      }
+      limitPanel = true;
+      renderMenu();
+      menu.scrollTop = 0;
+      menu.querySelector('[aria-checked="true"]')?.focus();
+      return;
+    }
+    if (act === 'session-limit-count') {
+      state.sessionLimit = normalizeWorkspaceSessionLimit({
+        ...state.sessionLimit,
+        count: Number(item.dataset.value),
+      });
+      LS.set('ws-session-limit', state.sessionLimit);
+      close({ focus: true });
+      paintWorkspaces();
+      return;
+    }
+    if (act === 'session-limit-disable') {
+      state.sessionLimit = normalizeWorkspaceSessionLimit({ ...state.sessionLimit, enabled: false });
+      LS.set('ws-session-limit', state.sessionLimit);
+      close({ focus: true });
+      paintWorkspaces();
+      return;
+    }
     if (act === 'view') {
       const v = item.dataset.value;
       state.viewMode = v === 'workspace' || v === 'attention' ? v : 'tree';
@@ -8900,7 +9054,7 @@ function wireUI() {
   });
   $('#fp-view-open')?.addEventListener('click', () => {
     const tab = fpActiveTab();
-    if (tab?.kind === 'view') openWith(tab.path, currentOpener(), tab._line || 1);
+    if (tab?.kind === 'view') openWith(tab.path, currentOpener(tab.path), tab._line || 1);
   });
   const copyCwd = () => {
     const p = fp.root || state.cwd;

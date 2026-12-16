@@ -300,6 +300,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAppIcon(w, r)
 	case r.Method == http.MethodPost && p == "/api/open":
 		s.handleOpen(w, r)
+	case r.Method == http.MethodPost && p == "/api/openers/default":
+		s.handleOpenPreference(w, r)
 	case r.Method == http.MethodPost && p == "/api/reveal":
 		s.handleReveal(w, r)
 	case r.Method == http.MethodGet && p == "/api/image":
@@ -611,6 +613,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"uploads":            true,
 		"openers":            AvailableOpeners(),
 		"defaultOpener":      DefaultOpener(),
+		"openPreferences":    s.store.LoadOpenPreferences(),
 	})
 }
 
@@ -1455,7 +1458,23 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	app := strings.TrimSpace(str(body["app"]))
 	var command string
 	var args []string
-	if app != "" {
+	if strings.HasPrefix(app, "browser-") {
+		entryInfo := OpenerInfo{Kind: "browser"}
+		if !openerCompatibleWithFile(entryInfo, file) {
+			fail(w, 400, "浏览器只能打开 HTML 文件")
+			return
+		}
+		entry, ok := findBrowser(app)
+		if !ok {
+			fail(w, 409, "该浏览器已不可用，请刷新页面后重试")
+			return
+		}
+		command, args, err = browserLaunch(entry, file)
+		if err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+	} else if app != "" {
 		spec, ok := Openers[app]
 		if !ok {
 			fail(w, 400, "不支持的应用："+app)
@@ -1488,6 +1507,47 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.Audit("file.open", map[string]any{"path": file, "line": line, "app": firstNonNilStr(app, s.store.Editor, "default")})
 	sendJSON(w, 200, map[string]any{"ok": true, "path": file, "line": line, "editor": firstNonNilStr(app, s.store.Editor, "default")})
+}
+
+func (s *Server) handleOpenPreference(w http.ResponseWriter, r *http.Request) {
+	body, err := readJSONBody(r, 1<<20)
+	if err != nil {
+		fail(w, statusOf(err), err.Error())
+		return
+	}
+	kind := strings.TrimSpace(str(body["kind"]))
+	id := strings.TrimSpace(str(body["id"]))
+	if kind != "html" && kind != "files" {
+		fail(w, 400, "不支持的文件类型")
+		return
+	}
+	if id == "" {
+		if err := s.store.SaveOpenPreference(kind, ""); err != nil {
+			fail(w, 500, "保存默认打开方式失败："+err.Error())
+			return
+		}
+		sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.store.LoadOpenPreferences()})
+		return
+	}
+	found := false
+	for _, opener := range AvailableOpeners() {
+		if opener.ID != id || !opener.Available {
+			continue
+		}
+		if openerCompatibleWithKind(opener, kind) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fail(w, 409, "该应用不适用于这类文件")
+		return
+	}
+	if err := s.store.SaveOpenPreference(kind, id); err != nil {
+		fail(w, 500, "保存默认打开方式失败："+err.Error())
+		return
+	}
+	sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.store.LoadOpenPreferences()})
 }
 
 // handleReveal reveals a file or directory in the OS file manager.

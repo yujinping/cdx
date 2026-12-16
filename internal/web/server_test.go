@@ -457,7 +457,7 @@ func TestBootstrapAndThreads(t *testing.T) {
 		t.Fatalf("hidden model leaked: %#v", b["models"])
 	}
 	openers, _ := b["openers"].([]any)
-	if len(openers) != 5 {
+	if len(openers) < 5 {
 		t.Fatalf("openers = %#v", b["openers"])
 	}
 	if b["defaultOpener"] == "" {

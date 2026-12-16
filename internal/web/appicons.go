@@ -49,7 +49,15 @@ func appIconFor(id string) ([]byte, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	sources, ok := appIconSources[id]
 	if !ok {
-		return nil, os.ErrNotExist
+		if strings.HasPrefix(id, "browser-") {
+			entry, found := findBrowser(id)
+			if !found || entry.IconSource == "" {
+				return nil, os.ErrNotExist
+			}
+			sources = []string{entry.IconSource}
+		} else {
+			return nil, os.ErrNotExist
+		}
 	}
 	appIconMu.Lock()
 	defer appIconMu.Unlock()

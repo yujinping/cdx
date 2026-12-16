@@ -55,5 +55,6 @@ test('即使列表重复包含同 id，也只留下一个合并后的会话', ()
 
 test('工作区列表把当前排序方式交给统一排序器', () => {
   const js = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  assert.match(js, /threads:\s*orderThreads\([\s\S]*?state\.sort,[\s\S]*?threadLabel/);
+  assert.match(js, /workspaceThreadView\(candidates,\s*\{[\s\S]*?sort: state\.sort,[\s\S]*?labelOf: threadLabel/);
+  assert.match(js, /allThreads:\s*orderThreads\(candidates, state\.sort, threadLabel\)/);
 });

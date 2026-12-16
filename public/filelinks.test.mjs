@@ -64,17 +64,24 @@ test('前端批量请求解析结果并只在确认后给路径加链接和编�
   assert.match(css, /\.fileref-editor\s*\{/);
 });
 
-test('已确认链接与编辑器按钮是两个独立控件，图标菜单复用文件打开应用清单', async () => {
+test('已确认链接提供直接打开与默认应用菜单两个独立控件', async () => {
   const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   const css = await readFile(new URL('./style.css', import.meta.url), 'utf8');
   assert.match(js, /function openWith\(file, app, line = 1\)/);
-  assert.match(js, /function editorMenuItems\(file, line = 1\)[\s\S]*openerCatalog\(\)\.map[\s\S]*openWith\(file, o\.id, line\)/);
+  assert.match(js, /function chooseOpener\(file, app, line = 1\)/);
+  assert.match(js, /function editorMenuItems\(file, line = 1\)[\s\S]*openerCatalog\(file\)\.map[\s\S]*chooseOpener\(file, o\.id, line\)/);
   assert.match(js, /function createFileEditorButton\(path, line, label\)/);
-  assert.match(js, /aria-haspopup', 'menu'/);
-  assert.match(js, /aria-label', `用其他应用打开/);
+  assert.match(js, /class="fileref-open"/);
+  assert.match(js, /aria-haspopup="menu"/);
+  assert.match(js, /选择 .*默认打开方式/);
   assert.match(js, /openCtxMenu\(rect\.left, rect\.bottom \+ 4, editorMenuItems\(/);
-  assert.match(css, /\.fileref-editor svg\s*\{/);
-  assert.match(css, /@media \(max-width: 820px\), \(pointer: coarse\) \{[\s\S]*\.fileref-editor\s*\{[\s\S]*width:\s*32px/);
+  assert.match(css, /\.fileref-open,\s*\n\.fileref-editor\s*\{/);
+  assert.match(css, /@media \(max-width: 820px\), \(pointer: coarse\) \{[\s\S]*\.fileref-open, \.fileref-editor\s*\{[\s\S]*width:\s*32px/);
+});
+
+test('打开方式菜单按钮不显示多余的向下箭头字符', async () => {
+  const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(js, /<span aria-hidden="true">⌄<\/span>/);
 });
 
 test('链接默认打开右栏并定位行号，编辑器由图标菜单单独触发', async () => {

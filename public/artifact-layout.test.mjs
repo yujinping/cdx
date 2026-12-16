@@ -70,12 +70,9 @@ test('产物网格不限制列数，按 200px 最小卡片宽度自然换行', a
   assert.doesNotMatch(block, /repeat\(\s*3\s*,/);
 });
 
-test('产物菜单按钮桌面隐藏，窄屏和粗指针显示', async () => {
+test('产物菜单按钮在各输入方式下常显，拆分打开控件不挤掉它', async () => {
   const css = await read('style.css');
   const base = between(css, '.ap-menu-btn {', '}');
-  assert.match(base, /display:\s*none/);
-  const media = [...css.matchAll(/@media \(max-width: 820px\), \(pointer: coarse\) \{([\s\S]*?)\n\}/g)]
-    .map((m) => m[1]).find((block) => block.includes('.ap-menu-btn'));
-  assert.ok(media, '缺少产物菜单按钮的触屏媒体查询');
-  assert.match(media, /\.ap-menu-btn[\s\S]*display:\s*inline-flex/);
+  assert.match(base, /display:\s*inline-flex/);
+  assert.match(base, /flex:\s*none/);
 });

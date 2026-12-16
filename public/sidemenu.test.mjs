@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { menuHtml, sortThreads } from './sidemenu.js';
 
 const tagOf = (html, attr) => (html.match(new RegExp(`<button[^>]*${attr}[^>]*>`)) || [''])[0];
 
-test('菜单：三组单选，只保留刷新动作', () => {
+test('菜单：显示、上限、排序和筛选分组，只保留刷新动作', () => {
   const html = menuHtml({ sort: 'updated', archived: false });
   assert.equal((html.match(/role="menuitemradio"/g) || []).length, 7);
+  assert.equal((html.match(/role="menuitemcheckbox"/g) || []).length, 0);
   assert.equal((html.match(/aria-checked="true"/g) || []).length, 3);
 
   // 默认按工作区树
@@ -26,8 +28,11 @@ test('菜单：三组单选，只保留刷新动作', () => {
 
   // 分组标题 + 分隔线
   assert.match(html, /排序方式/);
+  assert.match(html, /每个工作区会话上限/);
+  assert.match(tagOf(html, 'data-act="session-limit-open"'), /aria-haspopup="menu"/);
+  assert.doesNotMatch(html, /data-act="session-limit-count"/);
   assert.match(html, /筛选会话/);
-  assert.equal((html.match(/ws-menu-sep/g) || []).length, 3);
+  assert.equal((html.match(/ws-menu-sep/g) || []).length, 4);
 
   // 动作：刷新会话；添加目录由工作区标题右侧的独立按钮负责
   const refresh = tagOf(html, 'data-act="refresh"');
@@ -36,8 +41,43 @@ test('菜单：三组单选，只保留刷新动作', () => {
   assert.match(html, /刷新会话/);
 
   // 每行左侧都有图标
-  assert.equal((html.match(/class="ws-menu-ico"/g) || []).length, 8);
-  assert.equal((html.match(/<svg/g) || []).length, 8);
+  assert.equal((html.match(/class="ws-menu-(?:ico|num)"/g) || []).length, 9);
+  assert.equal((html.match(/<svg/g) || []).length, 9);
+});
+
+test('菜单：会话上限默认关闭时只保留一行启用入口', () => {
+  const html = menuHtml();
+  const entry = tagOf(html, 'data-act="session-limit-open"');
+  assert.match(entry, /role="menuitem"/);
+  assert.match(entry, /aria-haspopup="menu"/);
+  assert.match(html, /启用上限/);
+  assert.doesNotMatch(html, /已启用 ·|data-act="session-limit-count"|关闭上限/);
+});
+
+test('菜单：启用后在入口直接显示当前数量，仍不展开数字选项', () => {
+  const html = menuHtml({ sessionLimit: { enabled: true, count: 15 } });
+  assert.match(html, /已启用 · 15 条/);
+  assert.match(tagOf(html, 'data-act="session-limit-open"'), /aria-haspopup="menu"/);
+  assert.doesNotMatch(html, /data-act="session-limit-count"/);
+});
+
+test('菜单：打开上限后只显示四个数量与关闭动作', () => {
+  const html = menuHtml({
+    sessionLimit: { enabled: true, count: 15 },
+    sessionLimitPanel: true,
+  });
+  const counts = [...html.matchAll(/<button[^>]*data-act="session-limit-count"[^>]*>/g)].map((match) => match[0]);
+  assert.deepEqual(counts.map((tag) => (tag.match(/data-value="(\d+)"/) || [])[1]), ['5', '10', '15', '20']);
+  assert.match(tagOf(html, 'data-value="15"'), /aria-checked="true"/);
+  assert.match(html, /data-act="session-limit-disable"[\s\S]*关闭上限/);
+  assert.doesNotMatch(html, /data-act="session-limit-open"/);
+  assert.doesNotMatch(html, /data-value="3"/);
+});
+
+test('菜单：数量面板数字列保持对齐，一级入口带展开标记', () => {
+  const css = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.ws-menu-num\s*\{[^}]*text-align:\s*center/);
+  assert.match(css, /\.ws-menu-more\s*\{[^}]*opacity:/);
 });
 
 test('菜单：按工作区模式时勾选按工作区', () => {
