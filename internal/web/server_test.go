@@ -594,6 +594,99 @@ func TestSSEHello(t *testing.T) {
 	}
 }
 
+func TestStateEndpoint(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	// No token → 401.
+	res, err := http.Get(ts.URL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != 401 {
+		t.Fatalf("state without token = %d", res.StatusCode)
+	}
+	res.Body.Close()
+
+	// app-server not ready yet → ok:false, worst unknown, no sessions.
+	res = request(t, ts, "GET", "/api/state", nil, nil)
+	if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("state = %d cache=%q", res.StatusCode, res.Header.Get("Cache-Control"))
+	}
+	st := decode(t, res)
+	if st["ok"] != false || st["worst"] != "unknown" {
+		t.Fatalf("state down = %#v", st)
+	}
+	if sessions, _ := st["sessions"].([]any); len(sessions) != 0 {
+		t.Fatalf("sessions while down = %#v", sessions)
+	}
+
+	// Bring app-server up (initialize handshake).
+	res = request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	res.Body.Close()
+
+	res = request(t, ts, "GET", "/api/state", nil, nil)
+	st = decode(t, res)
+	if st["ok"] != true || st["worst"] != "idle" {
+		t.Fatalf("state ready with no sessions = %#v", st)
+	}
+	if sessions, _ := st["sessions"].([]any); len(sessions) != 0 {
+		t.Fatalf("sessions on a fresh server = %#v", sessions)
+	}
+
+	// Start a thread and a turn; the fake app-server then asks for approval.
+	res = request(t, ts, "POST", "/api/rpc", map[string]any{"method": "thread/start", "params": map[string]any{"cwd": "/tmp"}}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("thread/start = %#v", r)
+	}
+	res = request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method": "turn/start",
+		"params": map[string]any{"threadId": "t1", "input": []any{map[string]any{"type": "text", "text": "hi"}}},
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("turn/start = %#v", r)
+	}
+
+	// Poll /api/state until the approval request shows up as needs-you.
+	deadline := time.Now().Add(5 * time.Second)
+	var session map[string]any
+	for time.Now().Before(deadline) {
+		res = request(t, ts, "GET", "/api/state", nil, nil)
+		st = decode(t, res)
+		sessions, _ := st["sessions"].([]any)
+		if len(sessions) == 1 {
+			session, _ = sessions[0].(map[string]any)
+			if session["state"] == "needs-you" {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if session == nil || session["id"] != "t1" || session["state"] != "needs-you" || st["worst"] != "needs-you" {
+		t.Fatalf("state with approval = %#v", st)
+	}
+
+	// Answer the approval → the thread goes back to working.
+	res = request(t, ts, "POST", "/api/respond", map[string]any{"id": 900, "result": map[string]any{"decision": "accept"}}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("respond = %#v", r)
+	}
+	res = request(t, ts, "GET", "/api/state", nil, nil)
+	st = decode(t, res)
+	sessions, _ := st["sessions"].([]any)
+	if len(sessions) != 1 {
+		t.Fatalf("sessions after respond = %#v", st)
+	}
+	session, _ = sessions[0].(map[string]any)
+	if session["state"] != "working" || st["worst"] != "working" {
+		t.Fatalf("state after respond = %#v", st)
+	}
+	for _, k := range []string{"id", "title", "cwd", "state", "since"} {
+		if _, ok := session[k]; !ok {
+			t.Fatalf("session missing %q: %#v", k, session)
+		}
+	}
+}
+
 func TestWorkspaceRemoveSymlinkAlias(t *testing.T) {
 	_, ts, _ := newServer(t)
 	dir := t.TempDir()

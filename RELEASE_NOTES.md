@@ -1,20 +1,18 @@
-# v0.16.5 — 移除输入框附件入口与触屏自定义编辑菜单
+# v0.16.6 — 新增注意力状态接口 GET /api/state
 
-## 移除
+## 新增
 
-- **输入框「＋」按钮**：不再提供工作区图片选择器，相关 `/api/workspace-images`、`/api/workspace-image` 接口一并删除，收紧服务端暴露面。
-- **触屏「编辑」按钮**：删除手机端独立的剪切 / 复制 / 粘贴菜单入口。
-
-## 改进
-
-- 手机和触屏设备长按输入框直接使用系统原生文字编辑菜单，页面不再拦截 `contextmenu`；桌面鼠标右键仍使用自绘编辑菜单。
-- 图片粘贴 / 拖拽、右栏图片预览、Markdown 图片与模型输出图片不受影响。
+- **`GET /api/state`**（认证同其它 `/api/*`，`Cache-Control: no-store`）：返回本 cdx 实例里 codex 会话的注意力状态，供 dsh-auth 门户把多台机器的多个会话聚合成一个页面并做通知。
+  - 响应：`{ok, worst, updated_at, sessions:[{id,title,cwd,state,since}]}`。
+  - `state`：`needs-you`（有未答的审批 / 输入请求，或线程在等待）、`working`、`idle`、`error`；优先级 `needs-you > error > working > idle`，`sessions` 按此排序。
+  - 只跟踪本次 app-server 运行期间观察到的线程；`app-server` 未就绪时 `ok:false`、`worst:"unknown"`、`sessions: []`。
+  - 不新增依赖、不改前端、不改现有接口。
 
 ## 验证
 
-- `node --test public/*.test.mjs` 通过
-- `go test ./...`、`go vet ./...`、`go build -o cdx ./cmd/cdx` 通过
+- `go test ./...`、`go vet ./...`、`go build -o cdx ./cmd/cdx` 通过（未改前端）
 
 ## 升级方式
 
 - 本机：替换 `cdx` 二进制后**手动重启**（cdx 不会自动重启自己）。
+- 服务器：替换二进制后手动重启 cdx。

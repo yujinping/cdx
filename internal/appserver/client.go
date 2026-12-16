@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -80,6 +81,7 @@ type Client struct {
 	initWait     chan struct{}
 	pending      map[int64]*pendingCall
 	requests     map[string]*Request
+	threads      map[string]*threadInfo
 	nextID       int64
 	writeMu      sync.Mutex
 	restartDelay time.Duration
@@ -97,6 +99,7 @@ func New(bin, version string) *Client {
 		Version:      version,
 		pending:      make(map[int64]*pendingCall),
 		requests:     make(map[string]*Request),
+		threads:      make(map[string]*threadInfo),
 		restartDelay: time.Second,
 		Logf:         func(string, ...any) {},
 	}
@@ -364,6 +367,7 @@ func (c *Client) failPending(message string) {
 	pending := c.pending
 	c.pending = make(map[int64]*pendingCall)
 	c.requests = make(map[string]*Request)
+	c.threads = make(map[string]*threadInfo)
 	if c.initWait != nil {
 		close(c.initWait)
 		c.initWait = nil
@@ -540,6 +544,10 @@ func (c *Client) handleLine(line string) {
 			key := idKey(env.ID)
 			c.mu.Lock()
 			c.requests[key] = req
+			if threadID != "" {
+				c.threadLocked(threadID)
+				c.refreshThreadLocked(threadID)
+			}
 			c.mu.Unlock()
 			c.emit(map[string]any{
 				"type": "request", "id": req.ID, "method": req.Method,
@@ -547,6 +555,7 @@ func (c *Client) handleLine(line string) {
 			})
 			return
 		}
+		c.noteNotification(env.Method, params, threadID)
 		c.emit(map[string]any{
 			"type": "notification", "method": env.Method, "params": params,
 			"threadId": nullable(threadID), "at": time.Now().UnixMilli(),
@@ -593,6 +602,15 @@ func (c *Client) Respond(id json.RawMessage, result, rpcErr json.RawMessage) (*R
 	req := c.requests[key]
 	if req != nil {
 		delete(c.requests, key)
+		if req.ThreadID != "" {
+			t := c.threads[req.ThreadID]
+			if t != nil && t.base == StateNeedsYou && !c.pendingForLocked(req.ThreadID) {
+				// The waiting flag in thread/status/changed is stale once the
+				// pending request it refers to has been answered.
+				t.base = StateWorking
+			}
+			c.refreshThreadLocked(req.ThreadID)
+		}
 	}
 	c.mu.Unlock()
 	if req == nil {
@@ -726,4 +744,217 @@ func ReadZshrcKey() string {
 		}
 	}
 	return ""
+}
+
+// Thread attention states exposed by GET /api/state.
+const (
+	StateNeedsYou = "needs-you"
+	StateWorking  = "working"
+	StateIdle     = "idle"
+	StateError    = "error"
+)
+
+// ThreadState is the externally visible attention state of one app-server
+// thread. It is derived from notifications only; threads nothing is known
+// about are omitted.
+type ThreadState struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Cwd   string `json:"cwd"`
+	State string `json:"state"`
+	Since int64  `json:"since"`
+}
+
+// threadInfo is the server-side tracking record for one thread.
+type threadInfo struct {
+	title string
+	cwd   string
+	base  string // state reported by notifications
+	state string // effective state after the pending-request override
+	since int64
+}
+
+func statePriority(s string) int {
+	switch s {
+	case StateNeedsYou:
+		return 0
+	case StateError:
+		return 1
+	case StateWorking:
+		return 2
+	case StateIdle:
+		return 3
+	}
+	return 4
+}
+
+func (c *Client) threadLocked(id string) *threadInfo {
+	t := c.threads[id]
+	if t == nil {
+		t = &threadInfo{}
+		c.threads[id] = t
+	}
+	return t
+}
+
+func (c *Client) pendingForLocked(threadID string) bool {
+	for _, r := range c.requests {
+		if r.ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
+// refreshThreadLocked recomputes the effective state of one thread (pending
+// requests win over the status notification) and bumps Since only when the
+// effective state actually changes.
+func (c *Client) refreshThreadLocked(id string) {
+	t := c.threads[id]
+	if t == nil {
+		return
+	}
+	state := t.base
+	if c.pendingForLocked(id) {
+		state = StateNeedsYou
+	}
+	if state == t.state {
+		return
+	}
+	t.state = state
+	if state == "" {
+		t.since = 0
+	} else {
+		t.since = time.Now().UnixMilli()
+	}
+}
+
+// ThreadStates returns a snapshot of the threads observed since the
+// app-server started, sorted by attention priority, then by recency.
+func (c *Client) ThreadStates() []ThreadState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]ThreadState, 0, len(c.threads))
+	for id, t := range c.threads {
+		if t.state == "" {
+			continue
+		}
+		out = append(out, ThreadState{ID: id, Title: t.title, Cwd: t.cwd, State: t.state, Since: t.since})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		pi, pj := statePriority(out[i].State), statePriority(out[j].State)
+		if pi != pj {
+			return pi < pj
+		}
+		if out[i].Since != out[j].Since {
+			return out[i].Since > out[j].Since
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// noteNotification updates thread tracking from app-server notifications.
+func (c *Client) noteNotification(method string, params json.RawMessage, threadID string) {
+	switch method {
+	case "thread/started":
+		var p struct {
+			Thread struct {
+				ID   string `json:"id"`
+				Cwd  string `json:"cwd"`
+				Name string `json:"name"`
+			} `json:"thread"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		id := p.Thread.ID
+		if id == "" {
+			id = threadID
+		}
+		if id == "" {
+			return
+		}
+		c.mu.Lock()
+		t := c.threadLocked(id)
+		if p.Thread.Cwd != "" {
+			t.cwd = p.Thread.Cwd
+		}
+		if p.Thread.Name != "" {
+			t.title = p.Thread.Name
+		}
+		c.mu.Unlock()
+	case "thread/name/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			ThreadName string `json:"threadName"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if p.ThreadID == "" {
+			p.ThreadID = threadID
+		}
+		if p.ThreadID == "" {
+			return
+		}
+		c.mu.Lock()
+		c.threadLocked(p.ThreadID).title = p.ThreadName
+		c.mu.Unlock()
+	case "thread/status/changed":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			Status   struct {
+				Type        string   `json:"type"`
+				ActiveFlags []string `json:"activeFlags"`
+			} `json:"status"`
+		}
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if p.ThreadID == "" {
+			p.ThreadID = threadID
+		}
+		if p.ThreadID == "" {
+			return
+		}
+		c.mu.Lock()
+		switch p.Status.Type {
+		case "active":
+			t := c.threadLocked(p.ThreadID)
+			t.base = StateWorking
+			for _, f := range p.Status.ActiveFlags {
+				if f == "waitingOnApproval" || f == "waitingOnUserInput" {
+					t.base = StateNeedsYou
+					break
+				}
+			}
+			c.refreshThreadLocked(p.ThreadID)
+		case "idle":
+			c.threadLocked(p.ThreadID).base = StateIdle
+			c.refreshThreadLocked(p.ThreadID)
+		case "systemError":
+			c.threadLocked(p.ThreadID).base = StateError
+			c.refreshThreadLocked(p.ThreadID)
+		case "notLoaded":
+			delete(c.threads, p.ThreadID)
+		}
+		c.mu.Unlock()
+	case "turn/started":
+		if threadID == "" {
+			return
+		}
+		c.mu.Lock()
+		c.threadLocked(threadID).base = StateWorking
+		c.refreshThreadLocked(threadID)
+		c.mu.Unlock()
+	case "turn/completed":
+		if threadID == "" {
+			return
+		}
+		c.mu.Lock()
+		c.threadLocked(threadID).base = StateIdle
+		c.refreshThreadLocked(threadID)
+		c.mu.Unlock()
+	}
 }

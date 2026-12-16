@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.6 — 2026-12-16
+
+### 新增
+
+- 新增 `GET /api/state`：返回本 cdx 实例内 codex 会话的注意力状态（`needs-you` / `working` / `idle` / `error`）与聚合 `worst`，供 dsh-auth 门户跨实例聚合与通知；状态来自 app-server 通知（`thread/status/changed`、`turn/started|completed`）与未答请求，只跟踪本次运行观察到的线程；app-server 未就绪时 `ok:false`、`worst:"unknown"`
+
+### 测试
+
+- `go test ./...`、`go vet ./...`、`go build -o cdx ./cmd/cdx` 通过
+- `internal/appserver/client_test.go` 状态机单测；`TestStateEndpoint` 覆盖 401、`no-store`、`ok:false`、审批 → `needs-you` → `working`
+
 ## 0.16.5 — 2026-12-15
 
 ### 移除

@@ -256,6 +256,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/api/pending":
 		pending := s.cfg.Client.PendingRequests()
 		sendJSON(w, 200, map[string]any{"ok": true, "pending": pending})
+	case r.Method == http.MethodGet && p == "/api/state":
+		s.handleState(w, r)
 	case r.Method == http.MethodGet && p == "/api/fs":
 		s.handleFS(w, r)
 	case r.Method == http.MethodGet && p == "/api/files":
@@ -1167,6 +1169,28 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, 400, "未知 op: "+op)
 	}
+}
+
+// handleState exposes the attention state of the threads observed in this
+// cdx instance for the dsh-auth portal (see
+// docs/superpowers/specs/2026-12-16-cdx-attention-state.md).
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UnixMilli()
+	if s.cfg.Client.Status() != "ready" {
+		sendJSON(w, 200, map[string]any{
+			"ok": false, "worst": "unknown", "updated_at": now,
+			"sessions": []appserver.ThreadState{},
+		})
+		return
+	}
+	sessions := s.cfg.Client.ThreadStates()
+	worst := appserver.StateIdle
+	if len(sessions) > 0 {
+		worst = sessions[0].State
+	}
+	sendJSON(w, 200, map[string]any{
+		"ok": true, "worst": worst, "updated_at": now, "sessions": sessions,
+	})
 }
 
 func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
