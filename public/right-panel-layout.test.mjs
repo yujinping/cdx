@@ -52,3 +52,20 @@ test('standalone 顶部让位与全屏安全区规则不被本次布局修改影
   assert.match(css, /@media \(display-mode:\s*standalone\)\s*\{[\s\S]*?#app\s*\{[^}]*padding-top:\s*calc\(env\(safe-area-inset-top\) \+ 12px\)/);
   assert.match(css, /@media \(display-mode:\s*standalone\)\s*\{[\s\S]*?body\.fp-full\.fp-open \.filepanel\s*\{[^}]*padding-top:\s*calc\(env\(safe-area-inset-top\) \+ 12px\)/);
 });
+
+test('右栏 pane 裁切自己的内容，不外溢到工具栏', async () => {
+  const css = await read('style.css');
+  const pane = ruleBody(css, '.fp-pane {');
+
+  assert.match(pane, /overflow:\s*hidden/);
+});
+
+test('右栏标签栏及其内容禁止选中文本', async () => {
+  const css = await read('style.css');
+  const block = css.match(/\.fp-tabs,\s*\.fp-tabs \*\s*\{([^}]*)\}/);
+
+  assert.ok(block, '缺少 .fp-tabs 禁止选择的规则');
+  assert.match(block[1], /-webkit-user-select:\s*none/);
+  assert.match(block[1], /(?:^|;)\s*user-select:\s*none/);
+});
+

@@ -3020,6 +3020,11 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
   padding: 0 11px 0 6px; height: 40px; flex: none; min-width: 0;
   border-bottom: 1px solid var(--border-soft);
 }
+.fp-tabs,
+.fp-tabs * {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .fp-tabstrip {
   display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0;
   overflow-x: auto; scrollbar-width: none;
@@ -3076,7 +3081,7 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
   stroke-linecap: round; stroke-linejoin: round;
 }
 
-.fp-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.fp-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .fp-pane[hidden] { display: none; }
 .fp-note { font-size: 10.5px; color: var(--muted-2); white-space: nowrap; }
 
