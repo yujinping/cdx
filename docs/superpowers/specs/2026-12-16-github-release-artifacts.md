@@ -1,6 +1,6 @@
 # GitHub Release 自动构建与发布
 
-> 状态：已批准，实施中
+> 状态：已批准并实现
 > 结论：推送版本 tag 后，由 GitHub Actions 完成测试、跨平台构建、生成校验和并发布 Release 附件；不再依赖发布者在自己的电脑上构建后手工上传。
 
 ## 1. 问题
@@ -57,3 +57,9 @@
 4. Tag、代码版本号或发布说明不匹配时 workflow 失败，且不创建或修改 Release 附件。
 5. 测试失败时构建与发布阶段不运行，Release 保持原状。
 6. Workflow 使用 `GITHUB_TOKEN` 和最小权限即可发布，不依赖本机环境或额外仓库密钥；本机不再需要为正常发版手工编译上传。
+
+## 7. 验收记录（2026-12-16）
+
+- 手动触发 `release.yml` 回补 `v0.16.8`（Actions 运行 `49753065813`）：版本校验、前端与 Go 测试、三个平台构建、校验和生成和 Release 上传全部通过。
+- `v0.16.8` Release 已包含 `cdx-darwin-amd64`、`cdx-darwin-arm64`、`cdx-linux-amd64` 与 `SHA256SUMS`；三个二进制的 `SHA256SUMS` 条目与 GitHub Release API 返回的附件摘要一致。
+- `v0.16.8` tag 仍指向原提交 `1a270d2`；本次附件由 CI 从该 tag 构建后上传，没有使用本机二进制。
