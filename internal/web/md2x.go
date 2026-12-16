@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -251,6 +252,7 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 		failCode(w, 503, "md2x_unavailable", "未找到 md2x，回退基础渲染")
 		return
 	}
+	d2, chrome := s.md2xDiagramBackends()
 
 	ctx, cancel := context.WithTimeout(r.Context(), md2xTimeout)
 	defer cancel()
@@ -264,13 +266,15 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 
 	args := []string{"render", abs, "-o", "-",
 		"--embed", "--theme", theme, "--meta=stderr", "--no-config",
-		"--root", cwd, "--max-output", "16MiB"}
+		"--root", cwd, "--max-output", "16MiB",
+		"--diagram", md2xDiagramMode(d2, chrome)}
 	// 暗色调色板走 md2x 1.8.12 的 --var dark.key=value（只写暗色块）。亮色也带上：
 	// iframe 不重渲染就切主题，暗块必须已经在文档里。旧版会静默忽略这些未知 key。
 	for _, v := range md2xDarkPalette {
 		args = append(args, "--var", "dark."+v.Name+"="+v.Value)
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = md2xRenderEnvironment(d2, chrome)
 	var out cappedBuffer
 	out.limit = md2xMaxBytes
 	var errOut cappedBuffer
@@ -358,26 +362,131 @@ func sendMd2xHTML(w http.ResponseWriter, html []byte, meta md2xMeta) {
 	_, _ = w.Write(html)
 }
 
+var md2xPathExists = func(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
 // md2xBinPath probes MD2X_BIN first, then PATH. Results (including misses) are
-// memoized for a minute so a missing binary does not cost a PATH scan per
-// keystroke and a fresh install is picked up without a restart.
+// cached for the process lifetime so requests only read the startup snapshot.
 func (s *Server) md2xBinPath() (string, bool) {
-	s.md2xBinMu.Lock()
-	defer s.md2xBinMu.Unlock()
-	if !s.md2xBinAt.IsZero() && time.Since(s.md2xBinAt) < time.Minute {
-		return s.md2xBin, s.md2xBin != ""
-	}
-	s.md2xBin, s.md2xBinAt = "", time.Now()
-	if p := strings.TrimSpace(os.Getenv("MD2X_BIN")); p != "" {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+	s.md2xCapMu.Lock()
+	defer s.md2xCapMu.Unlock()
+	if !s.md2xBinLoaded {
+		s.md2xBin = ""
+		if p := strings.TrimSpace(os.Getenv("MD2X_BIN")); p != "" {
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				s.md2xBin = p
+			}
+		} else if p, err := lookPath("md2x"); err == nil {
 			s.md2xBin = p
 		}
-		return s.md2xBin, s.md2xBin != ""
-	}
-	if p, err := exec.LookPath("md2x"); err == nil {
-		s.md2xBin = p
+		s.md2xBinLoaded = true
 	}
 	return s.md2xBin, s.md2xBin != ""
+}
+
+func (s *Server) md2xDiagramBackends() (string, string) {
+	s.md2xCapMu.Lock()
+	defer s.md2xCapMu.Unlock()
+	if !s.md2xToolsReady {
+		s.md2xD2 = probeMd2xD2()
+		s.md2xChrome = probeMd2xChrome()
+		s.md2xToolsReady = true
+	}
+	return s.md2xD2, s.md2xChrome
+}
+
+func (s *Server) warmMd2xCapabilities() {
+	s.md2xBinPath()
+	s.md2xDiagramBackends()
+}
+
+func (s *Server) resetMd2xCapabilitiesForTest() {
+	s.md2xCapMu.Lock()
+	s.md2xBinLoaded = false
+	s.md2xBin = ""
+	s.md2xToolsReady = false
+	s.md2xD2 = ""
+	s.md2xChrome = ""
+	s.md2xCapMu.Unlock()
+}
+
+func probeMd2xD2() string {
+	if p := strings.TrimSpace(os.Getenv("MD2X_D2")); p != "" {
+		return p
+	}
+	if p, err := lookPath("d2"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func probeMd2xChrome() string {
+	if p := strings.TrimSpace(os.Getenv("MD2X_CHROME")); p != "" {
+		return p
+	}
+	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge"} {
+		if p, err := lookPath(name); err == nil {
+			return p
+		}
+	}
+	var paths []string
+	switch runtime.GOOS {
+	case "darwin":
+		paths = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		}
+	case "windows":
+		paths = []string{
+			`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+			`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		}
+	}
+	for _, path := range paths {
+		if md2xPathExists(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+func md2xDiagramMode(d2, chrome string) string {
+	switch {
+	case d2 != "" && chrome != "":
+		return "auto"
+	case d2 != "":
+		return "d2"
+	case chrome != "":
+		return "svg"
+	default:
+		return "mermaid"
+	}
+}
+
+func md2xRenderEnvironment(d2, chrome string) []string {
+	env := os.Environ()
+	if d2 != "" {
+		env = setEnvValue(env, "MD2X_D2", d2)
+	}
+	if chrome != "" {
+		env = setEnvValue(env, "MD2X_CHROME", chrome)
+	}
+	return env
+}
+
+func setEnvValue(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, item := range env {
+		if strings.HasPrefix(item, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
 }
 
 func (s *Server) md2xCacheGet(key string) ([]byte, md2xMeta, bool) {

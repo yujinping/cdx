@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { compatibleOpeners, currentOpener } from './openers.js';
+import { compatibleOpeners, currentOpener, isBrowserOpener } from './openers.js';
 
 const catalog = [
   { id: 'code', label: 'VS Code', kind: 'general' },
@@ -37,4 +37,14 @@ test('HTML 和普通文件默认选择分别保存，选系统默认浏览器表
   assert.match(js, /defaultBrowser[\s\S]*automatic \? '' : app/);
   assert.match(js, /currentOpener\(tab\.path\)/);
   assert.match(js, /openerControlHtml\(a\.abs, null, name\)/);
+});
+
+test('浏览器打开方式的图标失败回退使用浏览器图标，不与其他应用混用', async () => {
+  assert.equal(isBrowserOpener('browser-default'), true);
+  assert.equal(isBrowserOpener('browser-chrome'), true);
+  assert.equal(isBrowserOpener('default'), false);
+  assert.equal(isBrowserOpener('code'), false);
+  const js = await import('node:fs/promises').then((fs) => fs.readFile(new URL('./app.js', import.meta.url), 'utf8'));
+  assert.match(js, /const SVG_BROWSER =/);
+  assert.match(js, /isBrowserOpener\(id\) \? SVG_BROWSER : SVG_OPEN_OTHER/);
 });

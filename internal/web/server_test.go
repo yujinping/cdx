@@ -487,6 +487,19 @@ func TestAppIconEndpoint(t *testing.T) {
 		t.Fatalf("unknown icon status = %d", res.StatusCode)
 	}
 
+	res = request(t, ts, "GET", "/api/appicon/browser-default", nil, nil)
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("browser default icon status = %d", res.StatusCode)
+	}
+	if ct := res.Header.Get("Content-Type"); !strings.HasPrefix(ct, "image/svg+xml") {
+		t.Fatalf("browser default icon content-type = %q", ct)
+	}
+	if !strings.Contains(string(body), "<svg") {
+		t.Fatalf("browser default icon body = %q", body)
+	}
+
 	res = request(t, ts, "GET", "/api/appicon/finder", nil, nil)
 	defer res.Body.Close()
 	_, sipsErr := exec.LookPath("sips")

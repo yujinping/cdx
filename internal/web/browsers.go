@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,7 +24,27 @@ type browserEntry struct {
 	BundleID    string `json:"-"`
 	DesktopFile string `json:"-"`
 	IconSource  string `json:"-"`
+	Brand       string `json:"-"`
 	Fallback    bool   `json:"-"`
+}
+
+var knownMacBrowserBrands = map[string]string{
+	"com.apple.safari":                    "safari",
+	"com.google.chrome":                   "chrome",
+	"com.google.chrome.beta":              "chrome",
+	"com.google.chrome.dev":               "chrome",
+	"com.google.chrome.canary":            "chrome",
+	"org.chromium.chromium":               "chromium",
+	"com.microsoft.edgemac":               "edge",
+	"com.microsoft.edgemac.beta":          "edge",
+	"com.microsoft.edgemac.dev":           "edge",
+	"com.microsoft.edgemac.canary":        "edge",
+	"org.mozilla.firefox":                 "firefox",
+	"org.mozilla.firefoxdeveloperedition": "firefox",
+	"company.thebrowser.browser":          "arc",
+	"com.brave.browser":                   "brave",
+	"com.operasoftware.opera":             "opera",
+	"com.vivaldi.vivaldi":                 "vivaldi",
 }
 
 type browserProbe struct {
@@ -35,6 +56,12 @@ type browserProbe struct {
 
 var browserProbeFor = systemBrowserProbe
 var browserLaunch = launchBrowserEntry
+
+var (
+	browserCatalogMu     sync.Mutex
+	browserCatalogLoaded bool
+	browserCatalog       []browserEntry
+)
 
 func browserID(key string) string {
 	sum := sha256.Sum256([]byte("cdx-browser:" + key))
@@ -55,17 +82,38 @@ func systemBrowserProbe() browserProbe {
 }
 
 func discoverBrowsers() []browserEntry {
+	browserCatalogMu.Lock()
+	defer browserCatalogMu.Unlock()
+	if !browserCatalogLoaded {
+		browserCatalog = discoverBrowsersUncached()
+		browserCatalogLoaded = true
+	}
+	return append([]browserEntry(nil), browserCatalog...)
+}
+
+func discoverBrowsersUncached() []browserEntry {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	probe := browserProbeFor()
 	var entries []browserEntry
 	switch probe.Goos {
 	case "darwin":
-		entries = discoverMacBrowsers(ctx, probe)
+		entries = discoverMacBrowsers(ctx, probe, macDefaultBrowserID(ctx, probe))
 	case "linux":
 		entries = discoverLinuxBrowsers(ctx, probe)
 	}
 	return normalizeBrowsers(entries)
+}
+
+func warmBrowserCatalog() {
+	discoverBrowsers()
+}
+
+func resetBrowserCatalogCacheForTest() {
+	browserCatalogMu.Lock()
+	browserCatalogLoaded = false
+	browserCatalog = nil
+	browserCatalogMu.Unlock()
 }
 
 func normalizeBrowsers(entries []browserEntry) []browserEntry {
@@ -90,22 +138,28 @@ func normalizeBrowsers(entries []browserEntry) []browserEntry {
 	return out
 }
 
-func discoverMacBrowsers(ctx context.Context, probe browserProbe) []browserEntry {
-	defaultID := macDefaultBrowserID(ctx, probe)
-	raw, _ := probe.Run(ctx, "mdfind", "kMDItemContentTypeTree == 'com.apple.application-bundle'")
-	paths := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if defaultID != "" {
-		if found, err := probe.Run(ctx, "mdfind", "kMDItemCFBundleIdentifier == '"+defaultID+"'"); err == nil {
-			paths = append(strings.Fields(strings.TrimSpace(string(found))), paths...)
+func discoverMacBrowsers(ctx context.Context, probe browserProbe, defaultID string) []browserEntry {
+	if defaultID == "" {
+		return nil
+	}
+	var paths []string
+	seenPath := map[string]bool{}
+	addPaths := func(raw []byte) {
+		for _, line := range strings.Split(string(raw), "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" || !strings.HasSuffix(p, ".app") || seenPath[p] {
+				continue
+			}
+			seenPath[p] = true
+			paths = append(paths, p)
 		}
 	}
-	if len(paths) > 120 {
-		paths = paths[:120]
+	if found, err := probe.Run(ctx, "mdfind", "kMDItemCFBundleIdentifier == '"+defaultID+"'c"); err == nil {
+		addPaths(found)
 	}
 	var out []browserEntry
 	for _, path := range paths {
-		path = strings.TrimSpace(path)
-		if !strings.HasSuffix(path, ".app") || !probe.Exists(filepath.Join(path, "Contents", "Info.plist")) {
+		if !probe.Exists(filepath.Join(path, "Contents", "Info.plist")) {
 			continue
 		}
 		infoRaw, err := probe.Run(ctx, "plutil", "-convert", "json", "-o", "-", filepath.Join(path, "Contents", "Info.plist"))
@@ -120,9 +174,9 @@ func discoverMacBrowsers(ctx context.Context, probe browserProbe) []browserEntry
 		if bundle == "" {
 			continue
 		}
-		isDefault := bundle == defaultID
-		category := strings.ToLower(strings.TrimSpace(str(info["LSApplicationCategoryType"])))
-		if !isDefault && category != "public.app-category.browsers" {
+		isDefault := defaultID != "" && strings.EqualFold(bundle, defaultID)
+		brand := knownMacBrowserBrands[strings.ToLower(bundle)]
+		if !isDefault {
 			continue
 		}
 		label := strings.TrimSpace(str(info["CFBundleDisplayName"]))
@@ -132,6 +186,9 @@ func discoverMacBrowsers(ctx context.Context, probe browserProbe) []browserEntry
 		if label == "" {
 			label = strings.TrimSuffix(filepath.Base(path), ".app")
 		}
+		if brand == "" {
+			brand = browserBrandFor(bundle, "", label)
+		}
 		iconName := strings.TrimSpace(str(info["CFBundleIconFile"]))
 		if iconName != "" && !strings.HasSuffix(iconName, ".icns") {
 			iconName += ".icns"
@@ -140,9 +197,60 @@ func discoverMacBrowsers(ctx context.Context, probe browserProbe) []browserEntry
 		if iconName != "" {
 			icon = filepath.Join(path, "Contents", "Resources", iconName)
 		}
-		out = append(out, browserEntry{ID: browserID(bundle), Label: label, Default: isDefault, BundleID: bundle, IconSource: icon})
+		out = append(out, browserEntry{ID: browserID(bundle), Label: label, Default: isDefault, BundleID: bundle, IconSource: icon, Brand: brand})
 	}
 	return out
+}
+
+func browserBrandFor(bundleID, desktopFile, label string) string {
+	if brand, ok := knownMacBrowserBrands[strings.ToLower(strings.TrimSpace(bundleID))]; ok {
+		return brand
+	}
+	if desktopFile != "" {
+		name := strings.ToLower(strings.TrimSuffix(filepath.Base(desktopFile), ".desktop"))
+		switch {
+		case strings.Contains(name, "chromium"):
+			return "chromium"
+		case strings.Contains(name, "chrome"):
+			return "chrome"
+		case strings.Contains(name, "safari"):
+			return "safari"
+		case strings.Contains(name, "edge"):
+			return "edge"
+		case strings.Contains(name, "firefox"):
+			return "firefox"
+		case strings.Contains(name, "brave"):
+			return "brave"
+		case strings.Contains(name, "vivaldi"):
+			return "vivaldi"
+		case strings.Contains(name, "opera"):
+			return "opera"
+		case name == "arc":
+			return "arc"
+		}
+	}
+	lower := strings.ToLower(label)
+	switch {
+	case strings.Contains(lower, "chromium"):
+		return "chromium"
+	case strings.Contains(lower, "chrome"):
+		return "chrome"
+	case strings.Contains(lower, "safari"):
+		return "safari"
+	case strings.Contains(lower, "edge"):
+		return "edge"
+	case strings.Contains(lower, "firefox"):
+		return "firefox"
+	case strings.Contains(lower, "brave"):
+		return "brave"
+	case strings.Contains(lower, "vivaldi"):
+		return "vivaldi"
+	case strings.Contains(lower, "opera"):
+		return "opera"
+	case strings.HasPrefix(lower, "arc"):
+		return "arc"
+	}
+	return ""
 }
 
 func plistHandlesHTML(info map[string]any) bool {
@@ -153,6 +261,13 @@ func plistHandlesHTML(info map[string]any) bool {
 		for _, item := range items {
 			value := strings.ToLower(str(item))
 			if value == "public.html" || value == "public.xhtml" || value == "com.apple.html" {
+				return true
+			}
+		}
+		exts, _ := entry["CFBundleTypeExtensions"].([]any)
+		for _, item := range exts {
+			value := strings.ToLower(strings.TrimPrefix(str(item), "."))
+			if value == "html" || value == "htm" || value == "xhtml" {
 				return true
 			}
 		}
@@ -187,21 +302,7 @@ func macDefaultBrowserID(ctx context.Context, probe browserProbe) string {
 	return ""
 }
 
-func desktopNames(raw string) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, line := range strings.Split(raw, "\n") {
-		for _, field := range strings.Fields(strings.ReplaceAll(line, ":", " ")) {
-			if strings.HasSuffix(field, ".desktop") && !seen[field] {
-				seen[field] = true
-				out = append(out, field)
-			}
-		}
-	}
-	return out
-}
-
-func findDesktopFile(name string, home string) string {
+func findDesktopFile(name, home string, exists func(string) bool) string {
 	dirs := []string{filepath.Join(home, ".local", "share", "applications"), "/usr/local/share/applications", "/usr/share/applications"}
 	for _, dir := range strings.Split(os.Getenv("XDG_DATA_DIRS"), ":") {
 		if dir != "" {
@@ -210,43 +311,100 @@ func findDesktopFile(name string, home string) string {
 	}
 	for _, dir := range dirs {
 		path := filepath.Join(dir, name)
-		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+		if exists(path) {
 			return path
 		}
 	}
 	return ""
 }
 
-func desktopLabel(path string) string {
+func desktopEntry(path string) (label, icon string) {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "Name=") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "Name="))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if label == "" && strings.HasPrefix(line, "Name=") {
+				label = strings.TrimSpace(strings.TrimPrefix(line, "Name="))
+			}
+			if icon == "" && strings.HasPrefix(line, "Icon=") {
+				icon = strings.TrimSpace(strings.TrimPrefix(line, "Icon="))
+			}
 		}
 	}
-	return strings.TrimSuffix(filepath.Base(path), ".desktop")
+	if label == "" {
+		label = strings.TrimSuffix(filepath.Base(path), ".desktop")
+	}
+	return label, icon
+}
+
+func findLinuxIconFile(icon, home string, exists func(string) bool) string {
+	icon = strings.TrimSpace(icon)
+	if icon == "" {
+		return ""
+	}
+	if filepath.IsAbs(icon) {
+		if exists(icon) {
+			return icon
+		}
+		return ""
+	}
+	name := filepath.Base(icon)
+	ext := strings.ToLower(filepath.Ext(name))
+	stem := strings.TrimSuffix(name, ext)
+	exts := []string{".png", ".svg", ".webp"}
+	if ext == ".png" || ext == ".svg" || ext == ".webp" {
+		exts = []string{ext, ".png", ".svg", ".webp"}
+	}
+	roots := []string{
+		filepath.Join(home, ".local", "share", "icons"),
+		filepath.Join(home, ".icons"),
+		"/usr/local/share/icons",
+		"/usr/share/icons",
+	}
+	for _, dir := range strings.Split(os.Getenv("XDG_DATA_DIRS"), ":") {
+		if dir != "" {
+			roots = append(roots, filepath.Join(dir, "icons"))
+		}
+	}
+	var dirs []string
+	for _, root := range roots {
+		for _, size := range []string{"48x48", "64x64", "128x128", "256x256", "scalable"} {
+			dirs = append(dirs, filepath.Join(root, "hicolor", size, "apps"))
+		}
+	}
+	dirs = append(dirs,
+		filepath.Join(home, ".local", "share", "pixmaps"),
+		"/usr/local/share/pixmaps",
+		"/usr/share/pixmaps",
+	)
+	for _, dir := range dirs {
+		for _, e := range exts {
+			p := filepath.Join(dir, stem+e)
+			if exists(p) {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 func discoverLinuxBrowsers(ctx context.Context, probe browserProbe) []browserEntry {
 	defaultRaw, _ := probe.Run(ctx, "xdg-mime", "query", "default", "text/html")
 	defaultName := strings.TrimSpace(string(defaultRaw))
-	raw, _ := probe.Run(ctx, "gio", "mime", "text/html")
-	names := desktopNames(string(raw))
-	if defaultName != "" {
-		names = append([]string{defaultName}, names...)
+	if defaultName == "" {
+		return nil
 	}
-	var out []browserEntry
-	for _, name := range names {
-		path := findDesktopFile(name, probe.Home)
-		if path == "" {
-			continue
-		}
-		out = append(out, browserEntry{ID: browserID(path), Label: desktopLabel(path), Default: name == defaultName, DesktopFile: path})
+	path := findDesktopFile(defaultName, probe.Home, probe.Exists)
+	if path == "" {
+		return nil
 	}
-	return out
+	label, icon := desktopEntry(path)
+	iconSource := ""
+	if icon != "" {
+		iconSource = findLinuxIconFile(icon, probe.Home, probe.Exists)
+	}
+	brand := browserBrandFor("", path, label)
+	return []browserEntry{{ID: browserID(path), Label: label, Default: true, DesktopFile: path, IconSource: iconSource, Brand: brand}}
 }
 
 func browserCatalogEntries() []OpenerInfo {

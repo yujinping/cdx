@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,8 +37,9 @@ var appIconSources = map[string][]string{
 }
 
 type appIconResult struct {
-	data []byte
-	err  error
+	data        []byte
+	contentType string
+	err         error
 }
 
 var (
@@ -45,28 +47,78 @@ var (
 	appIconCache = map[string]appIconResult{}
 )
 
-func appIconFor(id string) ([]byte, error) {
+func appIconFor(id string) ([]byte, string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
-	sources, ok := appIconSources[id]
-	if !ok {
-		if strings.HasPrefix(id, "browser-") {
-			entry, found := findBrowser(id)
-			if !found || entry.IconSource == "" {
-				return nil, os.ErrNotExist
-			}
-			sources = []string{entry.IconSource}
-		} else {
-			return nil, os.ErrNotExist
-		}
-	}
 	appIconMu.Lock()
 	defer appIconMu.Unlock()
 	if hit, ok := appIconCache[id]; ok {
-		return hit.data, hit.err
+		return hit.data, hit.contentType, hit.err
 	}
-	data, err := loadAppIcon(sources)
-	appIconCache[id] = appIconResult{data: data, err: err}
-	return data, err
+	data, contentType, err := loadAppIconFor(id)
+	appIconCache[id] = appIconResult{data: data, contentType: contentType, err: err}
+	return data, contentType, err
+}
+
+func loadAppIconFor(id string) ([]byte, string, error) {
+	if sources, ok := appIconSources[id]; ok {
+		data, err := loadAppIcon(sources)
+		if err != nil {
+			return nil, "", err
+		}
+		return data, "image/png", nil
+	}
+	if !strings.HasPrefix(id, "browser-") {
+		return nil, "", os.ErrNotExist
+	}
+	if id == "browser-default" {
+		return builtinBrowserIconResult("")
+	}
+	entry, found := findBrowser(id)
+	if found && entry.IconSource != "" {
+		if strings.EqualFold(filepath.Ext(entry.IconSource), ".icns") {
+			if data, err := loadAppIcon([]string{entry.IconSource}); err == nil {
+				return data, "image/png", nil
+			}
+		} else if data, contentType, err := loadIconFile(entry.IconSource); err == nil {
+			return data, contentType, nil
+		}
+	}
+	brand := ""
+	if found {
+		brand = entry.Brand
+	}
+	return builtinBrowserIconResult(brand)
+}
+
+func builtinBrowserIconResult(brand string) ([]byte, string, error) {
+	data, ok := builtinBrowserIcon(brand)
+	if !ok {
+		return nil, "", os.ErrNotExist
+	}
+	return data, "image/svg+xml", nil
+}
+
+func loadIconFile(source string) ([]byte, string, error) {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) == 0 || len(data) > 1<<20 {
+		return nil, "", errors.New("unexpected icon size")
+	}
+	switch strings.ToLower(filepath.Ext(source)) {
+	case ".svg":
+		return data, "image/svg+xml", nil
+	case ".webp":
+		return data, "image/webp", nil
+	case ".png":
+		return data, "image/png", nil
+	}
+	contentType := http.DetectContentType(data)
+	if !strings.HasPrefix(contentType, "image/") {
+		return nil, "", errors.New("unsupported icon type")
+	}
+	return data, contentType, nil
 }
 
 func loadAppIcon(sources []string) ([]byte, error) {

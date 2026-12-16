@@ -56,7 +56,7 @@ import {
   sortArtifactsForDock, pushArtifactTurn, parseArtifactTurns,
 } from './artifacts.js';
 import { createArtifactTracker } from './artifacttracker.js';
-import { compatibleOpeners, currentOpener as resolveCurrentOpener, openerKind } from './openers.js';
+import { compatibleOpeners, currentOpener as resolveCurrentOpener, openerKind, isBrowserOpener } from './openers.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -2271,7 +2271,7 @@ document.addEventListener('error', (ev) => {
   const span = document.createElement('span');
   span.className = 'opener-ico fallback';
   span.title = openerLabel(id);
-  span.innerHTML = SVG_OPEN_OTHER;
+  span.innerHTML = isBrowserOpener(id) ? SVG_BROWSER : SVG_OPEN_OTHER;
   img.replaceWith(span);
 }, true);
 
@@ -5223,6 +5223,7 @@ function bindArtifactView() {
 
 /** 链接旁的两个独立动作：主图标直接打开，菜单按钮只选默认应用。 */
 const SVG_OPEN_OTHER = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5 7.8 8.2M12 9.5v3.2a.8.8 0 0 1-.8.8H3.3a.8.8 0 0 1-.8-.8V4.8a.8.8 0 0 1 .8-.8h3.2"/></svg>';
+const SVG_BROWSER = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.8"/><path d="M2.2 5.8h11.6M4.4 4.3h.01M6.3 4.3h.01"/></svg>';
 
 function openerControlHtml(path, line, label) {
   const current = currentOpener(path);

@@ -12,6 +12,10 @@ export function openerKind(path) {
 const FALLBACK_BROWSER = { id: 'browser-default', label: '默认浏览器', kind: 'browser', defaultBrowser: true };
 const FALLBACK_GENERAL = { id: 'default', label: '系统默认应用', kind: 'general' };
 
+export function isBrowserOpener(id) {
+  return id === 'browser-default' || String(id || '').startsWith('browser-');
+}
+
 export function compatibleOpeners(list, path) {
   const source = Array.isArray(list) ? list.filter((o) => o && o.id && o.available !== false) : [];
   const kind = openerKind(path);

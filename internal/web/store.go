@@ -663,17 +663,81 @@ func walkFiles(root, dir string, depth int, out *[]string, started time.Time) {
 	}
 }
 
-// DetectEditor looks for a local editor used by file:line links.
-func DetectEditor() string {
-	if e := strings.TrimSpace(os.Getenv("CODEX_WEB_EDITOR")); e != "" {
-		return e
-	}
-	for _, bin := range []string{"zed", "code", "cursor"} {
-		if _, err := exec.LookPath(bin); err == nil {
-			return bin
+var lookPath = exec.LookPath
+
+type localCapabilitySnapshot struct {
+	editor string
+	zed    bool
+	code   bool
+	cursor bool
+}
+
+var (
+	localCapabilitiesMu     sync.Mutex
+	localCapabilitiesLoaded bool
+	localCapabilities       localCapabilitySnapshot
+)
+
+func probeLocalCapabilities() localCapabilitySnapshot {
+	cap := localCapabilitySnapshot{editor: strings.TrimSpace(os.Getenv("CODEX_WEB_EDITOR"))}
+	cap.zed = lookPathOK("zed")
+	cap.code = lookPathOK("code")
+	cap.cursor = lookPathOK("cursor")
+	if cap.editor == "" {
+		switch {
+		case cap.zed:
+			cap.editor = "zed"
+		case cap.code:
+			cap.editor = "code"
+		case cap.cursor:
+			cap.editor = "cursor"
 		}
 	}
-	return ""
+	return cap
+}
+
+func lookPathOK(name string) bool {
+	_, err := lookPath(name)
+	return err == nil
+}
+
+func localCapabilitiesSnapshot() localCapabilitySnapshot {
+	localCapabilitiesMu.Lock()
+	defer localCapabilitiesMu.Unlock()
+	if !localCapabilitiesLoaded {
+		localCapabilities = probeLocalCapabilities()
+		localCapabilitiesLoaded = true
+	}
+	return localCapabilities
+}
+
+func warmLocalCapabilities() {
+	localCapabilitiesSnapshot()
+}
+
+func resetLocalCapabilitiesForTest() {
+	localCapabilitiesMu.Lock()
+	localCapabilitiesLoaded = false
+	localCapabilities = localCapabilitySnapshot{}
+	localCapabilitiesMu.Unlock()
+}
+
+func (c localCapabilitySnapshot) editorAvailable(id string) bool {
+	switch id {
+	case "zed":
+		return c.zed
+	case "code":
+		return c.code
+	case "cursor":
+		return c.cursor
+	default:
+		return true
+	}
+}
+
+// DetectEditor looks for a local editor used by file:line links.
+func DetectEditor() string {
+	return localCapabilitiesSnapshot().editor
 }
 
 // OpenerInfo describes an external application the UI can offer.
@@ -699,14 +763,10 @@ var OpenerOrder = []string{"zed", "code", "cursor", "finder", "default"}
 // AvailableOpeners reports which editors are actually installed on this machine.
 // Finder / the system default app are always offered.
 func AvailableOpeners() []OpenerInfo {
+	cap := localCapabilitiesSnapshot()
 	out := make([]OpenerInfo, 0, len(OpenerOrder))
 	for _, id := range OpenerOrder {
-		available := true
-		switch id {
-		case "zed", "code", "cursor":
-			_, err := exec.LookPath(id)
-			available = err == nil
-		}
+		available := cap.editorAvailable(id)
 		out = append(out, OpenerInfo{ID: id, Label: openerLabels[id], Available: available, Kind: "general"})
 	}
 	out = append(out, browserCatalogEntries()...)

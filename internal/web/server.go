@@ -69,9 +69,12 @@ type Server struct {
 	md2xCache      map[string]md2xCacheEntry
 	md2xCacheBytes int64
 
-	md2xBinMu sync.Mutex
-	md2xBin   string
-	md2xBinAt time.Time
+	md2xCapMu      sync.Mutex
+	md2xBinLoaded  bool
+	md2xBin        string
+	md2xToolsReady bool
+	md2xD2         string
+	md2xChrome     string
 }
 
 type skillsCacheEntry struct {
@@ -1829,7 +1832,9 @@ func summarizeDecision(result, errRaw json.RawMessage) string {
 // Run listens on the first free port at or after cfg.Port, serves until ctx is
 // cancelled or /api/shutdown is called, then tears everything down.
 func Run(ctx context.Context, cfg Config) error {
+	warmProcessCapabilities()
 	s := New(cfg)
+	s.warmMd2xCapabilities()
 	port := cfg.Port
 	var ln net.Listener
 	var err error
@@ -1890,6 +1895,11 @@ func Run(ctx context.Context, cfg Config) error {
 	return nil
 }
 
+func warmProcessCapabilities() {
+	warmBrowserCatalog()
+	warmLocalCapabilities()
+}
+
 func (s *Server) shutdown() {
 	s.hub.CloseAll()
 	if s.http != nil {
@@ -1906,12 +1916,12 @@ func (s *Server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Not found")
 		return
 	}
-	data, err := appIconFor(id)
+	data, contentType, err := appIconFor(id)
 	if err != nil {
 		fail(w, 404, "Not found")
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(200)

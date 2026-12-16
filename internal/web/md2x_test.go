@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -110,6 +111,125 @@ func TestMd2xPreviewSuccess(t *testing.T) {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing %q in args: %s", want, args)
 		}
+	}
+}
+
+func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
+	cases := []struct {
+		name       string
+		hasD2      bool
+		hasChrome  bool
+		wantMode   string
+		wantD2     string
+		wantChrome string
+	}{
+		{name: "both", hasD2: true, hasChrome: true, wantMode: "auto", wantD2: "/fake/d2", wantChrome: "/fake/chrome"},
+		{name: "d2 only", hasD2: true, wantMode: "d2", wantD2: "/fake/d2"},
+		{name: "chrome only", hasChrome: true, wantMode: "svg", wantChrome: "/fake/chrome"},
+		{name: "neither", wantMode: "mermaid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, ts, cwd := newServer(t)
+			writeDoc(t, cwd, "a.md", "# a")
+			writeDoc(t, cwd, "b.md", "# b")
+			argsFile := filepath.Join(t.TempDir(), "args")
+			d2File := filepath.Join(t.TempDir(), "d2")
+			chromeFile := filepath.Join(t.TempDir(), "chrome")
+			t.Setenv("MD2X_ARGS_FILE", argsFile)
+			t.Setenv("MD2X_D2_FILE", d2File)
+			t.Setenv("MD2X_CHROME_FILE", chromeFile)
+			t.Setenv("MD2X_D2", "")
+			t.Setenv("MD2X_CHROME", "")
+			t.Setenv("MD2X_BIN", fakeMd2x(t,
+				`printf '%s\n' "$@" > "$MD2X_ARGS_FILE"`+"\n"+
+					`printf '%s' "${MD2X_D2-}" > "$MD2X_D2_FILE"`+"\n"+
+					`printf '%s' "${MD2X_CHROME-}" > "$MD2X_CHROME_FILE"`+"\n"+
+					md2xResultScript(`<!doctype html><html><body>ok</body></html>`)))
+
+			oldLookPath := lookPath
+			calls := 0
+			lookPath = func(name string) (string, error) {
+				calls++
+				if tc.hasD2 && name == "d2" {
+					return "/fake/d2", nil
+				}
+				if tc.hasChrome && name == "chrome" {
+					return "/fake/chrome", nil
+				}
+				return "", os.ErrNotExist
+			}
+			t.Cleanup(func() { lookPath = oldLookPath })
+			oldExists := md2xPathExists
+			md2xPathExists = func(string) bool { return false }
+			t.Cleanup(func() { md2xPathExists = oldExists })
+
+			s.warmMd2xCapabilities()
+			warmedCalls := calls
+			for _, doc := range []string{"a.md", "b.md"} {
+				res := request(t, ts, "GET", previewURL(cwd, doc, "light"), nil, nil)
+				res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					t.Fatalf("preview %s status = %d", doc, res.StatusCode)
+				}
+			}
+			if _, ok := s.md2xBinPath(); !ok {
+				t.Fatal("cached md2x path disappeared")
+			}
+			_, _ = s.md2xDiagramBackends()
+			if calls != warmedCalls {
+				t.Fatalf("LookPath calls after warmup = %d, want %d", calls, warmedCalls)
+			}
+
+			args, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(args), "--diagram\n"+tc.wantMode+"\n") {
+				t.Fatalf("md2x args = %s, want --diagram %s", args, tc.wantMode)
+			}
+			d2, err := os.ReadFile(d2File)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chrome, err := os.ReadFile(chromeFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(d2) != tc.wantD2 || string(chrome) != tc.wantChrome {
+				t.Fatalf("md2x env d2=%q chrome=%q, want %q %q", d2, chrome, tc.wantD2, tc.wantChrome)
+			}
+		})
+	}
+}
+
+func TestMd2xBinPathCachesMissAndCanReset(t *testing.T) {
+	s, _, _ := newServer(t)
+	t.Setenv("MD2X_BIN", "")
+	oldLookPath := lookPath
+	calls := 0
+	lookPath = func(name string) (string, error) {
+		if name == "md2x" {
+			calls++
+		}
+		return "", os.ErrNotExist
+	}
+	t.Cleanup(func() { lookPath = oldLookPath })
+
+	for i := 0; i < 3; i++ {
+		if _, ok := s.md2xBinPath(); ok {
+			t.Fatal("missing md2x should not be available")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("LookPath(md2x) calls = %d, want 1", calls)
+	}
+	s.resetMd2xCapabilitiesForTest()
+	if _, ok := s.md2xBinPath(); ok {
+		t.Fatal("missing md2x should remain unavailable after reset")
+	}
+	if calls != 2 {
+		t.Fatalf("LookPath(md2x) calls after reset = %d, want 2", calls)
 	}
 }
 
