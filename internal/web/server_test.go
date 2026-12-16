@@ -290,6 +290,9 @@ func TestManifest(t *testing.T) {
 	if anon["id"] != "./" || anon["display"] != "standalone" || anon["start_url"] != "./" {
 		t.Fatalf("anonymous manifest = %v", anon)
 	}
+	if anon["name"] != "CDX" || anon["short_name"] != "CDX" {
+		t.Fatalf("manifest product name = %v / %v, want CDX", anon["name"], anon["short_name"])
+	}
 	if icons, _ := anon["icons"].([]any); len(icons) != 3 {
 		t.Fatalf("icons = %v", anon["icons"])
 	}

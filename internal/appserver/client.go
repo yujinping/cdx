@@ -201,7 +201,7 @@ func (c *Client) startAndInit(ctx context.Context) (map[string]any, error) {
 	params := map[string]any{
 		"clientInfo": map[string]any{
 			"name":    "codex-web",
-			"title":   "Codex Web",
+			"title":   "CDX",
 			"version": c.Version,
 		},
 		"capabilities": map[string]any{

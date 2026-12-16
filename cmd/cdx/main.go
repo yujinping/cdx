@@ -1,4 +1,4 @@
-// Command cdx runs Codex Web. One binary replaces the old cdx.sh: it daemonizes
+// Command cdx runs CDX. One binary replaces the old cdx.sh: it daemonizes
 // itself, keeps the pid/token/session/log files, and exposes start/stop/status.
 package main
 
@@ -79,7 +79,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "version", "-v", "--version":
-		fmt.Printf("cdx %s (codex web)\n", version.Version)
+		fmt.Printf("cdx %s (CDX)\n", version.Version)
 	case "help", "-h", "--help":
 		usage(os.Stdout)
 	default:
@@ -135,7 +135,7 @@ func start() error {
 		return fmt.Errorf("无法创建状态目录 %s: %w", p.dir, err)
 	}
 	if info, ok := running(p); ok {
-		fmt.Printf("Codex Web 已在运行（pid %d）\n  %s\n", info.pid, info.url)
+		fmt.Printf("CDX 已在运行（pid %d）\n  %s\n", info.pid, info.url)
 		return nil
 	}
 	cleanup(p)
@@ -195,7 +195,7 @@ func start() error {
 		return err
 	}
 	url := fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, token)
-	fmt.Printf("Codex Web v%s 已启动（pid %d）\n  %s\n", version.Version, pidOf(p), url)
+	fmt.Printf("CDX v%s 已启动（pid %d）\n  %s\n", version.Version, pidOf(p), url)
 	if os.Getenv("CDX_NO_OPEN") != "1" {
 		openBrowser(url)
 	}
@@ -217,7 +217,7 @@ func stop() error {
 	info, ok := running(p)
 	if !ok {
 		cleanup(p)
-		fmt.Println("Codex Web 未运行")
+		fmt.Println("CDX 未运行")
 		return nil
 	}
 	proc, err := os.FindProcess(info.pid)
@@ -230,7 +230,7 @@ func stop() error {
 	for time.Now().Before(deadline) {
 		if !alive(info.pid) {
 			cleanup(p)
-			fmt.Printf("已停止 Codex Web（pid %d）\n", info.pid)
+			fmt.Printf("已停止 CDX（pid %d）\n", info.pid)
 			return nil
 		}
 		time.Sleep(150 * time.Millisecond)
@@ -238,7 +238,7 @@ func stop() error {
 	_ = proc.Signal(syscall.SIGKILL)
 	time.Sleep(200 * time.Millisecond)
 	cleanup(p)
-	fmt.Printf("已强制停止 Codex Web（pid %d）\n", info.pid)
+	fmt.Printf("已强制停止 CDX（pid %d）\n", info.pid)
 	return nil
 }
 
@@ -246,9 +246,9 @@ func status() error {
 	p := statePaths()
 	info, ok := running(p)
 	if !ok {
-		return errors.New("Codex Web 未运行")
+		return errors.New("CDX 未运行")
 	}
-	fmt.Printf("Codex Web 运行中\n  pid:  %d\n  端口: %d\n  地址: %s\n  日志: %s\n",
+	fmt.Printf("CDX 运行中\n  pid:  %d\n  端口: %d\n  地址: %s\n  日志: %s\n",
 		info.pid, info.port, info.url, p.log)
 	return nil
 }
@@ -264,7 +264,7 @@ func run() error {
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.New("已有另一个 Codex Web 实例在运行")
+		return errors.New("已有另一个 CDX 实例在运行")
 	}
 	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	token, err := ensureSecret(p.token, web.RandomToken)

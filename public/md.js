@@ -1,4 +1,4 @@
-/* Markdown / diff / ANSI rendering for Codex Web.
+/* Markdown / diff / ANSI rendering for CDX.
  * Pure functions only: no DOM access, so they can be unit-tested in Node.
  */
 

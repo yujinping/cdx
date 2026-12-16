@@ -1,5 +1,5 @@
 /*
- * Shared event stream for every Codex Web tab.
+ * Shared event stream for every CDX tab.
  *
  * Browsers allow only six HTTP/1.1 connections per origin. Each tab holding its
  * own EventSource eats one of them, so the seventh tab would sit on

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.9 — 2026-12-16
+
+### 改进
+
+- 产品展示名统一为全大写 `CDX`：页面标题、启动遮罩、左栏品牌、错误页、标签页标题、PWA 名称、终端横幅、app-server 客户端标题、CLI 版本与状态文案，以及 README、WSL 文档、许可证和架构图
+- 会话区助手消息的角色标签由 `CODEX` 改为 `AI`，用户消息继续显示 `YOU`
+- `Codex CLI`、`codex app-server`、`codex login`、`CODEX_API_KEY`、`~/.codex`、`X-Codex-Web`、`codex-web` 等技术名称与兼容标识保持不变
+
+### 测试
+
+- `node --test public/*.test.mjs`、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过
+
 ## 0.16.8 — 2026-12-16
 
 ### 新增

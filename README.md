@@ -1,6 +1,6 @@
 <div align="center">
 
-# Codex Web
+# CDX
 
 **把 Codex CLI 装进浏览器**<br>
 本地网页工作台：聊天、跑命令、看 diff、审批。会话仍存在 `~/.codex`。
@@ -14,7 +14,7 @@
 
 </div>
 
-<img src="docs/assets/readme/hero-workbench.webp" alt="Codex Web 三栏工作台：左侧会话列表、中间对话与折叠过程、右侧代码预览" width="100%">
+<img src="docs/assets/readme/hero-workbench.webp" alt="CDX 三栏工作台：左侧会话列表、中间对话与折叠过程、右侧代码预览" width="100%">
 
 ## 为什么是 cdx
 
@@ -39,7 +39,7 @@
 
 <table>
 <tr>
-<td width="34%"><img src="docs/assets/readme/mobile-pwa.webp" alt="手机宽度下的 Codex Web 界面：顶栏、对话、折叠过程与输入区" width="100%"></td>
+<td width="34%"><img src="docs/assets/readme/mobile-pwa.webp" alt="手机宽度下的 CDX 界面：顶栏、对话、折叠过程与输入区" width="100%"></td>
 <td>
 <p>窄屏下侧栏改为抽屉，会话区保留完整阅读宽度；输入框支持粘贴 / 拖拽图片，Chrome 可以把本地页面安装成独立窗口应用。</p>
 <ul>

@@ -36,7 +36,7 @@ test('README is a visual landing page with real screenshot assets', async () => 
   const text = await readFile(readmePath, 'utf8');
   const lines = text.split('\n');
 
-  assert.match(text, /^#\s+Codex Web\b/m, 'README should start with the Codex Web title');
+  assert.match(text, /^#\s+CDX\b/m, 'README should start with the CDX title');
   assert.match(text, /把 Codex CLI 装进浏览器/, 'README should keep the one-line positioning');
   assert.match(text, /curl -fsSL https:\/\/raw\.githubusercontent\.com\/yujinping\/cdx\/master\/install\.sh \| bash/, 'install command must remain');
   assert.match(text, /cdx start/, 'README must show cdx start');

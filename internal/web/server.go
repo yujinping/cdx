@@ -409,8 +409,8 @@ func (s *Server) serveManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	manifest := map[string]any{
 		"id":               "./",
-		"name":             "Codex Web",
-		"short_name":       "Codex",
+		"name":             "CDX",
+		"short_name":       "CDX",
 		"description":      "本机 Codex 的浏览器控制台",
 		"lang":             "zh-CN",
 		"start_url":        startURL,
@@ -1872,7 +1872,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 
 	url := fmt.Sprintf("http://%s:%d/?token=%s", cfg.Bind, port, cfg.Token)
-	fmt.Printf("\n  Codex Web v%s 已启动\n  → %s\n\n", cfg.Version, url)
+	fmt.Printf("\n  CDX v%s 已启动\n  → %s\n\n", cfg.Version, url)
 	fmt.Println("  提示：网址里带访问令牌，不要分享给别人。Ctrl+C 退出。")
 	fmt.Println()
 	if os.Getenv("CODEX_WEB_NO_OPEN") != "1" && os.Getenv("CDX_NO_OPEN") != "1" {

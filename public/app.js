@@ -299,7 +299,7 @@ function showFatal(msg) {
   try { state.sse?.close(); } catch { /* ignore */ }
   const box = document.createElement('div');
   box.className = 'fatal';
-  box.innerHTML = `<h2>打不开 Codex Web</h2><p>${esc(msg)}</p>
+  box.innerHTML = `<h2>打不开 CDX</h2><p>${esc(msg)}</p>
     <p class="hint">服务端重启后访问令牌会变。回到终端，复制新的完整网址（带 <code>?token=…</code>）重新打开。</p>
     <button class="btn primary" id="fatal-reload">重新加载</button>`;
   document.body.innerHTML = '';
@@ -6534,7 +6534,7 @@ function paintItem(it, force = false) {
       if (node.dataset.thinkShape) { delete node.dataset.thinkShape; node.innerHTML = ''; }
       let body = node.querySelector('.msg-body');
       if (!body) {
-        node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div><div class="msg-body md"></div>`;
+        node.innerHTML = `<div class="msg-role">AI <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div><div class="msg-body md"></div>`;
         body = node.querySelector('.msg-body');
       }
       if (it._streaming) {
@@ -6731,7 +6731,7 @@ function paintAgentThink(it, node, text) {
       : `<div class="md answer-md">${renderMarkdown(t.answer)}</div>`)
     : '';
 
-  node.innerHTML = `<div class="msg-role">Codex <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div>
+  node.innerHTML = `<div class="msg-role">AI <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div>
     <div class="msg-body">
       ${t.hasThink ? `<div class="think-block">
         <button type="button" class="think-head" data-act="think-toggle" data-id="${esc(it.id)}" aria-expanded="${showThink}">
@@ -7341,7 +7341,7 @@ async function handleApprovalClick(e) {
   if (decision) {
     e.target.disabled = true;
     if (decision === 'reject-unknown') {
-      return respondEntry(entry, { error: { code: -32000, message: 'Declined by user in Codex Web' } });
+      return respondEntry(entry, { error: { code: -32000, message: 'Declined by user in CDX' } });
     }
     return respondEntry(entry, decisionPayload(entry.method, decision, p));
   }
@@ -7403,7 +7403,7 @@ function paintHeader() {
 function updateTitle() {
   const name = state.threadId ? (state.title || '会话') : '新对话';
   const pending = state.pending.size > 0 ? '● ' : '';
-  document.title = `${pending}${state.running ? '… ' : ''}${name} · Codex Web`;
+  document.title = `${pending}${state.running ? '… ' : ''}${name} · CDX`;
 }
 
 const SEND_ICON = '<svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor"></path></svg>';
@@ -8455,7 +8455,7 @@ function checkQuoteSelection() {
   const below = rect.top < 58;
   let x = Math.max(half + 8, Math.min(window.innerWidth - half - 8, rect.left + rect.width / 2));
   const y = below ? Math.min(window.innerHeight - 8, rect.bottom + 8) : Math.max(8, rect.top - 8);
-  // 选中消息第一行时，气泡默认会压住上方的「YOU / CODEX」标签，向右让开。
+  // 选中消息第一行时，气泡默认会压住上方的「YOU / AI」标签，向右让开。
   const role = startEl?.closest('.item')?.querySelector('.msg-role');
   if (role) {
     const labelRange = document.createRange();

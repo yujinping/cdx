@@ -14,8 +14,10 @@ test('style.css：编辑与复制按钮共用同一套外观规则', async () =>
   assert.ok(opacity, '编辑按钮缺少与复制一致的 hover 显隐行为');
 });
 
-test('用户消息角色标签用英文 You，与 Codex 对应（CSS 统一大写）', async () => {
+test('消息角色标签使用 You 和 AI（CSS 统一大写）', async () => {
   const js = await readFile(new URL('./app.js', import.meta.url), 'utf8');
   assert.match(js, /class="msg-role">You </);
   assert.doesNotMatch(js, /class="msg-role">你 </);
+  assert.match(js, /class="msg-role">AI </);
+  assert.doesNotMatch(js, /class="msg-role">Codex </);
 });
