@@ -3599,8 +3599,8 @@ function updateMetaRow() {
     const el = bar.querySelector(sel);
     return !!el && !el.hidden;
   });
-  // 用量胶囊是 dd 宿主（不是 .stat-pill），单独判断；轮次仍是 .stat-pill。
-  const hasStats = ['#stat-turns', '#stat-usage'].some((sel) => {
+  // 团队和轮次是 .stat-pill，用量是 dd 宿主，分别按自身 hidden 状态判断。
+  const hasStats = ['#stat-team', '#stat-turns', '#stat-usage'].some((sel) => {
     const el = bar.querySelector(sel);
     return !!el && !el.hidden;
   });
@@ -6068,9 +6068,10 @@ function paintTeamStat() {
   el.hidden = n <= 0;
   if (n > 0) {
     const t = el.querySelector('.stat-text');
-    if (t) t.textContent = `团队 ×${n}`;
+    if (t) t.textContent = `team ×${n}`;
     el.title = `本轮 ${n} 个子智能体正在运行`;
   }
+  updateMetaRow();
 }
 
 

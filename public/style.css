@@ -2605,6 +2605,7 @@ pre.tool-body { margin: 6px 0; max-height: 180px; white-space: pre-wrap; }
 .branch-spacer { flex: 1; min-width: 4px; }
 /* 分支行里的统计胶囊：比输入框下方那排更紧凑 */
 .branch-bar .stat-pill { font-size: 11px; padding: 0 4px; }
+.branch-bar .stat-team { flex: none; }
 /* 用量胶囊：三选一（累计 tok / 缓存命中 / 上下文），外观向统计胶囊靠 */
 #stat-usage { flex: none; }
 #stat-usage[hidden] { display: none; }
