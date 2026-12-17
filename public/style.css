@@ -3282,6 +3282,8 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .diff-sub { margin-top: 2px; color: var(--muted-2); font-size: 11.5px; }
+.fp-file-actions { display: inline-flex; align-items: center; justify-content: center; }
+.fp-file-actions svg { display: block; }
 .diff-sides {
   flex: none; display: flex; gap: 2px; padding: 2px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--panel-2);

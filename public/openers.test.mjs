@@ -35,7 +35,7 @@ test('HTML 和普通文件默认选择分别保存，选系统默认浏览器表
   const js = await import('node:fs/promises').then((fs) => fs.readFile(new URL('./app.js', import.meta.url), 'utf8'));
   assert.match(js, /\/api\/openers\/default/);
   assert.match(js, /defaultBrowser[\s\S]*automatic \? '' : app/);
-  assert.match(js, /currentOpener\(tab\.path\)/);
+  assert.match(js, /currentOpener\(file\)/);
   assert.match(js, /openerControlHtml\(a\.abs, null, name\)/);
 });
 

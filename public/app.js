@@ -2039,7 +2039,7 @@ function insertMention(rel) {
 function hideCtxMenu() {
   const el = $('#ctx-menu');
   if (el) el.hidden = true;
-  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], .ap-menu-btn[aria-expanded="true"]')
+  document.querySelectorAll('.artifact-openwith[aria-expanded="true"], .fileref-editor[aria-expanded="true"], .ws-menu-btn[aria-expanded="true"], .fp-menu-btn[aria-expanded="true"], .ap-menu-btn[aria-expanded="true"], .fp-file-actions[aria-expanded="true"]')
     .forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -2344,6 +2344,15 @@ function openCtxMenuAtEvent(e, target, items) {
     y = rect.bottom + 4;
   }
   openCtxMenu(x, y, items);
+}
+
+function openFpFileActions(button, tab) {
+  const file = fileTabPath(tab, state.cwd);
+  if (!file) return;
+  hideCtxMenu();
+  button.setAttribute('aria-expanded', 'true');
+  const rect = button.getBoundingClientRect();
+  openCtxMenu(rect.left, rect.bottom + 4, fileMenuItems(file));
 }
 
 async function openWith(file, app, line = 1) {
@@ -2651,6 +2660,19 @@ function fpSyncFilesBtn() {
 }
 
 function initFileTree() {
+  function bindPreviewFileActions(id, kind) {
+    const button = $('#' + id);
+    button?.addEventListener('click', (e) => {
+      const tab = fpActiveTab();
+      if (tab?.kind !== kind) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openFpFileActions(button, tab);
+    });
+  }
+  bindPreviewFileActions('fp-diff-menu', 'diff');
+  bindPreviewFileActions('fp-view-menu', 'view');
+
   $('#fp-tree').addEventListener('click', async (e) => {
     const menu = e.target.closest('.fp-menu-btn');
     if (menu) {
@@ -2825,10 +2847,6 @@ function initFileTree() {
     diffView.side = tab.side;
     setDiffSideUI();
     if (diffView.file) loadDiff(diffView.file, tab).catch(() => {});
-  });
-  $('#fp-diff-open')?.addEventListener('click', () => {
-    const tab = fpTabById(fp.active);
-    if (tab?.kind === 'diff') openFileRef(absOfChange(tab.path), 1);
   });
   $('#fp-full')?.addEventListener('click', () => setFpFull(!fp.full));
   window.addEventListener('focus', () => {
@@ -9123,10 +9141,6 @@ function wireUI() {
     if (tab._line) { tab._line = null; tab.raw = false; }
     else tab.raw = !tab.raw;
     renderFileViewBody(tab, tab._text);
-  });
-  $('#fp-view-open')?.addEventListener('click', () => {
-    const tab = fpActiveTab();
-    if (tab?.kind === 'view') openWith(tab.path, currentOpener(tab.path), tab._line || 1);
   });
   const copyCwd = () => {
     const p = fp.root || state.cwd;
