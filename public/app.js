@@ -5637,7 +5637,7 @@ let rebuilding = false;
 const EMPTY_HTML = `
   <div id="empty" class="empty">
     <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z" fill="currentColor" /></svg></div>
-    <h2>让 Codex 动手</h2>
+    <h2>让 AI 动手</h2>
     <p>在左侧工作区树里选一个目录，然后描述任务。它会读代码、改文件、跑命令，需要权限时先问你。</p>
     <div class="chips">
       <button data-prompt="看一下这个项目，用几句话说明它是做什么的">介绍这个项目</button>

@@ -39,3 +39,13 @@ test('产品展示名统一为全大写 CDX', async () => {
     assert.doesNotMatch(text, /Codex Web|CODEX WEB|codex web|Code Web/, `${path} 仍包含旧产品名`);
   }
 });
+
+test('新会话页和会话输入框使用 AI 称呼', async () => {
+  const html = await read('public/index.html');
+  const js = await read('public/app.js');
+
+  assert.ok(html.includes('placeholder="给 AI 派个活…（/ 或 $ 技能，@ 文件）"'));
+  assert.ok(!html.includes('给 Codex 派个活'));
+  assert.ok(js.includes('<h2>让 AI 动手</h2>'));
+  assert.ok(!js.includes('让 Codex 动手'));
+});
