@@ -44,6 +44,8 @@ const SPECS = {
   toml: { mode: 'toml', mime: 'text/x-toml' },
   sql: { mode: 'sql', mime: 'text/x-sql' },
   ruby: { mode: 'ruby', mime: 'text/x-ruby' },
+  groovy: { mode: 'groovy', mime: 'text/x-groovy' },
+  proguard: { mode: 'proguard', mime: 'text/x-proguard' },
   php: { mode: 'php', mime: 'application/x-httpd-php' },
   lua: { mode: 'lua', mime: 'text/x-lua' },
   perl: { mode: 'perl', mime: 'text/x-perl' },
@@ -79,6 +81,7 @@ const EXT_SPECS = {
   diff: 'diff', patch: 'diff', proto: 'protobuf', cmake: 'cmake',
   ini: 'properties', cfg: 'properties', conf: 'properties', env: 'properties',
   properties: 'properties', editorconfig: 'properties', nginx: 'nginx',
+  gradle: 'groovy', aidl: 'java', pro: 'proguard',
 };
 
 const NAME_SPECS = {
@@ -87,9 +90,11 @@ const NAME_SPECS = {
   'go.mod': 'toml',
   'go.sum': 'toml',
   cmakelists: 'cmake',
+  'cmakelists.txt': 'cmake',
   gemfile: 'ruby',
   rakefile: 'ruby',
   nginx: 'nginx',
+  gradlew: 'shell',
   '.gitignore': 'properties',
   '.gitattributes': 'properties',
   '.gitmodules': 'properties',

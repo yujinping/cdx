@@ -1,5 +1,5 @@
-// 右侧栏标签页的 HTML。文件树是常驻页，不给关闭按钮；
-// 改动 / 文件预览是按需打开的，可关闭。
+// 右侧栏标签页的 HTML。文件树、变更和横屏对话都是常驻页，
+// 不给关闭按钮；文件预览按需打开，可关闭。
 
 import { escapeHtml as esc } from './md.js';
 
@@ -14,8 +14,20 @@ export function fileTabPath(tab, cwd = '') {
 }
 
 export function tabClosable(kind) {
-  // 文件树与横屏「对话」都是常驻页：没有关闭按钮，中键等入口也忽略。
-  return kind !== 'files' && kind !== 'chat';
+  // 文件树、变更与横屏「对话」都是常驻页：没有关闭按钮，中键等入口也忽略。
+  return kind !== 'files' && kind !== 'changes' && kind !== 'chat';
+}
+
+const FP_FIXED_KINDS = ['chat', 'changes', 'files'];
+
+/* 固定标签按「对话、变更、文件」排列，预览连续排在后面；各组内部保持原有顺序。 */
+export function orderFpTabs(tabs) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  const isPreview = (tab) => tab?.kind === 'view' || tab?.kind === 'diff';
+  const fixed = FP_FIXED_KINDS.flatMap((kind) => list.filter((tab) => tab?.kind === kind));
+  const previews = list.filter(isPreview);
+  const others = list.filter((tab) => !FP_FIXED_KINDS.includes(tab?.kind) && !isPreview(tab));
+  return [...fixed, ...previews, ...others];
 }
 
 /**
@@ -38,13 +50,13 @@ export function tabHtml(tab, { active = false, count = 0 } = {}) {
 }
 
 /**
- * 右栏默认激活的标签：已保存偏好可用就用它；否则优先「变更」，再「文件」，
+ * 右栏默认激活的标签：已保存偏好可用就用它；否则优先「文件」，再「变更」，
  * 最后退回第一个标签。空列表返回空串。
  */
 export function defaultFpTab(tabs, saved = '') {
   const list = Array.isArray(tabs) ? tabs : [];
   if (saved && list.some((t) => t.id === saved)) return saved;
-  if (list.some((t) => t.id === 'changes')) return 'changes';
   if (list.some((t) => t.id === 'files')) return 'files';
+  if (list.some((t) => t.id === 'changes')) return 'changes';
   return list[0]?.id || '';
 }

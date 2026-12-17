@@ -35,7 +35,7 @@ import {
 } from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { relativePathForCopy } from './pathmenu.js';
-import { fileTabPath, tabHtml, tabClosable, defaultFpTab } from './fptabs.js';
+import { fileTabPath, tabHtml, tabClosable, defaultFpTab, orderFpTabs } from './fptabs.js';
 import { treeRows, treeKey } from './filetree.js';
 import { conventionalFileBadge, conventionalFileRole } from './fileicons.js';
 import {
@@ -3010,8 +3010,8 @@ function initResizers() {
 /* ------------------------------------------------------ 右侧栏多 Tab */
 
 const FP_BASE_TABS = [
-  { id: 'files', kind: 'files', title: '文件' },
   { id: 'changes', kind: 'changes', title: '变更' },
+  { id: 'files', kind: 'files', title: '文件' },
 ];
 
 let gitCount = 0;
@@ -3022,9 +3022,9 @@ function fpTabById(id) {
 
 function fpSeedTabs() {
   if (fp.tabs.length) return;
-  fp.tabs = FP_BASE_TABS
+  fp.tabs = orderFpTabs(FP_BASE_TABS
     .filter((t) => t.kind !== 'changes' || changesTabEnabled())
-    .map((t) => ({ ...t }));
+    .map((t) => ({ ...t })));
   fp.active = defaultFpTab(fp.tabs, LS.get('fp-tab', ''));
 }
 
@@ -3037,9 +3037,8 @@ function applyChangesTabSetting({ restore = false } = {}) {
   const hasChanges = !!fpTabById('changes');
   if (on) {
     if (hasChanges) return;
-    const at = fp.tabs.findIndex((t) => t.kind === 'files');
-    fp.tabs.splice(at < 0 ? fp.tabs.length : at + 1, 0, { id: 'changes', kind: 'changes', title: '变更' });
-    if ((restore && LS.get('fp-tab') === 'changes') || !LS.get('fp-tab')) {
+    fp.tabs = orderFpTabs([...fp.tabs, { id: 'changes', kind: 'changes', title: '变更' }]);
+    if (restore && LS.get('fp-tab') === 'changes') {
       fp.active = 'changes';
       showFpPane('changes');
       if (fp.open) activateFpTab('changes', { persist: false });
@@ -3053,7 +3052,7 @@ function applyChangesTabSetting({ restore = false } = {}) {
   gitChanges.seq++;
   if (hadDiff) diffView.seq++;
   const active = fpActiveTab();
-  fp.tabs = fp.tabs.filter((t) => t.kind !== 'changes' && t.kind !== 'diff');
+  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'changes' && t.kind !== 'diff'));
   if (active && (active.kind === 'changes' || active.kind === 'diff')) {
     fp.active = fpTabById('files') ? 'files' : (fp.tabs[0]?.id || '');
   }
@@ -3197,11 +3196,11 @@ function ensureChatTab() {
   // 否则 fpSeedTabs 看到数组非空会直接返回，右栏只剩一个对话 Tab。
   fpSeedTabs();
   if (fpTabById('chat')) return;
-  fp.tabs.unshift({ id: 'chat', kind: 'chat', title: '对话' });
+  fp.tabs = orderFpTabs([{ id: 'chat', kind: 'chat', title: '对话' }, ...fp.tabs]);
 }
 
 function removeChatTab() {
-  fp.tabs = fp.tabs.filter((t) => t.kind !== 'chat');
+  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'chat'));
   if (fp.active === 'chat') fp.active = defaultFpTab(fp.tabs, '');
 }
 
@@ -3312,7 +3311,7 @@ function initPhoneLandscape() {
 
 function closeFpTab(id) {
   const target = fpTabById(id);
-  // 文件树是常驻页：没有关闭按钮，中键/其他入口也一并忽略。
+  // 文件树、变更和横屏对话是常驻页：没有关闭按钮，中键/其他入口也一并忽略。
   if (!target || !tabClosable(target.kind)) return;
   const i = fp.tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
@@ -3332,7 +3331,7 @@ function closeFpTab(id) {
 
 function dropDiffTabs() {
   const before = fp.tabs.length;
-  fp.tabs = fp.tabs.filter((t) => t.kind !== 'diff');
+  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'diff'));
   if (!fpTabById(fp.active)) {
     fp.active = fpTabById('changes') ? 'changes' : (fp.tabs[0]?.id || '');
   }
@@ -3765,9 +3764,8 @@ function openFileViewTab(absPath, line = null) {
   const id = 'view:' + absPath;
   let tab = fpTabById(id);
   if (!tab) {
-    const at = fp.tabs.findIndex((t) => t.id === fp.active);
     tab = { id, kind: 'view', title: fileBaseName(absPath), path: absPath };
-    fp.tabs.splice(at + 1, 0, tab);
+    fp.tabs = orderFpTabs([...fp.tabs, tab]);
   }
   tab._line = Number(line) > 0 ? Number(line) : null;
   activateFpTab(tab.id);
@@ -4003,7 +4001,6 @@ function openDiffTab(relPath, side = 'worktree') {
   let tab = fpTabById(id);
   if (!tab) {
     const sides = diffSides(file);
-    const at = fp.tabs.findIndex((t) => t.id === fp.active);
     tab = {
       id,
       kind: 'diff',
@@ -4011,7 +4008,7 @@ function openDiffTab(relPath, side = 'worktree') {
       path: file.path,
       side: side === 'staged' && sides.staged ? 'staged' : (sides.worktree ? 'worktree' : 'staged'),
     };
-    fp.tabs.splice(at + 1, 0, tab);
+    fp.tabs = orderFpTabs([...fp.tabs, tab]);
   } else if (side === 'staged' && diffSides(file).staged) {
     tab.side = 'staged';
   }
