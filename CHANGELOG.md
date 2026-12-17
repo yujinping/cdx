@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.16.11 — 2026-12-17
+
+### 新增
+
+- 右栏源码预览补齐 Android 开发常用高亮：`.gradle` 使用 Groovy，Java/Kotlin 与 Kotlin DSL、XML、properties、TOML、JSON、YAML、Protobuf、CMake 和 Markdown 沿用对应模式；`.aidl` 使用 Java 兼容高亮，`.pro` 使用轻量 ProGuard / R8 规则高亮，`gradlew` 按 shell 脚本处理
+- 输入框右键「粘贴」支持剪贴板图片：与 `Cmd/Ctrl+V` 一致走上传链路加入待发附件；文本与图片同时存在时两者都处理，`navigator.clipboard.read()` 不可用时回退纯文本粘贴
+- 「粘贴」项的可用状态按浏览器实际剪贴板能力判断；剪贴板为空、权限被拒、图片格式不支持分别给出可理解的提示
+
+### 改进
+
+- 右栏「变更」标签改为常驻入口，不再显示关闭按钮，中键也不会关闭；固定标签按「变更、文件」排列，文件预览和差异预览统一排在固定标签之后
+- 没有已保存标签偏好时，右栏初始默认选中「文件」；启用「变更」标签不会自动抢走当前文件页
+- 同一份草稿中重复粘贴同一张图片不再重复添加（右键粘贴、键盘粘贴、拖拽一致），命中时提示一次「相同图片已在附件中」；一次粘贴多张图片按 `clipboard-1.png`、`clipboard-2.png`… 编号
+
+### 修复
+
+- 补齐 `CMakeLists.txt` 的文件识别，使 Android NDK 的 CMake 构建文件能够按 CMake 模式高亮
+
+### 测试
+
+- `node --test public/*.test.mjs`（399 项）、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过
+
 ## 0.16.10 — 2026-12-16
 
 ### 改进
