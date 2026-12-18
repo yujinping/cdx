@@ -185,43 +185,86 @@ function loadMode(name) {
 }
 
 /* Markdown 渲染出来的代码块：用 CodeMirror.runMode 生成 <span class="cm-*">，
-   不创建编辑器实例，也就没有额外的光标、事件与内存开销。 */
-export async function highlightRenderedCode(root) {
-  if (!root) return;
-  const blocks = [...root.querySelectorAll('pre.code[data-hl-lang]')].filter((pre) => {
-    const code = pre.firstElementChild;
-    if (!code || code.dataset.hl) return false;
-    if (!SPECS[LANG_ALIASES[String(pre.dataset.hlLang || '').toLowerCase()]]) return false;
-    const text = code.textContent;
-    return text.length <= 20000 && text.split('\n').length <= 2000;
-  });
-  if (!blocks.length) return;
+   不创建编辑器实例，也就没有额外的光标、事件与内存开销。
+   历史重建会一次插入很多消息，所以只处理进入视口的块，并按帧逐个让出主线程。 */
+let highlightObserver = null;
+const highlightWaiting = new Set();
+let highlightQueue = Promise.resolve();
 
+function highlightSpecFor(pre) {
+  return SPECS[LANG_ALIASES[String(pre.dataset.hlLang || '').toLowerCase()]];
+}
+
+async function highlightBlock(pre) {
+  const spec = highlightSpecFor(pre);
+  if (!spec) return;
   let CM;
   try {
     CM = await loadCore();
     if (!runModePromise) runModePromise = loadScript(new URL('runmode.js', BASE).href);
     await runModePromise;
+    await loadMode(spec.mode);
   } catch {
     runModePromise = null;
     return;
   }
+  const code = pre.firstElementChild;
+  if (!code || code.dataset.hl || !pre.isConnected) return;
+  const text = code.textContent;
+  code.dataset.hl = '1';
+  code.classList.add('cm-s-cdx');
+  try {
+    CM.runMode(text, spec.mime, code);
+  } catch {
+    code.textContent = text;
+  }
+}
 
-  await Promise.all(blocks.map(async (pre) => {
-    const spec = SPECS[LANG_ALIASES[String(pre.dataset.hlLang || '').toLowerCase()]];
-    if (!spec) return;
-    try { await loadMode(spec.mode); } catch { return; }
+function enqueueHighlight(pre) {
+  highlightQueue = highlightQueue.then(() => new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function' && !document.hidden) requestAnimationFrame(resolve);
+    else setTimeout(resolve, 0);
+  })).then(() => highlightBlock(pre)).catch(() => {});
+}
+
+export async function highlightRenderedCode(root) {
+  if (!root || typeof document === 'undefined') return;
+  const blocks = [...root.querySelectorAll('pre.code[data-hl-lang]')].filter((pre) => {
     const code = pre.firstElementChild;
-    if (!code || code.dataset.hl || !pre.isConnected) return;
+    if (!code || code.dataset.hl) return false;
+    if (!highlightSpecFor(pre)) return false;
     const text = code.textContent;
-    code.dataset.hl = '1';
-    code.classList.add('cm-s-cdx');
-    try {
-      CM.runMode(text, spec.mime, code);
-    } catch {
-      code.textContent = text;
-    }
-  }));
+    return text.length <= 20000 && text.split('\n').length <= 2000;
+  });
+  if (!blocks.length) return;
+
+  if (typeof IntersectionObserver !== 'function') {
+    for (const pre of blocks) enqueueHighlight(pre);
+    return;
+  }
+  if (!highlightObserver) {
+    highlightObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const pre = entry.target;
+        highlightObserver.unobserve(pre);
+        if (!highlightWaiting.has(pre)) continue;
+        highlightWaiting.delete(pre);
+        enqueueHighlight(pre);
+      }
+    }, { rootMargin: '240px 0px' });
+  }
+  // 重建会移除旧节点；下一轮观察前取消它们，避免观察列表一直攒着已脱离文档的块。
+  for (const pre of highlightWaiting) {
+    if (pre.isConnected) continue;
+    highlightWaiting.delete(pre);
+    highlightObserver.unobserve(pre);
+  }
+  for (const pre of blocks) {
+    if (highlightWaiting.has(pre)) continue;
+    highlightWaiting.add(pre);
+    highlightObserver.observe(pre);
+  }
 }
 
 /* 复用一个实例：右栏预览是一个共享的 body 节点，切 Tab 只换了内容，

@@ -1,6 +1,7 @@
 'use strict';
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
+import { createLruCache, markdownCacheKey } from './mdcache.js';
 import { renderMarkdownPreview } from './mdpreview.js';
 import { md2xPreviewURL, md2xLinkTarget, md2xSandbox } from './md2xframes.js';
 import {
@@ -50,6 +51,7 @@ import {
 } from './attentionview.js';
 import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from './wstree.js';
 import { normalizeWorkspaceSessionLimit, workspaceSessionCount, workspaceThreadView } from './threadwindow.js';
+import { turnsPageParams, pageTurnsAsc, mergeOlderTurns, mergeLatestTurns, turnCountText } from './threadpage.js';
 import { rowCenterCss, localRowCenterCss } from './topbar.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
@@ -170,6 +172,19 @@ function otherTabBusy(threadId) {
 
 const HISTORY_PAGE_TURNS = 40;
 
+/* 完成态 Markdown 的 HTML 按 item id + 内容长度 + 状态/阶段做小型 LRU，切回刚看过的会话直接复用。 */
+const markdownHtmlCache = createLruCache(300);
+function markdownHtml(id, text, phase = '') {
+  const src = String(text ?? '');
+  if (!id) return renderMarkdown(src);
+  const key = markdownCacheKey(id, src, phase);
+  const hit = markdownHtmlCache.get(key);
+  if (hit !== undefined) return hit;
+  const html = renderMarkdown(src);
+  markdownHtmlCache.set(key, html);
+  return html;
+}
+
 function savedViewMode() {
   const v = LS.get('ws-view', 'tree');
   return v === 'workspace' || v === 'attention' || v === 'tree' ? v : 'tree';
@@ -189,8 +204,9 @@ const state = {
   // 被团队块吸收的 item.id → 团队块 id，重建顺序时用来替换。
   absorbed: new Map(),
   historyTurns: [],
-  historyLimit: HISTORY_PAGE_TURNS,
-  historyStart: 0,
+  historyCursor: null,
+  historyLoading: false,
+  switchingTo: null,
   pending: new Map(),
   threads: [],
   nextCursor: null,
@@ -255,17 +271,19 @@ function threadKey() {
 
 /* ------------------------------------------------------------------ api */
 
-async function api(path, body) {
+async function api(path, body, opts = {}) {
   const init = { credentials: 'same-origin', headers: { 'X-Codex-Web': '1' } };
   if (body !== undefined) {
     init.method = 'POST';
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
+  if (opts.signal) init.signal = opts.signal;
   let res;
   try {
     res = await fetch(withBase(path), init);
   } catch (err) {
+    if (err?.name === 'AbortError') return { ok: false, aborted: true, error: { message: '请求已取消' } };
     return { ok: false, error: { message: `网络错误：${err.message}` } };
   }
   if (res.status === 401) {
@@ -280,9 +298,13 @@ async function api(path, body) {
   }
 }
 
-async function rpc(method, params = {}, timeoutMs) {
-  const j = await api('/api/rpc', { method, params, timeoutMs });
-  if (!j.ok) throw new Error(j.error?.message || `${method} 失败`);
+async function rpc(method, params = {}, timeoutMs, opts = {}) {
+  const j = await api('/api/rpc', { method, params, timeoutMs }, opts);
+  if (!j.ok) {
+    const err = new Error(j.error?.message || `${method} 失败`);
+    if (j.aborted) err.name = 'AbortError';
+    throw err;
+  }
   return j.result;
 }
 
@@ -1404,40 +1426,59 @@ async function refreshBootstrap() {
   renderBanner();
 }
 
-async function syncActiveThread({ merge = false } = {}) {
+let syncSeq = 0;
+let syncInFlight = null;
+
+async function syncActiveThread({ merge = false, force = false } = {}) {
   const tid = state.threadId;
-  if (!tid) return;
+  if (!tid || state.switchingTo) return;
+  if (syncInFlight && syncInFlight.tid === tid) return syncInFlight.promise;
   const now = Date.now();
-  if (now - (state.lastSyncAt || 0) < 1200) return;
+  if (!force && now - (state.lastSyncAt || 0) < 1200) return;
   state.lastSyncAt = now;
-  const res = await rpc('thread/read', { threadId: tid });
-  if (state.threadId !== tid) return;
-  const thread = res.thread || {};
-  if (!thread.id) return;
+  const seq = ++syncSeq;
+  const run = (async () => {
+    const res = await rpc('thread/read', { threadId: tid });
+    if (state.threadId !== tid || seq !== syncSeq) return;
+    const thread = res.thread || {};
+    if (!thread.id) return;
+    let page = null;
+    try {
+      page = await rpc('thread/turns/list', turnsPageParams(tid, null, HISTORY_PAGE_TURNS));
+    } catch { /* metadata is still useful when history cannot be read */ }
+    if (state.threadId !== tid || seq !== syncSeq) return;
+    if (page) {
+      const latest = pageTurnsAsc(page);
+      if (latest.length) {
+        const merged = mergeLatestTurns(state.historyTurns, latest);
+        if (merged.resetWindow) {
+          state.historyCursor = page?.nextCursor || null;
+          if (merged.turns.length) rebuildFromThread({ turns: merged.turns }, { progressive: true, preserveScroll: merge });
+        } else {
+          // 只处理最新一页；更早的已加载页与游标保持不动。
+          mergeFromThread({ turns: merged.turns }, { onlyTurns: latest });
+        }
+      }
+    }
+    state.title = thread.name || thread.preview || state.title;
+    const st = thread.status || {};
+    state.running = st.type === 'active';
+    state.awaiting = (st.activeFlags || []).includes('waitingOnApproval') || (st.activeFlags || []).includes('waitingOnUserInput');
+    const turns = state.historyTurns || [];
+    const active = [...turns].reverse().find((t) => t.status === 'inProgress');
+    state.turnId = active ? active.id : null;
+    paintHeader();
+    updateStatus();
+    // A recovery sync must not yank a reader back to the bottom.
+    if (merge) scrollToBottom();
+    else scrollToBottom(true);
+  })();
+  syncInFlight = { tid, promise: run };
   try {
-    const turns = await fetchThreadHistory(tid);
-    if (state.threadId !== tid) return;
-    if (turns.length || !thread.turns?.length) thread.turns = turns;
-  } catch { /* keep metadata */ }
-  const itemCount = (thread.turns || []).reduce((n, t) => n + (t.items?.length || 0), 0);
-  // A live turn can be materialised with zero persisted items. In that case keep
-  // what the SSE stream already rendered instead of blanking the conversation.
-  if (itemCount > 0 || state.order.length === 0) {
-    if (merge && state.order.length) mergeFromThread(thread);
-    else rebuildFromThread(thread);
+    await run;
+  } finally {
+    if (syncInFlight && syncInFlight.promise === run) syncInFlight = null;
   }
-  state.title = thread.name || thread.preview || state.title;
-  const st = thread.status || {};
-  state.running = st.type === 'active';
-  state.awaiting = (st.activeFlags || []).includes('waitingOnApproval') || (st.activeFlags || []).includes('waitingOnUserInput');
-  const turns = thread.turns || [];
-  const active = [...turns].reverse().find((t) => t.status === 'inProgress');
-  state.turnId = active ? active.id : null;
-  paintHeader();
-  updateStatus();
-  // A recovery sync must not yank a reader back to the bottom.
-  if (merge) scrollToBottom();
-  else scrollToBottom(true);
 }
 
 /* ------------------------------------------------------------------ threads */
@@ -1621,6 +1662,19 @@ function wsNodeOf(path, nodes = wsTree) {
   return null;
 }
 
+function paintSwitching() {
+  const main = document.querySelector('.convo-main');
+  if (main) main.classList.toggle('switching', !!state.switchingTo);
+  const box = $('#messages');
+  if (box) box.setAttribute('aria-busy', state.switchingTo ? 'true' : 'false');
+  const activeId = state.switchingTo || state.threadId;
+  document.querySelectorAll('.thread-item[data-id]').forEach((el) => {
+    const id = el.dataset.id;
+    el.classList.toggle('switching', !!state.switchingTo && id === state.switchingTo);
+    el.classList.toggle('active', id === activeId);
+  });
+}
+
 function paintWorkspaces() {
   const box = $('#ws-tree');
   if (!box) return;
@@ -1645,12 +1699,13 @@ function attentionItemHtml(item) {
   const t = item.thread;
   const meta = state.threadMeta[t.id] || {};
   const unread = meta.unread && t.id !== state.threadId;
-  const act = t.id === state.threadId ? ' active' : '';
+  const act = t.id === (state.switchingTo || state.threadId) ? ' active' : '';
+  const switching = t.id === state.switchingTo ? ' switching' : '';
   const title = threadLabel(t);
   const ws = item.workspace
     ? `<span class="attention-ws" title="${esc(t.cwd || '')}">${esc(item.workspace)}</span>`
     : '';
-  return `<div class="thread-item attention-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
+  return `<div class="thread-item attention-item${act}${switching}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
       ${unread ? '<span class="unread-dot" title="AI 已完成，未查看" aria-label="AI 已完成，未查看"></span>' : ''}
       <span class="t attention-text">${ws}<span class="attention-title">${esc(title)}</span></span>
       ${meta.running ? '<span class="spin" title="运行中"></span>' : ''}
@@ -1695,9 +1750,10 @@ function wsNodeHtml(node, depth) {
   const items = node.threads.map((t) => {
     const meta = state.threadMeta[t.id] || {};
     const unread = meta.unread && t.id !== state.threadId;
-    const act = t.id === state.threadId ? ' active' : '';
+    const act = t.id === (state.switchingTo || state.threadId) ? ' active' : '';
+    const switching = t.id === state.switchingTo ? ' switching' : '';
     const title = threadLabel(t);
-    return `<div class="thread-item${act}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
+    return `<div class="thread-item${act}${switching}${unread ? ' unread' : ''}" data-id="${esc(t.id)}" title="${esc(title)}">
         ${unread ? '<span class="unread-dot" title="AI 已完成，未查看" aria-label="AI 已完成，未查看"></span>' : ''}
         <span class="t">${esc(title)}</span>
         ${meta.running ? '<span class="spin" title="运行中"></span>' : ''}
@@ -1829,12 +1885,9 @@ function applyResumeSettings(res, thread) {
   if (res?.reasoningEffort) state.ddEffort.setValue(res.reasoningEffort);
 }
 
-/**
- * App-server 0.174+ no longer supports full-history hydration through
- * `thread/read { includeTurns: true }`. Page through `thread/turns/list`
- * instead (ascending, with full item detail).
- */
-async function fetchThreadHistory(threadId) {
+// 导出、统计、定位未挂 turnId 的消息等显式全量能力才翻完所有页；
+// 切换会话和自动同步都不走这里。
+async function fetchAllThreadTurns(threadId) {
   const turns = [];
   let cursor = null;
   for (let page = 0; page < 30; page++) {
@@ -1850,6 +1903,37 @@ async function fetchThreadHistory(threadId) {
     if (!cursor) break;
   }
   return turns;
+}
+
+function paintLoadEarlierState() {
+  const btn = $('#messages [data-load-earlier]');
+  if (!btn) return;
+  btn.disabled = !!state.historyLoading;
+  btn.classList.toggle('loading', !!state.historyLoading);
+  btn.textContent = state.historyLoading ? '加载中…' : `加载更早的 ${HISTORY_PAGE_TURNS} 轮`;
+}
+
+async function loadEarlierTurns() {
+  const tid = state.threadId;
+  const cursor = state.historyCursor;
+  if (!tid || !cursor || state.historyLoading) return;
+  state.historyLoading = true;
+  paintLoadEarlierState();
+  try {
+    const page = await rpc('thread/turns/list', turnsPageParams(tid, cursor, HISTORY_PAGE_TURNS));
+    if (state.threadId !== tid) return;
+    const turns = mergeOlderTurns(state.historyTurns, pageTurnsAsc(page));
+    state.historyCursor = page?.nextCursor || null;
+    state.historyLoading = false;
+    rebuildFromThread({ turns }, { preserveScroll: true });
+  } catch (err) {
+    if (state.threadId === tid) toast(err?.message || '加载更早消息失败');
+  } finally {
+    if (state.threadId === tid) {
+      state.historyLoading = false;
+      paintLoadEarlierState();
+    }
+  }
 }
 
 // 会话用量平时靠 localStorage 缓存；换端口、换浏览器或清过站点数据后本地是
@@ -1871,71 +1955,119 @@ async function restoreUsageFromServer(id) {
   } catch { /* 服务端不可用就保持现状 */ }
 }
 
+let resumeSeq = 0;
+let resumeAbort = null;
+
 async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
-  let res;
+  const seq = ++resumeSeq;
+  if (resumeAbort) resumeAbort.abort();
+  const abort = new AbortController();
+  resumeAbort = abort;
+  state.switchingTo = id;
+  cancelHistoryRender();
+  paintSwitching();
+
   try {
-    res = await rpc('thread/resume', { threadId: id, excludeTurns: true });
-  } catch (err) {
-    // Empty threads have no rollout yet; metadata-only read still works.
-    const r = await rpc('thread/read', { threadId: id });
-    res = { thread: r.thread || {}, model: r.thread?.model, approvalPolicy: null, sandbox: null };
-  }
-  const thread = res.thread || {};
-  if (!thread.id) throw new Error('会话不存在');
-  try {
-    const turns = await fetchThreadHistory(id);
+    let res;
+    try {
+      res = await rpc('thread/resume', { threadId: id, excludeTurns: true }, undefined, { signal: abort.signal });
+    } catch (err) {
+      if (err?.name === 'AbortError' || seq !== resumeSeq) return;
+      // Empty threads have no rollout yet; metadata-only read still works.
+      const r = await rpc('thread/read', { threadId: id }, undefined, { signal: abort.signal });
+      res = { thread: r.thread || {}, model: r.thread?.model, approvalPolicy: null, sandbox: null };
+    }
+    if (seq !== resumeSeq) return;
+    const thread = res.thread || {};
+    if (!thread.id) throw new Error('会话不存在');
+
+    // 首屏只取最近一页；更早的轮次由顶部按钮按需补。
+    let turns = [];
+    let cursor = null;
+    try {
+      const page = await rpc('thread/turns/list', turnsPageParams(id, null, HISTORY_PAGE_TURNS), undefined, { signal: abort.signal });
+      if (seq !== resumeSeq) return;
+      turns = pageTurnsAsc(page);
+      cursor = page?.nextCursor || null;
+    } catch (err) {
+      if (err?.name === 'AbortError' || seq !== resumeSeq) return;
+      // 最近一页都取不到时不提交切换，保留上一次画面并提示失败。
+      throw err;
+    }
     thread.turns = turns.length ? turns : (thread.turns || []);
-  } catch {
-    thread.turns = thread.turns || [];
+
+    if (state.queue.length) {
+      toast('已切换会话，之前排队的消息已丢弃');
+      state.queue = [];
+      paintQueue();
+    }
+
+    state.threadId = id;
+    state.switchingTo = null;
+    state.turnId = null;
+    state.historyCursor = cursor;
+    state.historyLoading = false;
+    state.lastSyncAt = Date.now();
+    loadArtifactTurns(id, { paint: false });
+    state.title = threadLabel(thread);
+    state.usage = LS.get('usage:' + id, null) || null;
+    loadTurnUsage(id);
+    paintUsage();
+    paintStats();
+    applyResumeSettings(res, thread);
+
+    const activeTurn = [...(thread.turns || [])].reverse().find((t) => t.status === 'inProgress');
+    state.turnId = activeTurn ? activeTurn.id : null;
+    const st = thread.status || {};
+    state.running = st.type === 'active';
+    state.awaiting = (st.activeFlags || []).some((f) => f === 'waitingOnApproval' || f === 'waitingOnUserInput');
+    const targetMeta = metaOf(id);
+    const wasUnread = targetMeta.unread;
+    targetMeta.unread = false;
+    targetMeta.running = state.running;
+    if (wasUnread) {
+      state.readQueue = enqueueRead(state.readQueue, id, attentionReadLimitOf(state.settings));
+    }
+
+    LS.set('threadId', id);
+    if (state.cwd) LS.set('last:' + state.cwd, id);
+    if (!keepDraft) loadDraft();
+
+    convoView.mode = 'chat';
+    applyConvoView();
+    rebuildFromThread(thread, { progressive: true });
+    paintSwitching();
+    scrollToBottom(true);
+
+    // 首帧之后再刷新右栏、侧栏和用量，不挡会话内容出现。
+    requestAnimationFrame(() => {
+      if (state.threadId !== id) return;
+      paintHeader();
+      paintWorkspaces();
+      refreshArtifacts();
+      updateStatus();
+      restoreUsageFromServer(id);
+      scheduleArtifactGitRefresh();
+    });
+
+    if (!silent) toast('已载入会话');
+  } catch (err) {
+    if (seq === resumeSeq && state.switchingTo === id) {
+      state.switchingTo = null;
+      paintSwitching();
+    }
+    if (seq !== resumeSeq || err?.name === 'AbortError') return;
+    throw err;
+  } finally {
+    if (resumeAbort === abort) resumeAbort = null;
   }
-
-  if (state.queue.length) {
-    toast('已切换会话，之前排队的消息已丢弃');
-    state.queue = [];
-    paintQueue();
-  }
-
-  state.threadId = id;
-  state.turnId = null;
-  loadArtifactTurns(id, { paint: false });
-  state.title = threadLabel(thread);
-  state.usage = LS.get('usage:' + id, null) || null;
-  loadTurnUsage(id);
-  paintUsage();
-  paintStats();
-  applyResumeSettings(res, thread);
-  rebuildFromThread(thread, { resetWindow: true });
-  convoView.mode = 'chat';
-  applyConvoView();
-  refreshArtifacts();
-  restoreUsageFromServer(id);
-
-  const turns = thread.turns || res.turns || [];
-  const activeTurn = [...turns].reverse().find((t) => t.status === 'inProgress');
-  state.turnId = activeTurn ? activeTurn.id : null;
-  const st = thread.status || {};
-  state.running = st.type === 'active';
-  state.awaiting = (st.activeFlags || []).some((f) => f === 'waitingOnApproval' || f === 'waitingOnUserInput');
-  scheduleArtifactGitRefresh();
-  const targetMeta = metaOf(id);
-  const wasUnread = targetMeta.unread;
-  targetMeta.unread = false;
-  targetMeta.running = state.running;
-  if (wasUnread) {
-    state.readQueue = enqueueRead(state.readQueue, id, attentionReadLimitOf(state.settings));
-  }
-
-  LS.set('threadId', id);
-  if (state.cwd) LS.set('last:' + state.cwd, id);
-  if (!keepDraft) loadDraft();
-  paintHeader();
-  paintWorkspaces();
-  updateStatus();
-  scrollToBottom(true);
-  if (!silent) toast('已载入会话');
 }
 
 function newThread(clearStorage = true, { focus = true } = {}) {
+  resumeSeq++;
+  if (resumeAbort) { resumeAbort.abort(); resumeAbort = null; }
+  state.switchingTo = null;
+  cancelHistoryRender();
   clearTaskFlags();
   if (state.queue.length) {
     state.queue = [];
@@ -1956,8 +2088,8 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   applyConvoView();
   refreshArtifacts();
   state.historyTurns = [];
-  state.historyLimit = HISTORY_PAGE_TURNS;
-  state.historyStart = 0;
+  state.historyCursor = null;
+  state.historyLoading = false;
   state.usage = null;
   state.turnUsage = null;
   state.images = [];
@@ -1965,6 +2097,7 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   paintStats();
   paintAttachments();
   showEmpty();
+  paintSwitching();
   paintHeader();
   updateStatus();
   paintWorkspaces();
@@ -5007,7 +5140,7 @@ function relinkTurnArtifacts(turnId) {
     }
     const body = node.querySelector('.msg-body');
     if (!body) continue;
-    body.innerHTML = renderMarkdown(text);
+    body.innerHTML = markdownHtml(it.id, text, it.phase);
     scheduleFileLinkify(body, turn);
     highlightRenderedCode(body);
     body._text = text;
@@ -5536,7 +5669,7 @@ async function openFileRef(file, line) {
 async function resolveTurnForItem(item) {
   if (item._turnId) return { turnId: item._turnId, prevTurnId: item._prevTurnId ?? null };
   if (!state.threadId) return null;
-  const turns = await fetchThreadHistory(state.threadId);
+  const turns = await fetchAllThreadTurns(state.threadId);
   for (let i = 0; i < turns.length; i++) {
     if ((turns[i].items || []).some((x) => x.id === item.id)) {
       return { turnId: turns[i].id, prevTurnId: i > 0 ? turns[i - 1].id : null };
@@ -5578,7 +5711,7 @@ async function editAndResend(item) {
 // 再把尚未落库的流式条目补在最后，避免导出时丢掉正在进行的回答。
 async function fullSessionItems(id) {
   let turns = [];
-  try { turns = await fetchThreadHistory(id); } catch { turns = []; }
+  try { turns = await fetchAllThreadTurns(id); } catch { turns = []; }
   if (!turns.length) turns = state.historyTurns || [];
   const items = turns.flatMap((t) => t.items || []);
   if (id === state.threadId) {
@@ -5598,7 +5731,7 @@ async function exportThread(id) {
   } else {
     const res = await rpc('thread/read', { threadId: id });
     thread = res.thread || {};
-    try { thread.turns = await fetchThreadHistory(id); } catch { thread.turns = []; }
+    try { thread.turns = await fetchAllThreadTurns(id); } catch { thread.turns = []; }
   }
   const lines = [`# ${thread.name || 'Codex 会话'}`, '', `- 目录：${thread.cwd || ''}`, `- 会话：${id}`, `- 导出：${new Date().toLocaleString()}`, ''];
   for (const turn of thread.turns || []) {
@@ -5664,168 +5797,208 @@ function sessionTurnCount() {
 // 分支行右侧的「x 轮」，排在用量胶囊前面；新会话没有轮次时不显示。
 function updateTurnCount() {
   const n = sessionTurnCount();
+  const label = turnCountText(n, !!state.historyCursor);
   const el = $('#stat-turns');
   if (el) {
     el.hidden = n < 1;
     const text = el.querySelector('.stat-text');
-    if (text) text.textContent = n >= 1 ? `${n} 轮` : '';
+    if (text) text.textContent = n >= 1 ? `${label} 轮` : '';
   }
   const tabCount = $('#agent-tabs [data-act="tab-main"] .agent-tab-count');
   if (tabCount) {
     tabCount.hidden = n < 1;
-    tabCount.textContent = n >= 1 ? String(n) : '';
+    tabCount.textContent = label;
   }
 }
 
-function syncHistoryTurns(turns, { reset = false } = {}) {
-  const next = Array.isArray(turns) ? turns : [];
-  const hadHistory = !!(state.historyTurns && state.historyTurns.length);
-  const prevLen = reset ? 0 : (state.historyTurns || []).length;
-  const grew = next.length - prevLen;
-  state.historyTurns = next;
-  if (reset || !hadHistory || !state.historyLimit) state.historyLimit = HISTORY_PAGE_TURNS;
-  else if (grew > 0) state.historyLimit += grew;
-  state.historyStart = Math.max(0, next.length - state.historyLimit);
+function syncHistoryTurns(turns) {
+  state.historyTurns = Array.isArray(turns) ? turns : [];
 }
 
 function windowedTurns() {
   const turns = state.historyTurns || [];
-  const start = state.historyStart || 0;
-  const out = [];
-  for (let ti = start; ti < turns.length; ti++) {
-    out.push({ turn: turns[ti], prevTurnId: ti > 0 ? turns[ti - 1].id : null });
-  }
-  return out;
+  return turns.map((turn, i) => ({ turn, prevTurnId: i > 0 ? turns[i - 1].id : null }));
 }
 
 function loadEarlierHtml() {
-  const n = Math.min(HISTORY_PAGE_TURNS, state.historyStart);
-  return `<div class="history-more"><button type="button" class="btn" data-load-earlier>加载更早的 ${n} 轮</button></div>`;
+  if (!state.historyCursor) return '';
+  const busy = state.historyLoading;
+  return `<div class="history-more"><button type="button" class="btn${busy ? ' loading' : ''}" data-load-earlier${busy ? ' disabled' : ''}>${busy ? '加载中…' : `加载更早的 ${HISTORY_PAGE_TURNS} 轮`}</button></div>`;
 }
 
-function rebuildFromThread(thread, { resetWindow = false, preserveScroll = false } = {}) {
+let historyRenderToken = 0;
+const RENDER_FRAME_BUDGET_MS = 8;
+
+function cancelHistoryRender() {
+  historyRenderToken++;
+  rebuilding = false;
+}
+
+function perfNow() {
+  return typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+}
+
+function yieldForRender(fn) {
+  if (typeof requestAnimationFrame === 'function' && !document.hidden) requestAnimationFrame(() => fn());
+  else setTimeout(fn, 0);
+}
+
+function rebuildFromThread(thread, { preserveScroll = false, progressive = false } = {}) {
   closeAgentView();
   state.mergeSig = '';
+  const token = ++historyRenderToken;
+  const tid = state.threadId;
   const box = $('#messages');
+  const wasNearBottom = state.nearBottom;
   const beforeHeight = preserveScroll && box ? box.scrollHeight : 0;
   const beforeTop = preserveScroll && box ? box.scrollTop : 0;
-  syncHistoryTurns(thread.turns || [], { reset: resetWindow });
+  syncHistoryTurns(thread.turns || []);
   rebuilding = true;
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
   if (box) box.innerHTML = '';
-  if (state.historyStart > 0 && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
-  for (const { turn, prevTurnId } of windowedTurns()) {
-    for (const item of turn.items || []) {
-      upsertItem(item, { final: item.status !== 'inProgress', turnId: turn.id });
+  if (state.historyCursor && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
+
+  const turns = windowedTurns();
+  let firstItemNode = null;
+
+  const finish = () => {
+    if (token !== historyRenderToken) return;
+    rebuilding = false;
+    updateEmpty();
+    updateTurnCount();
+    if (preserveScroll && box) {
+      if (wasNearBottom) {
+        state.nearBottom = true;
+        box.scrollTop = box.scrollHeight;
+      } else {
+        state.nearBottom = false;
+        box.scrollTop = beforeTop;
+      }
+      updateLatest();
+    } else if (!progressive || state.nearBottom) {
+      state.nearBottom = true;
+      scrollToBottom(true);
+    }
+    invalidateRailPositions();
+    scheduleRailRender();
+    scheduleActivityLayout();
+    paintAgentTabs();
+    if (fp.open) scheduleChangesRefresh();
+  };
+
+  const renderTurn = (entry) => {
+    if (!box) return false;
+    const beforeChildren = new Set(box.children);
+    const beforeOrderLen = state.order.length;
+    const prepended = !!firstItemNode;
+    for (const item of entry.turn.items || []) {
+      upsertItem(item, { final: item.status !== 'inProgress', turnId: entry.turn.id });
       // Remember where this item sits so "编辑并重发" can fork just before it.
       const stored = state.items.get(item.id);
-      if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
+      if (stored) { stored._turnId = entry.turn.id; stored._prevTurnId = entry.prevTurnId; }
     }
+    const addedIds = state.order.slice(beforeOrderLen);
+    if (addedIds.length) {
+      state.order.splice(beforeOrderLen);
+      state.order.unshift(...addedIds);
+    }
+    const addedNodes = [...box.children].filter((node) => !beforeChildren.has(node));
+    if (firstItemNode) {
+      for (const node of addedNodes) box.insertBefore(node, firstItemNode);
+    }
+    if (addedNodes.length) firstItemNode = addedNodes[0];
+    return prepended;
+  };
+
+  if (!progressive || turns.length <= 1) {
+    for (const entry of turns) renderTurn(entry);
+    if (preserveScroll && box && !wasNearBottom) {
+      box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
+      state.nearBottom = false;
+    }
+    finish();
+    return;
   }
-  rebuilding = false;
-  updateEmpty();
-  updateTurnCount();
-  if (preserveScroll && box) {
-    state.nearBottom = false;
-    box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
-    updateLatest();
-  } else {
-    // 历史消息重建后直接贴底，避免刷新后停在顶部。
-    state.nearBottom = true;
-    scrollToBottom(true);
-  }
-  invalidateRailPositions();
-  scheduleRailRender();
-  scheduleActivityLayout();
-  paintAgentTabs();
-  if (fp.open) scheduleChangesRefresh();
+
+  // 从最新一轮往旧画：首帧只处理 8ms 预算内的尾部回合并贴底，剩余回合在空闲帧向上补。
+  let next = turns.length - 1;
+  let firstChunk = true;
+  const step = () => {
+    if (token !== historyRenderToken || state.threadId !== tid) return;
+    const started = perfNow();
+    const beforeHeight = box ? box.scrollHeight : 0;
+    const beforeTop = box ? box.scrollTop : 0;
+    while (next >= 0) {
+      renderTurn(turns[next]);
+      next--;
+      if (perfNow() - started >= RENDER_FRAME_BUDGET_MS) break;
+    }
+    if (box) {
+      if (firstChunk && !preserveScroll) {
+        state.nearBottom = true;
+        box.scrollTop = box.scrollHeight;
+      } else if (state.nearBottom) {
+        box.scrollTop = box.scrollHeight;
+      } else {
+        // 用户已经向上滚动：向上补插旧回合时用高度差抵消，阅读位置不跳。
+        box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight);
+      }
+    }
+    firstChunk = false;
+    if (next >= 0) {
+      yieldForRender(step);
+      return;
+    }
+    finish();
+  };
+  step();
 }
 
-// Merge a freshly fetched history into the live view without clearing it.
-// Used after reconnects and tab restore, where SSE may have missed the end of a
-// turn: history supplies the missing items, while in-flight streamed items that
-// are not persisted yet stay visible at the end.
-function mergeFromThread(thread) {
-  syncHistoryTurns(thread.turns || []);
-  const history = [];
-  for (const { turn, prevTurnId } of windowedTurns()) {
-    for (const item of turn.items || []) history.push({ item, turn, prevTurnId });
+// Merge a freshly fetched latest page into the live view without clearing it.
+// 最新页覆盖已加载窗口时按 item id 增量更新/追加；更早的已加载页与游标不动。
+function historyItemChanged(prev, item) {
+  for (const f of ['text', 'aggregatedOutput', 'status', 'exitCode', 'phase', 'query', 'durationMs', 'command', 'tool', 'nickname', 'agentPath', 'agentThreadId']) {
+    if ((item[f] ?? '') !== (prev[f] ?? '')) return true;
   }
-  if (!history.length) return;
+  if (JSON.stringify(item.summary || []) !== JSON.stringify(prev.summary || [])) return true;
+  if (JSON.stringify(item.content || []) !== JSON.stringify(prev.content || [])) return true;
+  if (JSON.stringify(item.changes || []) !== JSON.stringify(prev.changes || [])) return true;
+  if (JSON.stringify(item.agentsStates || null) !== JSON.stringify(prev.agentsStates || null)) return true;
+  return false;
+}
+
+function mergeFromThread(thread, { onlyTurns = null } = {}) {
+  const all = Array.isArray(thread.turns) ? thread.turns : [];
+  syncHistoryTurns(all);
+  const updates = Array.isArray(onlyTurns) ? onlyTurns : all;
+  if (!updates.length) return;
+  const turnIndex = new Map();
+  all.forEach((t, i) => { if (t?.id) turnIndex.set(t.id, i); });
   const box = $('#messages');
   const savedTop = box ? box.scrollTop : 0;
   const wasNearBottom = state.nearBottom;
-  const oldOrder = state.order.slice();
-  const historyIds = new Set(history.map((h) => h.item.id));
-  const liveOnly = oldOrder.map((id) => state.items.get(id)).filter((it) => it && !historyIds.has(it.id));
-  // Rebuilding the DOM is only worth it when something changed. Visibility
-  // recovery runs on every tab return; without this guard a background tab
-  // switch would flash the whole conversation.
-  const sig = (state.threadId || '') + '#' + history.map(({ item }) =>
-    `${item.id}:${(item.text || '').length}:${(item.aggregatedOutput || '').length}:${(item.summary || []).join('').length}:${(item.content || []).join('').length}:${item.status || ''}`
-  ).join('|') + '#' + liveOnly.map((it) => it.id).join(',');
-  if (sig === state.mergeSig) return;
-  state.mergeSig = sig;
-
-  // Keep live-only items where they were, not blindly at the end: history can
-  // omit an in-flight reasoning item that sits before a command already saved.
-  const finalOrder = history.map((h) => h.item.id);
-  for (const it of liveOnly) {
-    const oldIdx = oldOrder.indexOf(it.id);
-    let at = finalOrder.length;
-    for (let i = oldIdx - 1; i >= 0; i--) {
-      const j = finalOrder.indexOf(oldOrder[i]);
-      if (j >= 0) { at = j + 1; break; }
-    }
-    if (at === finalOrder.length) {
-      for (let i = oldIdx + 1; i < oldOrder.length; i++) {
-        const j = finalOrder.indexOf(oldOrder[i]);
-        if (j >= 0) { at = j; break; }
+  rebuilding = true;
+  try {
+    for (const t of updates) {
+      if (!t?.id) continue;
+      const idx = turnIndex.has(t.id) ? turnIndex.get(t.id) : all.indexOf(t);
+      const prevTurnId = idx > 0 ? all[idx - 1]?.id : null;
+      for (const raw of t.items || []) {
+        if (!raw?.id) continue;
+        const prev = state.items.get(raw.id);
+        const item = normalizeThreadItem(raw);
+        if (prev && !historyItemChanged(prev, item)) continue;
+        upsertItem(raw, { final: item?.status !== 'inProgress', turnId: t.id });
+        const stored = state.items.get(raw.id);
+        if (stored) { stored._turnId = t.id; stored._prevTurnId = prevTurnId; }
       }
     }
-    finalOrder.splice(at, 0, it.id);
+  } finally {
+    rebuilding = false;
   }
-
-  rebuilding = true;
-  state.items.clear();
-  state.absorbed.clear();
-  state.order = [];
-  $('#messages').innerHTML = '';
-  if (state.historyStart > 0) $('#messages').insertAdjacentHTML('beforeend', loadEarlierHtml());
-  for (const { item, turn, prevTurnId } of history) {
-    upsertItem(item, { final: item.status !== 'inProgress', turnId: turn.id });
-    const stored = state.items.get(item.id);
-    if (stored) { stored._turnId = turn.id; stored._prevTurnId = prevTurnId; }
-  }
-  for (const it of liveOnly) {
-    state.items.set(it.id, it);
-    state.order.push(it.id);
-    const node = document.createElement('div');
-    node.className = 'item';
-    node.dataset.id = it.id;
-    $('#messages').appendChild(node);
-    paintItem(it, true);
-  }
-  // 被团队块吸收的 item 没有自己的节点，重排时把位置让给对应的团队块。
-  // 必须在 upsert 循环之后做：absorbed 映射是那一刻才建立的。
-  const displayOrder = [];
-  for (const id of finalOrder) {
-    const target = state.absorbed.get(id) || id;
-    if (!state.items.has(target)) continue;
-    if (!displayOrder.includes(target)) displayOrder.push(target);
-  }
-  // Reorder DOM nodes to the merged sequence.
-  state.order = displayOrder;
-  for (const id of displayOrder) {
-    const node = $(`#messages .item[data-id="${cssEsc(id)}"]`);
-    if (node) $('#messages').appendChild(node);
-  }
-  // Clearing the container resets scrollTop. Keep a reader who was scrolled up
-  // exactly where they were; near-bottom readers are handled by scrollToBottom.
   if (box) box.scrollTop = wasNearBottom ? box.scrollHeight : savedTop;
-  rebuilding = false;
   updateEmpty();
   updateTurnCount();
   invalidateRailPositions();
@@ -6175,7 +6348,8 @@ function paintAgentTabs() {
   const total = artifactTotal();
   const onArt = convoView.mode === 'artifacts';
   const turns = sessionTurnCount();
-  const chatCount = `<span class="agent-tab-count"${turns ? '' : ' hidden'}>${turns || ''}</span>`;
+  const turnLabel = turnCountText(turns, !!state.historyCursor);
+  const chatCount = `<span class="agent-tab-count"${turns ? '' : ' hidden'}>${turnLabel}</span>`;
   let dot = '';
   if (agg.tone === 'running') {
     dot = `<span class="agent-dot" data-state="running" title="${agg.running} 个任务运行中" aria-hidden="true"></span>`;
@@ -6630,7 +6804,7 @@ function paintItem(it, force = false) {
         const wasStreaming = body.classList.contains('streaming');
         body.classList.remove('streaming');
         if (body._text !== text || wasStreaming) {
-          body.innerHTML = renderMarkdown(text);
+          body.innerHTML = markdownHtml(it.id, text, it.phase);
           if (!isCommentary(it.phase)) scheduleFileLinkify(body, it._turnId || state.turnId);
           highlightRenderedCode(body);
           body._text = text;
@@ -6808,12 +6982,12 @@ function paintAgentThink(it, node, text) {
   const thinkBody = showThink
     ? `<div class="think-body">${streaming
         ? `<div class="reason-text think-live">${esc(t.thinking)}</div>`
-        : `<div class="md">${renderMarkdown(t.thinking)}</div>`}</div>`
+        : `<div class="md">${markdownHtml(it.id, t.thinking, 'think')}</div>`}</div>`
     : (preview ? `<div class="think-preview">${esc(preview)}</div>` : '');
   const answer = t.answer
     ? (streaming
       ? `<div class="answer-text answer-live">${esc(t.answer)}</div>`
-      : `<div class="md answer-md">${renderMarkdown(t.answer)}</div>`)
+      : `<div class="md answer-md">${markdownHtml(it.id, t.answer, (it.phase || '') + ':answer')}</div>`)
     : '';
 
   node.innerHTML = `<div class="msg-role">AI <button type="button" class="mini copy-msg" data-copy-msg title="复制这条消息">复制</button></div>
@@ -6894,7 +7068,7 @@ function paintReasoning(it, node) {
 
   const section = (title, text, streaming) => `<div class="reason-sec">
       <div class="reason-sec-title">${esc(title)}</div>
-      ${streaming ? `<div class="reason-text reason-live">${esc(text)}</div>` : `<div class="md">${renderMarkdown(text)}</div>`}
+      ${streaming ? `<div class="reason-text reason-live">${esc(text)}</div>` : `<div class="md">${markdownHtml(it.id, text, 'reason:' + title)}</div>`}
     </div>`;
   let body = '';
   if (open) {
@@ -9447,9 +9621,7 @@ function wireUI() {
     const earlier = e.target.closest('[data-load-earlier]');
     if (earlier) {
       if (state.running) { toast('等当前回合结束再加载更早的消息'); return; }
-      state.historyLimit = (state.historyLimit || HISTORY_PAGE_TURNS) + HISTORY_PAGE_TURNS;
-      rebuildFromThread({ turns: state.historyTurns }, { preserveScroll: true });
-      invalidateRailPositions();
+      loadEarlierTurns();
       return;
     }
     const chip = e.target.closest('[data-prompt]');
