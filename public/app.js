@@ -1643,8 +1643,8 @@ function wsExpanded(path) {
   return state.expanded[path] ?? (path === state.cwd || isAncestor(path, state.cwd));
 }
 
-function wsMenuItems(dir, removable = true) {
-  const items = dirMenuItems(dir, true);
+function wsMenuItems(dir, removable = true, options = {}) {
+  const items = dirMenuItems(dir, true, options);
   if (!removable) return items;
   return [
     ...items,
@@ -2488,6 +2488,15 @@ function openFpFileActions(button, tab) {
   openCtxMenu(rect.left, rect.bottom + 4, fileMenuItems(file));
 }
 
+async function openInTerminal(file) {
+  try {
+    const j = await api('/api/open-terminal', { path: file });
+    if (!j.ok) throw new Error(j.error?.message || '打开终端失败');
+  } catch (err) {
+    toast(err.message || '打开终端失败');
+  }
+}
+
 async function openWith(file, app, line = 1) {
   try {
     const j = await api('/api/open', { path: file, line: Number(line) || 1, app });
@@ -2539,7 +2548,13 @@ function editorMenuItems(file, line = 1) {
   }));
 }
 
-function fileMenuItems(file) {
+const TERMINAL_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3-3 3M8 11h5"/><rect x="1.5" y="2" width="13" height="12" rx="2"/></svg>';
+
+function terminalMenuItem(path) {
+  return { label: '使用终端打开', icon: TERMINAL_SVG, action: () => openInTerminal(path) };
+}
+
+function fileMenuItems(file, { terminal = false } = {}) {
   const rel = relToRoot(file);
   const current = currentOpener(file);
   return [
@@ -2556,6 +2571,7 @@ function fileMenuItems(file) {
         action: () => chooseOpener(file, o.id),
       })),
     },
+    ...(terminal ? [terminalMenuItem(file)] : []),
     ...pathMenuItems(file),
     revealMenuItem(file),
   ];
@@ -2563,9 +2579,10 @@ function fileMenuItems(file) {
 
 const WS_PIN_SVG = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 
-function dirMenuItems(dir, withPin = false) {
+function dirMenuItems(dir, withPin = false, { terminal = false } = {}) {
   if (!withPin) return [
     { label: '添加到会话', action: () => insertMention(relToRoot(dir)) },
+    ...(terminal ? [terminalMenuItem(dir)] : []),
     ...pathMenuItems(dir),
     revealMenuItem(dir),
   ];
@@ -2573,7 +2590,7 @@ function dirMenuItems(dir, withPin = false) {
   const pinItem = entry?.pinned
     ? { label: '取消置顶', action: () => setWorkspacePinned(dir, false) }
     : { label: '置顶', action: () => setWorkspacePinned(dir, true) };
-  return [pinItem, absolutePathMenuItem(dir), revealMenuItem(dir)];
+  return [pinItem, ...(terminal ? [terminalMenuItem(dir)] : []), absolutePathMenuItem(dir), revealMenuItem(dir)];
 }
 
 async function setWorkspacePinned(p, pinned) {
@@ -2868,8 +2885,8 @@ function initFileTree() {
     if (!row) return;
     e.preventDefault();
     openCtxMenuAtEvent(e, row, row.dataset.type === 'dir'
-      ? dirMenuItems(row.dataset.path)
-      : fileMenuItems(row.dataset.path));
+      ? dirMenuItems(row.dataset.path, false, { terminal: true })
+      : fileMenuItems(row.dataset.path, { terminal: true }));
   });
 
   $('#messages').addEventListener('contextmenu', (e) => {
@@ -2922,7 +2939,7 @@ function initFileTree() {
     const path = fileTabPath(fpTabById(el.dataset.id), state.cwd);
     if (!path) return;
     e.preventDefault();
-    openCtxMenuAtEvent(e, el, fileMenuItems(path));
+    openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
   });
   strip?.addEventListener('keydown', (e) => {
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -2930,7 +2947,7 @@ function initFileTree() {
       const path = fileTabPath(fpTabById(el?.dataset.id), state.cwd);
       if (!path) return;
       e.preventDefault();
-      openCtxMenuAtEvent(e, el, fileMenuItems(path));
+      openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
       return;
     }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
@@ -9455,7 +9472,10 @@ function wireUI() {
   let wsDrag = null;
   let wsPressAct = false;
   tree.addEventListener('contextmenu', (e) => {
-    if (e.target.closest('.ws-row[data-path]')) e.preventDefault();
+    const row = e.target.closest('.ws-row[data-path]');
+    if (!row) return;
+    e.preventDefault();
+    openCtxMenuAtEvent(e, row, wsMenuItems(row.dataset.path, !wsNodeOf(row.dataset.path)?.synthetic, { terminal: true }));
   });
   tree.addEventListener('pointerdown', (e) => {
     wsPressAct = Boolean(e.target.closest('[data-act], .ws-caret'));

@@ -26,6 +26,6 @@ test('文件标签右键复用文件菜单，不触发激活或关闭', () => {
   const at = js.indexOf("strip?.addEventListener('contextmenu'");
   const block = js.slice(at, js.indexOf("strip?.addEventListener('keydown'", at));
   assert.match(block, /fileTabPath\(fpTabById/);
-  assert.match(block, /fileMenuItems\(path\)/);
+  assert.match(block, /fileMenuItems\(path, \{ terminal: true \}\)/);
   assert.doesNotMatch(block, /activateFpTab|closeFpTab/);
 });

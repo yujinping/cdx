@@ -31,10 +31,10 @@ test('行内按钮是「⋯」在前、「＋」在后，没有裸的「✕ 从�
 
 test('「⋯」菜单 = dirMenuItems 全部项 + 分隔线 + 危险样式的从列表移除', async () => {
   const js = await read('app.js');
-  const at = js.indexOf('function wsMenuItems(dir, removable = true)');
+  const at = js.indexOf('function wsMenuItems(dir, removable = true, options = {})');
   assert.ok(at >= 0, '缺少 wsMenuItems');
   const block = js.slice(at, at + 400);
-  assert.match(block, /dirMenuItems\(dir, true\)/);
+  assert.match(block, /dirMenuItems\(dir, true, options\)/);
   assert.match(block, /\{ sep: true \}/);
   assert.match(block, /label: '从列表移除'/);
   assert.match(block, /danger: true/);
@@ -43,7 +43,7 @@ test('「⋯」菜单 = dirMenuItems 全部项 + 分隔线 + 危险样式的从�
 
 test('不可移除的节点（合成目录）菜单不含「从列表移除」', async () => {
   const js = await read('app.js');
-  const at = js.indexOf('function wsMenuItems(dir, removable = true)');
+  const at = js.indexOf('function wsMenuItems(dir, removable = true, options = {})');
   assert.ok(at >= 0, '缺少 wsMenuItems');
   const block = js.slice(at, at + 400);
   assert.match(block, /if \(!removable\) return items;/);
@@ -109,15 +109,6 @@ test('「⋯」不再只在触屏常驻：桌面悬停显示、触屏 / 窄屏�
   assert.match(block, /\.ws-meta\s*\{\s*display:\s*none;\s*\}/);
 });
 
-test('工作区行右键取消自定义菜单，只阻止原生菜单', async () => {
-  const js = await read('app.js');
-  const at = js.indexOf("tree.addEventListener('contextmenu'");
-  assert.ok(at >= 0);
-  const block = js.slice(at, at + 160);
-  assert.match(block, /e\.preventDefault\(\)/);
-  assert.doesNotMatch(block, /openCtxMenu/);
-  assert.doesNotMatch(js, /openCtxMenuAtEvent\(e, row, dirMenuItems/);
-});
 
 test('会话列表滚动到底自动加载，不再显示「加载更多」按钮', async () => {
   const [js, html, css] = await Promise.all([read('app.js'), read('index.html'), read('style.css')]);

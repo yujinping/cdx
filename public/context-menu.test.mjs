@@ -64,7 +64,7 @@ test('所有路径菜单统一使用绝对路径文案，并提供相邻的相�
   assert.match(js, /label: '复制相对路径'/);
   assert.match(js, /function relativePathMenuItem\(path\)[\s\S]*relativePathForCopy\(path, workspaceRoot\(\)\)/);
   assert.match(js, /function pathMenuItems\(path\)[\s\S]*relativePathMenuItem\(path\)[\s\S]*absolutePathMenuItem\(path\)/);
-  assert.match(js, /function fileMenuItems\(file\)[\s\S]*\.\.\.pathMenuItems\(file\)[\s\S]*revealMenuItem\(file\)/);
+  assert.match(js, /function fileMenuItems\(file, \{ terminal = false \} = \{\}\)[\s\S]*\.\.\.pathMenuItems\(file\)[\s\S]*revealMenuItem\(file\)/);
 });
 
 test('文件树文件夹菜单提供两种路径，工作区菜单只提供绝对路径', async () => {
@@ -72,8 +72,8 @@ test('文件树文件夹菜单提供两种路径，工作区菜单只提供绝�
   const at = js.indexOf('function dirMenuItems(');
   const end = js.indexOf('\nasync function setWorkspacePinned', at);
   const block = js.slice(at, end);
-  assert.match(block, /if \(!withPin\) return \[\s*\{ label: '添加到会话', action: \(\) => insertMention\(relToRoot\(dir\)\) \},\s*\.\.\.pathMenuItems\(dir\),\s*revealMenuItem\(dir\),\s*\];/);
-  assert.match(block, /return \[pinItem, absolutePathMenuItem\(dir\), revealMenuItem\(dir\)\];/);
+  assert.match(block, /if \(!withPin\) return \[\s*\{ label: '添加到会话', action: \(\) => insertMention\(relToRoot\(dir\)\) \},\s*\.\.\.\(terminal \? \[terminalMenuItem\(dir\)\] : \[\]\),\s*\.\.\.pathMenuItems\(dir\),\s*revealMenuItem\(dir\),\s*\];/);
+  assert.match(block, /return \[pinItem, \.\.\.\(terminal \? \[terminalMenuItem\(dir\)\] : \[\]\), absolutePathMenuItem\(dir\), revealMenuItem\(dir\)\];/);
 });
 
 test('当前工作区根行右键复用文件夹菜单，不触发左键复制', async () => {

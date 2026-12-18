@@ -75,6 +75,8 @@ type Server struct {
 	md2xToolsReady bool
 	md2xD2         string
 	md2xChrome     string
+
+	terminalLauncher terminalLauncher
 }
 
 type skillsCacheEntry struct {
@@ -87,12 +89,13 @@ func New(cfg Config) *Server {
 		cfg.Bind = "127.0.0.1"
 	}
 	s := &Server{
-		cfg:    cfg,
-		hub:    NewHub(),
-		store:  NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
-		start:  time.Now(),
-		stop:   make(chan struct{}),
-		skills: map[string]skillsCacheEntry{},
+		cfg:              cfg,
+		hub:              NewHub(),
+		store:            NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
+		start:            time.Now(),
+		stop:             make(chan struct{}),
+		skills:           map[string]skillsCacheEntry{},
+		terminalLauncher: launchSystemTerminal,
 	}
 	cfg.Client.Sink = func(ev any) {
 		if m, ok := ev.(map[string]any); ok && m["method"] == "skills/changed" {
@@ -303,6 +306,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleAppIcon(w, r)
 	case r.Method == http.MethodPost && p == "/api/open":
 		s.handleOpen(w, r)
+	case r.Method == http.MethodPost && p == "/api/open-terminal":
+		s.handleOpenTerminal(w, r)
 	case r.Method == http.MethodPost && p == "/api/openers/default":
 		s.handleOpenPreference(w, r)
 	case r.Method == http.MethodPost && p == "/api/reveal":
@@ -1510,6 +1515,55 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.Audit("file.open", map[string]any{"path": file, "line": line, "app": firstNonNilStr(app, s.store.Editor, "default")})
 	sendJSON(w, 200, map[string]any{"ok": true, "path": file, "line": line, "editor": firstNonNilStr(app, s.store.Editor, "default")})
+}
+
+func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
+	body, err := readJSONBody(r, 2<<20)
+	if err != nil {
+		fail(w, statusOf(err), err.Error())
+		return
+	}
+	raw := strings.TrimSpace(str(body["path"]))
+	if raw == "" {
+		fail(w, 400, "缺少目标路径")
+		return
+	}
+	cwd := ""
+	if c := str(body["cwd"]); c != "" {
+		cwd = NormalizePath(c, s.store.Home)
+	} else {
+		cwd, _ = os.Getwd()
+	}
+	target := expandHome(raw, s.store.Home)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	target = filepath.Clean(target)
+	st, err := os.Stat(target)
+	if err != nil {
+		fail(w, 404, "目标不存在："+raw)
+		return
+	}
+	var dir string
+	switch {
+	case st.IsDir():
+		dir = target
+	case st.Mode().IsRegular():
+		dir = filepath.Dir(target)
+	default:
+		fail(w, 400, "目标既不是文件也不是目录")
+		return
+	}
+	launch := s.terminalLauncher
+	if launch == nil {
+		launch = launchSystemTerminal
+	}
+	if err := launch(dir); err != nil {
+		fail(w, 500, "打开终端失败："+err.Error())
+		return
+	}
+	s.store.Audit("file.open_terminal", map[string]any{"path": target, "cwd": dir})
+	sendJSON(w, 200, map[string]any{"ok": true, "path": dir})
 }
 
 func (s *Server) handleOpenPreference(w http.ResponseWriter, r *http.Request) {
