@@ -1,0 +1,71 @@
+name: desktop
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "public/icon-*.png"
+      - "cmd/cdx/**"
+      - "internal/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+      - name: Vet and test desktop module
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's/^var Version = "\([^"]*\)"$/\1/p' internal/version/version.go)"
+          fi
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build cdx-desktop.dmg
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION" ./desktop/package-dmg.sh
+      - name: Smoke test DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" desktop/dist/cdx-desktop.dmg >/dev/null
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          test -x "$mnt/cdx-desktop.app/Contents/MacOS/cdx-app"
+          test -x "$mnt/cdx-desktop.app/Contents/MacOS/cdx"
+          test -L "$mnt/Applications"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdx-desktop
+          path: desktop/dist/cdx-desktop.dmg
+          if-no-files-found: error

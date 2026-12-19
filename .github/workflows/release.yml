@@ -102,10 +102,56 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  desktop:
+    needs: verify
+    runs-on: macos-14
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+      - name: Vet and test desktop module
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+      - name: Build cdx-desktop.dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}" ./desktop/package-dmg.sh
+      - name: Smoke test DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" desktop/dist/cdx-desktop.dmg >/dev/null
+          trap 'hdiutil detach "$mnt" >/dev/null 2>&1 || true' EXIT
+          test -x "$mnt/cdx-desktop.app/Contents/MacOS/cdx-app"
+          test -x "$mnt/cdx-desktop.app/Contents/MacOS/cdx"
+          test -L "$mnt/Applications"
+      - name: Stage release asset
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp desktop/dist/cdx-desktop.dmg dist/cdx-desktop.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdx-desktop
+          path: dist/cdx-desktop.dmg
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     needs:
       - verify
       - build
+      - desktop
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,6 +175,7 @@ jobs:
             cdx-darwin-amd64
             cdx-darwin-arm64
             cdx-linux-amd64
+            cdx-desktop.dmg
           )
           for asset in "${assets[@]}"; do
             test -s "dist/$asset"
@@ -147,6 +194,7 @@ jobs:
             dist/cdx-darwin-amd64
             dist/cdx-darwin-arm64
             dist/cdx-linux-amd64
+            dist/cdx-desktop.dmg
             dist/SHA256SUMS
           )
           draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null || true)"
