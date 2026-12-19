@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.16.16 — 2026-12-20
+
+### 新增
+
+- macOS 桌面应用 `cdx-desktop.app`（mygo / WKWebView）：独立窗口、无地址栏，启动时自动确认 `cdx` 服务在跑并带令牌打开页面；单实例、窗口尺寸/位置记忆、启动失败提示页；`desktop/build-app.sh` 打包（`vtool` 将 minos 降到 12.0、圆角图标、ad-hoc 签名）
+- `cdx-desktop.dmg` 发布流水线：`desktop` workflow 在 push `master` / `v*` tag / 相关 PR 时构建 universal dmg（内嵌 `cdx`）并上传 artifact；`release.yml` 的 `desktop` job 构建 dmg 并随 Release 附件发布（计入 `SHA256SUMS`）
+- macOS 应用图标 `public/icon-macos-1024.png`：按 Apple 规范 824 内容区居中、185.4 圆角透明，`brandicon` 新增 `RenderMacOS` / `EncodeMacOS`
+
+### 改进
+
+- 窗口缩放自适应：右栏并排断点与 `app.js` 统一为 1100px，并排时会话区至少保留 480px；更窄时右栏以覆盖层显示，不再挤占会话区
+- 修复 macOS 12 WKWebView 窗口缩放后 `100vh` / `100dvh` 卡在旧值导致高度塌陷：桌面端在 resize 后刷新视口单位，布局稳定后再复算一次
+- 软键盘逻辑只对触摸设备启用，改用 `#app` 内联高度，不再走 custom property + calc
+
+### 测试
+
+- `node --test public/*.test.mjs`（471 项）、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过
+- `cd desktop && go vet ./... && go test ./...` 通过；`VERSION=0.16.16 ./desktop/package-dmg.sh` 实测通过
+
 ## 0.16.15 — 2026-12-19
 
 ### 新增
