@@ -92,7 +92,7 @@
 
   打包脚本用 `go build` + `xcrun vtool`（把 Mach-O 最低系统版本改成 macOS 12.0，绕过 mygo 要求 macOS 13+ 的限制）+ 由 `public/icon-macos-1024.png`（1024 画布、824 内容方块、圆角透明）生成的 `AppIcon.icns` + ad-hoc 签名，末尾自检 `plutil -lint`、`vtool -show-build`（minos 12.0）、`codesign --verify`
 - DMG（自包含，拖进「应用程序」即用）：
-  - 每次 push 到 `master`、打 `v*` tag、相关 PR 或手动触发 `desktop` workflow，GitHub Actions（macos-14）都会构建出 `cdx-desktop.dmg` 并作为 workflow artifact（`cdx-desktop`）上传
+  - 每次 push 到 `master`、打 `v*` tag、相关 PR 或手动触发 `desktop` workflow，GitHub Actions（macos-15）都会构建出 `cdx-desktop.dmg` 并作为 workflow artifact（`cdx-desktop`）上传
   - 发版时 `release.yml` 的 `desktop` job 会构建同名 dmg，`publish` 把它作为 GitHub Release 附件发布（并计入 `SHA256SUMS`）；dmg 内含 universal（amd64 + arm64）的 `cdx-app` 与内嵌 `cdx`，不依赖 `/usr/local/bin/cdx`
   - 本机复现：`VERSION=0.16.16 ./desktop/package-dmg.sh`，产物 `desktop/dist/cdx-desktop.dmg`（含 `cdx-desktop.app` 与 `Applications` 快捷方式）
   - 目前为 ad-hoc 签名、未公证：首次打开若被 Gatekeeper 拦下，右键 `cdx-desktop.app` → 打开，或执行 `xattr -dr com.apple.quarantine /Applications/cdx-desktop.app`

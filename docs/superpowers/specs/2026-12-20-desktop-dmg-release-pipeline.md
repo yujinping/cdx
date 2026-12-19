@@ -12,7 +12,7 @@
 
 ## 2. 目标
 
-1. **推送到 GitHub 就自动构建**：push 到 `master` / 任何 `v*` tag / PR / `workflow_dispatch` 都会在 GitHub Actions（macos-14）构建出 `cdx-desktop.dmg` 作为 workflow artifact；打 `v*` tag（或 `workflow_dispatch` 指定 tag）时再由 release 流水线把它作为 GitHub Release 附件发布（含 `SHA256SUMS`）。
+1. **推送到 GitHub 就自动构建**：push 到 `master` / 任何 `v*` tag / PR / `workflow_dispatch` 都会在 GitHub Actions（macos-15）构建出 `cdx-desktop.dmg` 作为 workflow artifact；打 `v*` tag（或 `workflow_dispatch` 指定 tag）时再由 release 流水线把它作为 GitHub Release 附件发布（含 `SHA256SUMS`）。
 2. dmg 里的 app **自包含**：`Contents/MacOS/cdx-app` + `Contents/MacOS/cdx` 都是 universal 二进制（`desktop/service.go` 的 `findCDX` 已经优先找 `cdx-app` 同目录的 `cdx`），拖进 `/Applications` 即可用，不依赖 `/usr/local/bin/cdx`。
 3. 版本号取自 release tag：写入 `Info.plist`（`CFBundleShortVersionString`/`CFBundleVersion`）与 `cdx-app --version`。
 4. dmg 内带 `/Applications` 快捷方式（拖拽安装）。
@@ -38,7 +38,7 @@
 ### 3.3 新增 `.github/workflows/desktop.yml`（push 即构建）
 
 - 触发：`push`（`branches: [master]`、`tags: ["v*"]`）、`pull_request`（按路径过滤：`desktop/**`、`public/icon-*.png`、`cmd/cdx/**`、`internal/**`、`.github/workflows/**`）、`workflow_dispatch`。
-- job `build`（`runs-on: macos-14`）：
+- job `build`（`runs-on: macos-15`）：
   1. checkout
   2. `actions/setup-go@v5`，`go-version-file: desktop/go.mod`
   3. `cd desktop && go vet ./... && go test ./...`
@@ -49,7 +49,7 @@
 
 ### 3.4 `release.yml` 新增 `desktop` job，`publish` 收 DMG
 
-- 新 job `desktop`：`needs: verify`、`runs-on: macos-14`
+- 新 job `desktop`：`needs: verify`、`runs-on: macos-15`
   1. checkout（与 verify 相同的 tag ref）
   2. `actions/setup-go@v5`，`go-version-file: desktop/go.mod`
   3. `cd desktop && go vet ./... && go test ./...`
@@ -72,7 +72,7 @@
 | --- | --- |
 | `desktop/build-app.sh` | `ARCHS` 多架构 + `lipo`；`BUNDLE_CDX=1` 内嵌 universal `cdx`（含 vtool / codesign） |
 | `desktop/package-dmg.sh`（新建） | 调 build-app.sh、组装 staging、`hdiutil create` |
-| `.github/workflows/release.yml` | 新 `desktop` job（macos-14）、publish 收 dmg 进校验和与 release 附件 |
+| `.github/workflows/release.yml` | 新 `desktop` job（macos-15）、publish 收 dmg 进校验和与 release 附件 |
 | `.github/workflows/desktop.yml`（新建） | push（master / tag）/ PR / dispatch 自动构建 `cdx-desktop.dmg` 并上传 artifact |
 | `desktop/packaging_test.go`（新建） | 契约测试：脚本关键内容、`desktop.yml` / `release.yml` 引用、dmg 附件进 publish |
 | `docs/usage.md` | dmg 下载 / 首次打开 / 本地复现说明 |
@@ -113,4 +113,4 @@ CI（push tag 后由 GitHub 真实执行）：
   - `xcrun vtool -show-build`：两个二进制两架构均 `minos 12.0`。
   - 挂载 dmg：含 `cdx-desktop.app` 与 `Applications -> /Applications`；`cdx --version` = `cdx 0.16.15 (CDX)`；`codesign --verify --strict` 通过。
   - 根 `go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`（471 通过）、`node --check public/app.js` 均通过；两个 workflow YAML 可解析。
-- 待办（需用户推送后确认）：push `master` / `v*` tag 后，GitHub Actions 的 `desktop` / `release` workflow 在 macos-14 上实跑产出 `cdx-desktop.dmg`。
+- 待办（需用户推送后确认）：push `master` / `v*` tag 后，GitHub Actions 的 `desktop` / `release` workflow 在 macos-15 上实跑产出 `cdx-desktop.dmg`。
