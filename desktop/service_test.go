@@ -1,0 +1,336 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func mapGetenv(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestResolveStateDir(t *testing.T) {
+	home := func() (string, error) { return "/Users/me", nil }
+
+	got, err := resolveStateDir(mapGetenv(map[string]string{"CDX_STATE_DIR": "/a", "CODEX_WEB_STATE_DIR": "/b"}), home)
+	if err != nil || got != "/a" {
+		t.Fatalf("CDX_STATE_DIR precedence: got %q, %v", got, err)
+	}
+	got, err = resolveStateDir(mapGetenv(map[string]string{"CDX_STATE_DIR": "", "CODEX_WEB_STATE_DIR": "/b"}), home)
+	if err != nil || got != "/b" {
+		t.Fatalf("CODEX_WEB_STATE_DIR fallback: got %q, %v", got, err)
+	}
+	got, err = resolveStateDir(mapGetenv(map[string]string{}), home)
+	if err != nil || got != "/Users/me/.codex-web" {
+		t.Fatalf("default state dir: got %q, %v", got, err)
+	}
+	boom := errors.New("no home")
+	if _, err := resolveStateDir(mapGetenv(map[string]string{}), func() (string, error) { return "", boom }); !errors.Is(err, boom) {
+		t.Fatalf("home error should propagate, got %v", err)
+	}
+}
+
+func TestFindCDX(t *testing.T) {
+	noExec := func(string) bool { return false }
+	noLook := func(string) (string, error) { return "", errors.New("not found") }
+
+	got, err := findCDX(mapGetenv(map[string]string{"CDX_BIN": "/opt/my-cdx"}), "/exe", noExec, noLook)
+	if err != nil || got != "/opt/my-cdx" {
+		t.Fatalf("CDX_BIN wins: got %q, %v", got, err)
+	}
+	got, err = findCDX(mapGetenv(map[string]string{}), "/exe", func(p string) bool { return p == "/exe/cdx" }, noLook)
+	if err != nil || got != "/exe/cdx" {
+		t.Fatalf("same dir: got %q, %v", got, err)
+	}
+	got, err = findCDX(mapGetenv(map[string]string{}), "/exe", noExec, func(name string) (string, error) {
+		if name == "cdx" {
+			return "/usr/local/bin/cdx", nil
+		}
+		return "", errors.New("not found")
+	})
+	if err != nil || got != "/usr/local/bin/cdx" {
+		t.Fatalf("PATH: got %q, %v", got, err)
+	}
+	got, err = findCDX(mapGetenv(map[string]string{}), "/exe", func(p string) bool { return p == "/usr/local/bin/cdx" }, noLook)
+	if err != nil || got != "/usr/local/bin/cdx" {
+		t.Fatalf("fixed fallback path: got %q, %v", got, err)
+	}
+	got, err = findCDX(mapGetenv(map[string]string{}), "/exe", func(p string) bool { return p == "/opt/homebrew/bin/cdx" }, noLook)
+	if err != nil || got != "/opt/homebrew/bin/cdx" {
+		t.Fatalf("opt/homebrew fallback path: got %q, %v", got, err)
+	}
+	if _, err := findCDX(mapGetenv(map[string]string{}), "/exe", noExec, noLook); err == nil || !strings.Contains(err.Error(), "cdx") {
+		t.Fatalf("missing cdx error should mention cdx, got %v", err)
+	}
+}
+
+func TestAugmentPATH(t *testing.T) {
+	cases := []struct{ name, in, home, want string }{
+		{
+			name: "keeps existing then appends common dirs",
+			in:   "/usr/bin:/bin",
+			home: "/Users/me",
+			want: "/usr/bin:/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin",
+		},
+		{
+			name: "dedupes existing entries",
+			in:   "/usr/local/bin:/usr/bin:/usr/local/bin",
+			home: "/Users/me",
+			want: "/usr/local/bin:/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin:/Users/me/go/bin",
+		},
+		{
+			name: "empty PATH starts from system defaults",
+			in:   "",
+			home: "/Users/me",
+			want: "/usr/bin:/bin:/usr/sbin:/sbin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin",
+		},
+	}
+	for _, c := range cases {
+		if got := augmentPATH(c.in, c.home); got != c.want {
+			t.Errorf("%s: augmentPATH(%q, %q) = %q, want %q", c.name, c.in, c.home, got, c.want)
+		}
+	}
+}
+
+func TestBuildURL(t *testing.T) {
+	if got, want := buildURL(5299, " abc\n"), "http://127.0.0.1:5299/?token=abc"; got != want {
+		t.Fatalf("buildURL = %q, want %q", got, want)
+	}
+}
+
+func TestCDXEnv(t *testing.T) {
+	base := []string{"PATH=/usr/bin:/bin", "CDX_NO_OPEN=0", "HOME=/Users/me"}
+	got := cdxEnv(base, "/Users/me")
+	found := 0
+	var gotPath string
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "CDX_NO_OPEN=") {
+			found++
+			if kv != "CDX_NO_OPEN=1" {
+				t.Fatalf("CDX_NO_OPEN should be overwritten, got %q", kv)
+			}
+		}
+		if strings.HasPrefix(kv, "PATH=") {
+			gotPath = strings.TrimPrefix(kv, "PATH=")
+		}
+	}
+	if found != 1 {
+		t.Fatalf("CDX_NO_OPEN entries = %d, want 1 (%v)", found, got)
+	}
+	wantPath := "/usr/bin:/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin"
+	if gotPath != wantPath {
+		t.Fatalf("PATH = %q, want %q", gotPath, wantPath)
+	}
+	if !contains(got, "HOME=/Users/me") || len(got) != len(base) {
+		t.Fatalf("other env entries must be preserved: %v", got)
+	}
+}
+
+func TestReadPortToken(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "cdx.port"), []byte("5299\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	port, token, err := readPortToken(dir)
+	if err != nil || port != 5299 || token != "tok123" {
+		t.Fatalf("readPortToken = %d %q %v", port, token, err)
+	}
+	if _, _, err := readPortToken(t.TempDir()); err == nil {
+		t.Fatal("missing files should error")
+	}
+}
+
+func TestWaitHealthy(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok" {
+			t.Errorf("bad health request: %s token=%q", r.URL.Path, r.Header.Get("X-Auth-Token"))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if calls.Add(1) < 3 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	err := waitHealthy(context.Background(), srv.Client(), srv.URL, "tok", time.Second, time.Millisecond, func(time.Duration) {})
+	if err != nil {
+		t.Fatalf("waitHealthy should succeed on 3rd try: %v", err)
+	}
+
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer bad.Close()
+	err = waitHealthy(context.Background(), bad.Client(), bad.URL, "tok", 20*time.Millisecond, time.Millisecond, func(time.Duration) {})
+	if err == nil {
+		t.Fatal("waitHealthy should fail after timeout")
+	}
+}
+
+func TestRunStart(t *testing.T) {
+	var gotDir, gotName string
+	var gotArgs, gotEnv []string
+	runCmd := func(dir, name string, args []string, env []string) (string, string, error) {
+		gotDir, gotName, gotArgs, gotEnv = dir, name, args, env
+		return "started\n", "", nil
+	}
+	if err := runStart(runCmd, "/usr/local/bin/cdx", []string{"CDX_NO_OPEN=1"}, "/Users/me"); err != nil {
+		t.Fatalf("runStart: %v", err)
+	}
+	if gotDir != "/Users/me" {
+		t.Fatalf("runStart dir = %q, want /Users/me", gotDir)
+	}
+	if gotName != "/usr/local/bin/cdx" || len(gotArgs) != 1 || gotArgs[0] != "start" {
+		t.Fatalf("runStart invoked %q %v", gotName, gotArgs)
+	}
+	if len(gotEnv) != 1 || gotEnv[0] != "CDX_NO_OPEN=1" {
+		t.Fatalf("runStart env = %v", gotEnv)
+	}
+
+	fail := func(dir, name string, args []string, env []string) (string, string, error) {
+		return "", "cdx: boom stderr\n", errors.New("exit status 1")
+	}
+	err := runStart(fail, "/usr/local/bin/cdx", nil, "/Users/me")
+	if err == nil || !strings.Contains(err.Error(), "boom stderr") {
+		t.Fatalf("runStart error should include stderr, got %v", err)
+	}
+}
+
+func TestErrPageHTML(t *testing.T) {
+	page := errPageHTML(errors.New("bad <script>alert(1)</script>"))
+	if strings.Contains(page, "<script>") {
+		t.Fatalf("error text must be HTML escaped: %s", page)
+	}
+	if !strings.Contains(page, "&lt;script&gt;") || !strings.Contains(page, "CDX 启动失败") {
+		t.Fatalf("error page missing escaped text or title: %s", page)
+	}
+}
+
+func TestRunSuccess(t *testing.T) {
+	state := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(state, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var started atomic.Bool
+	var startEnv []string
+	deps := runDeps{
+		getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		home:     func() (string, error) { return "/Users/me", nil },
+		exeDir:   "/exe",
+		isExec:   func(string) bool { return false },
+		lookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		environ:  func() []string { return []string{"PATH=/usr/bin"} },
+		runCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+			if name != "/usr/local/bin/cdx" || len(args) != 1 || args[0] != "start" {
+				t.Errorf("unexpected cdx start: %q %v", name, args)
+			}
+			if dir != "/Users/me" {
+				t.Errorf("cdx start dir = %q, want /Users/me", dir)
+			}
+			started.Store(true)
+			startEnv = env
+			return "", "", nil
+		},
+		client:  srv.Client(),
+		sleep:   func(time.Duration) {},
+		timeout: time.Second,
+		poll:    time.Millisecond,
+	}
+
+	got, err := run(deps)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !started.Load() {
+		t.Fatal("run should call cdx start")
+	}
+	if !contains(startEnv, "CDX_NO_OPEN=1") {
+		t.Fatalf("cdx start env missing CDX_NO_OPEN=1: %v", startEnv)
+	}
+	if !contains(startEnv, "PATH=/usr/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin") {
+		t.Fatalf("cdx start env PATH not augmented: %v", startEnv)
+	}
+	want := "http://127.0.0.1:" + u.Port() + "/?token=tok123"
+	if got != want {
+		t.Fatalf("run url = %q, want %q", got, want)
+	}
+}
+
+func TestRunStartFailureSkipsHealth(t *testing.T) {
+	state := t.TempDir()
+	deps := runDeps{
+		getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		home:     func() (string, error) { return "/Users/me", nil },
+		exeDir:   "/exe",
+		isExec:   func(string) bool { return false },
+		lookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		environ:  func() []string { return nil },
+		runCmd: func(string, string, []string, []string) (string, string, error) {
+			return "", "cdx: 端口被占用", errors.New("exit status 1")
+		},
+		client:  http.DefaultClient,
+		sleep:   func(time.Duration) {},
+		timeout: time.Second,
+		poll:    time.Millisecond,
+	}
+	_, err := run(deps)
+	if err == nil || !strings.Contains(err.Error(), "端口被占用") {
+		t.Fatalf("run error should include cdx stderr, got %v", err)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	if a, err := parseArgs(nil); err != nil || a != actRun {
+		t.Fatalf("no args: %v %v", a, err)
+	}
+	if a, err := parseArgs([]string{"--version"}); err != nil || a != actVersion {
+		t.Fatalf("--version: %v %v", a, err)
+	}
+	if a, err := parseArgs([]string{"--help"}); err != nil || a != actHelp {
+		t.Fatalf("--help: %v %v", a, err)
+	}
+	if _, err := parseArgs([]string{"extra"}); err == nil {
+		t.Fatal("positional arg should error")
+	}
+	if _, err := parseArgs([]string{"--nope"}); err == nil {
+		t.Fatal("unknown flag should error")
+	}
+}
+
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}

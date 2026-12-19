@@ -79,6 +79,34 @@
 - manifest 的 `start_url` 只在带 Cookie 请求时附上访问令牌，应用启动即重新种 7 天 Cookie，装好的应用不会因 Cookie 过期掉线；`id` 固定为 `./`，令牌轮换不会被当成另一个应用
 - 附带一个只转发、不缓存的 `sw.js`：Chrome 的安装图标要求存在带 fetch 处理的 Service Worker；cdx 是本地服务，前端资源每次现取，不会被 SW 缓存成旧版本
 
+### 桌面应用（cdx-desktop.app，macOS / mygo）
+
+- 基于 mygo（WKWebView）的独立桌面窗口，无地址栏；启动时自动确认 `cdx` 服务在跑（等价于 `CDX_NO_OPEN=1 cdx start`），读取状态目录的端口与令牌后直接打开页面，无需手动输 token
+- 构建并安装：
+
+  ```sh
+  cd desktop && VERSION=0.16.16 bash build-app.sh
+  cp -R dist/cdx-desktop.app /Applications/
+  open /Applications/cdx-desktop.app
+  ```
+
+  打包脚本用 `go build` + `xcrun vtool`（把 Mach-O 最低系统版本改成 macOS 12.0，绕过 mygo 要求 macOS 13+ 的限制）+ 由 `public/icon-macos-1024.png`（1024 画布、824 内容方块、圆角透明）生成的 `AppIcon.icns` + ad-hoc 签名，末尾自检 `plutil -lint`、`vtool -show-build`（minos 12.0）、`codesign --verify`
+- DMG（自包含，拖进「应用程序」即用）：
+  - 每次 push 到 `master`、打 `v*` tag、相关 PR 或手动触发 `desktop` workflow，GitHub Actions（macos-14）都会构建出 `cdx-desktop.dmg` 并作为 workflow artifact（`cdx-desktop`）上传
+  - 发版时 `release.yml` 的 `desktop` job 会构建同名 dmg，`publish` 把它作为 GitHub Release 附件发布（并计入 `SHA256SUMS`）；dmg 内含 universal（amd64 + arm64）的 `cdx-app` 与内嵌 `cdx`，不依赖 `/usr/local/bin/cdx`
+  - 本机复现：`VERSION=0.16.16 ./desktop/package-dmg.sh`，产物 `desktop/dist/cdx-desktop.dmg`（含 `cdx-desktop.app` 与 `Applications` 快捷方式）
+  - 目前为 ad-hoc 签名、未公证：首次打开若被 Gatekeeper 拦下，右键 `cdx-desktop.app` → 打开，或执行 `xattr -dr com.apple.quarantine /Applications/cdx-desktop.app`
+- 用法：Finder 双击 `cdx-desktop.app` 或 `open /Applications/cdx-desktop.app`；由 launchd 启动，没有终端窗口，关掉终端不影响应用；`Cmd+Q` 退出
+- 窗口大小、位置、最大化状态自动记住（mygo 的 `window-state.json`）；同一 `.app` 再次打开（双击或 `open`）只会把原窗口唤到最前
+- 关闭窗口只退出桌面壳，`cdx` 服务继续运行（与浏览器 / PWA 共用同一服务）；`cdx stop` 后页面提示断线，重新 `cdx start` 或再次打开应用即恢复
+- `cdx` 查找顺序：`CDX_BIN` → 与可执行文件同目录的 `cdx` → `PATH` 里的 `cdx` → `/usr/local/bin/cdx`、`/opt/homebrew/bin/cdx`；传给 `cdx start` 的 `PATH` 会补上 `~/.local/bin`、`/usr/local/bin`、`/opt/homebrew/bin`、`~/go/bin`，子进程工作目录设为 `$HOME`（Finder 启动的应用环境极简，不补这些就找不到 `codex` / `cdx`）
+- 命令行调试入口（仍会开终端窗口）：`cd desktop && go build -o cdx-app . && install -m 755 cdx-app /usr/local/bin/cdx-app`，用法 `cdx-app [--version|--help]`；注意 `.app` 与 CLI 的单实例锁不是同一把（mygo 的锁键含 bundle id），两者同时开会出两个窗口，日常只用 `.app`
+- 环境变量 `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` / `CDX_PORT` 与 `cdx` 一致
+- 已知限制（自用版）：
+  - 只支持 macOS；ad-hoc 签名、未公证，仅本机自用
+  - macOS 12 的 WKWebView 没有 SharedWorker，页面自动回退到单页 EventSource（功能不受影响）
+  - PWA「安装为桌面应用」方式仍可用，二者共用同一 `cdx` 服务
+
 ### 图片
 
 - 把图片**粘贴**到输入框或**拖拽**进主区域即可附加；输入框不提供「＋」附件按钮，也不再浏览工作区图片
