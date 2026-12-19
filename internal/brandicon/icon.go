@@ -22,6 +22,13 @@ const (
 	FillMaskable = 0.48 // maskable：留出 80% 安全圆
 )
 
+// macOS 应用图标（Big Sur 及以后）：1024 画布，内容方块 824 居中（四周留 100px），
+// 圆角半径 185.4，圆角外透明。
+const (
+	macOSContent = 824.0 / 1024.0
+	macOSRadius  = 185.4 / 1024.0
+)
+
 var (
 	bgTop = rgb{0x0e, 0x10, 0x13}
 	bgBot = rgb{0x07, 0x08, 0x0a}
@@ -114,6 +121,59 @@ func Render(size int, fill float64) *image.RGBA {
 // Encode 直接把 Render 的结果写成 PNG（满幅不透明，不带透明圆角）。
 func Encode(w io.Writer, size int, fill float64) error {
 	return png.Encode(w, Render(size, fill))
+}
+
+// RenderMacOS 画 macOS 应用图标：size 画布上居中放一块 824/1024 的内容方块，
+// 圆角 185.4/1024，圆角外 alpha=0。图形以内容方块（而不是整张画布）为基准
+// 按 FillAny 缩放，视觉占比与其它图标一致；不加投影。
+func RenderMacOS(size int) *image.RGBA {
+	content := int(math.Round(float64(size) * macOSContent))
+	if content < 1 {
+		content = 1
+	}
+	inner := Render(content, FillAny)
+	img := image.NewRGBA(image.Rect(0, 0, size, size))
+	half := float64(content) / 2
+	r := macOSRadius * float64(size)
+	off := (size - content) / 2
+	for y := 0; y < size; y++ {
+		py := float64(y) + 0.5 - float64(size)/2
+		for x := 0; x < size; x++ {
+			px := float64(x) + 0.5 - float64(size)/2
+			// 圆角方块的有符号距离场做 1px 抗锯齿；外部直接透明。
+			cov := clamp(0.5-sdRoundRect(px, py, half, r), 0, 1)
+			if cov <= 0 {
+				continue
+			}
+			sx, sy := x-off, y-off
+			if sx < 0 || sy < 0 || sx >= content || sy >= content {
+				continue
+			}
+			c := inner.RGBAAt(sx, sy)
+			// image.RGBA 是预乘 alpha：边缘像素的 RGB 也要按覆盖率预乘。
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8(float64(c.R)*cov + 0.5),
+				G: uint8(float64(c.G)*cov + 0.5),
+				B: uint8(float64(c.B)*cov + 0.5),
+				A: uint8(cov*255 + 0.5),
+			})
+		}
+	}
+	return img
+}
+
+// EncodeMacOS 把 RenderMacOS 的结果写成带透明圆角的 PNG。
+func EncodeMacOS(w io.Writer, size int) error {
+	return png.Encode(w, RenderMacOS(size))
+}
+
+// sdRoundRect 是圆角正方形的有符号距离场（内部为负），以方块中心为原点。
+func sdRoundRect(px, py, half, r float64) float64 {
+	qx := math.Abs(px) - half + r
+	qy := math.Abs(py) - half + r
+	ax := math.Max(qx, 0)
+	ay := math.Max(qy, 0)
+	return math.Hypot(ax, ay) + math.Min(math.Max(qx, qy), 0) - r
 }
 
 func segDist(px, py float64, s segment) float64 {

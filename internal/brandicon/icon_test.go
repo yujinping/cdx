@@ -116,3 +116,66 @@ func TestEncodePNG(t *testing.T) {
 		t.Fatalf("decoded %v", b)
 	}
 }
+
+// TestRenderMacOS 保证 macOS 应用图标符合 Big Sur+ 规范：1024 画布、内容
+// 824×824 居中、圆角外透明，且图形还在（不能只剩一块纯色圆角方块）。
+func TestRenderMacOS(t *testing.T) {
+	const size = 1024
+	img := RenderMacOS(size)
+	if b := img.Bounds(); b.Dx() != size || b.Dy() != size {
+		t.Fatalf("bounds %v", b)
+	}
+	// 圆角外透明：画布四角 + 内容方块四角（被圆角切掉）。
+	for _, p := range [][2]int{
+		{0, 0}, {size - 1, 0}, {0, size - 1}, {size - 1, size - 1},
+		{100, 100}, {size - 101, 100}, {100, size - 101}, {size - 101, size - 101},
+	} {
+		if _, _, _, a := img.At(p[0], p[1]).RGBA(); a != 0 {
+			t.Fatalf("pixel (%d,%d) alpha = %d, want transparent", p[0], p[1], a)
+		}
+	}
+	// 中心与四条边中点不透明。
+	for _, p := range [][2]int{
+		{size / 2, size / 2}, {size / 2, 101}, {size / 2, size - 102},
+		{101, size / 2}, {size - 102, size / 2},
+	} {
+		if _, _, _, a := img.At(p[0], p[1]).RGBA(); a != 0xffff {
+			t.Fatalf("pixel (%d,%d) alpha = %d, want opaque", p[0], p[1], a)
+		}
+	}
+	// 不透明区域包围盒 = 824×824（±2px）且居中。
+	minX, minY, maxX, maxY := size, size, -1, -1
+	bright := 0
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			if a >= 0x8000 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+			if a == 0xffff && r>>8 > 150 && g>>8 > 170 && b>>8 < 150 {
+				bright++
+			}
+		}
+	}
+	w, h := maxX-minX+1, maxY-minY+1
+	if w < 822 || w > 826 || h < 822 || h > 826 {
+		t.Fatalf("content box %dx%d, want 824±2", w, h)
+	}
+	if abs(minX-(size-w)/2) > 1 || abs(minY-(size-h)/2) > 1 {
+		t.Fatalf("content box (%d,%d)-(%d,%d) not centered", minX, minY, maxX, maxY)
+	}
+	if bright < 2000 {
+		t.Fatalf("glyph missing: only %d bright pixels", bright)
+	}
+}

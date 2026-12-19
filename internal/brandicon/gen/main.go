@@ -20,11 +20,13 @@ func main() {
 		name string
 		size int
 		fill float64
+		mac  bool
 	}{
-		{"icon-192.png", 192, brandicon.FillAny},
-		{"icon-512.png", 512, brandicon.FillAny},
-		{"apple-touch-icon-180.png", 180, brandicon.FillAny},
-		{"icon-maskable-512.png", 512, brandicon.FillMaskable},
+		{"icon-192.png", 192, brandicon.FillAny, false},
+		{"icon-512.png", 512, brandicon.FillAny, false},
+		{"apple-touch-icon-180.png", 180, brandicon.FillAny, false},
+		{"icon-maskable-512.png", 512, brandicon.FillMaskable, false},
+		{"icon-macos-1024.png", 1024, 0, true},
 	}
 	for _, t := range targets {
 		path := filepath.Join(*out, t.name)
@@ -32,9 +34,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("%s: %v", path, err)
 		}
-		if err := brandicon.Encode(f, t.size, t.fill); err != nil {
+		var encErr error
+		if t.mac {
+			encErr = brandicon.EncodeMacOS(f, t.size)
+		} else {
+			encErr = brandicon.Encode(f, t.size, t.fill)
+		}
+		if encErr != nil {
 			f.Close()
-			log.Fatalf("%s: %v", path, err)
+			log.Fatalf("%s: %v", path, encErr)
 		}
 		if err := f.Close(); err != nil {
 			log.Fatalf("%s: %v", path, err)
