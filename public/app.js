@@ -2,6 +2,7 @@
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
 import { createLruCache, markdownCacheKey } from './mdcache.js';
+import { diagSnapshot } from './diag.js';
 import { renderMarkdownPreview } from './mdpreview.js';
 import { md2xPreviewURL, md2xLinkTarget, md2xSandbox } from './md2xframes.js';
 import {
@@ -49,10 +50,16 @@ import {
   attentionGroups, attentionReadLimitOf, enqueueRead, removeRead,
   READ_LIMIT_OPTIONS, trimReadQueue,
 } from './attentionview.js';
-import { buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace } from './wstree.js';
+import {
+  buildWorkspaceTree, isAncestor, parentPath, hasExpandedWorkspace, rowKey, diffRows, treeFlatten,
+} from './wstree.js';
 import { normalizeWorkspaceSessionLimit, workspaceSessionCount, workspaceThreadView } from './threadwindow.js';
-import { turnsPageParams, pageTurnsAsc, mergeOlderTurns, mergeLatestTurns, turnCountText } from './threadpage.js';
+import {
+  HISTORY_WINDOW_TURNS, turnsPageParams, pageTurnsAsc, mergeOlderTurns, mergeLatestTurns,
+  turnCountText, trimWindowTurns, slimTurns,
+} from './threadpage.js';
 import { rowCenterCss, localRowCenterCss } from './topbar.js';
+import { neighborSession } from './shortcuts.js';
 import { themeIcon, panelIcon, workspaceIcon } from './brandicons.js';
 import {
   collectArtifacts, artifactCandidates, findArtifactSpans,
@@ -128,6 +135,47 @@ function toast(msg, ms = 4200) {
 function cssEsc(s) {
   return String(s).replace(/["\\]/g, '\\$&');
 }
+
+let errorBannerState = { retry: null, kind: '' };
+
+function showErrorBanner(message, retry = null, kind = 'operation') {
+  const el = $('#error-banner');
+  if (!el) return;
+  const text = $('#error-banner-text');
+  if (text) text.textContent = message || '操作失败';
+  const btn = $('#error-banner-retry');
+  if (btn) btn.hidden = typeof retry !== 'function';
+  errorBannerState = {
+    retry: typeof retry === 'function' ? retry : null,
+    kind: kind || 'operation',
+  };
+  el.hidden = false;
+}
+
+function hideErrorBanner(kind = '') {
+  if (kind && errorBannerState.kind && errorBannerState.kind !== kind) return;
+  const el = $('#error-banner');
+  if (el) el.hidden = true;
+  errorBannerState = { retry: null, kind: '' };
+}
+
+function retryErrorBanner() {
+  const { retry, kind } = errorBannerState;
+  if (typeof retry !== 'function') return;
+  hideErrorBanner();
+  Promise.resolve().then(retry).catch((err) => {
+    reportOperationError(err, retry, kind || 'operation', '重试失败');
+  });
+}
+
+function reportOperationError(err, retry = null, kind = 'operation', fallback = '操作失败') {
+  if (!err || err.name === 'AbortError' || err.cdxBannerShown) return err;
+  const message = err.message || fallback;
+  showErrorBanner(message, retry, kind);
+  try { err.cdxBannerShown = true; } catch { /* ignore */ }
+  return err;
+}
+
 
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('codex-web:' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -206,6 +254,13 @@ const state = {
   historyTurns: [],
   historyCursor: null,
   historyLoading: false,
+  // 超过窗口上限、最新一端已被释放时为 true；底部按钮变成「回到最新」。
+  historyTailTrimmed: false,
+  // 后台标签页只记状态不绘制，回前台按状态补画（见 flushPendingPaint）。
+  pendingPaint: new Set(),
+  pendingPaintAll: false,
+  // 后台期间有全局 UI（侧栏/标题/状态）没画，回前台补一次。
+  uiDirty: false,
   switchingTo: null,
   pending: new Map(),
   threads: [],
@@ -230,6 +285,8 @@ const state = {
   threadMeta: {},
   readQueue: [],
   readStates: {},
+  // 本标签页里已收到完成事件、但用户还没回去看的会话。
+  doneUnread: new Set(),
   connected: false,
   booted: false,
   streamUp: false,
@@ -1128,7 +1185,10 @@ function startSseWatchdog() {
   }, 15000);
 }
 
+let lastConnPaint = { ok: true, note: '' };
 function paintConn(ok, note = '') {
+  lastConnPaint = { ok, note };
+  if (paintSuspended()) { state.uiDirty = true; return; }
   const b = $('#conn-status');
   b.textContent = ok ? '已连接' : (note || '重连中…');
   b.className = 'badge ' + (ok ? 'ok' : 'bad');
@@ -1199,7 +1259,7 @@ function onNotification(method, p, tid) {
           state.title = t.name || state.title;
           paintHeader();
         }
-        paintWorkspaces();
+        schedulePaintWorkspaces();
       }
       break;
     }
@@ -1207,7 +1267,7 @@ function onNotification(method, p, tid) {
       const t = state.threads.find((x) => x.id === p.threadId);
       if (t) t.name = p.threadName;
       if (p.threadId === state.threadId) { state.title = p.threadName || state.title; paintHeader(); }
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       break;
     }
     case 'thread/status/changed': {
@@ -1228,7 +1288,7 @@ function onNotification(method, p, tid) {
         if (current) { state.running = false; state.awaiting = false; scheduleActivityLayout(); }
       }
       if (current) updateStatus();
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       break;
     }
     case 'turn/started': {
@@ -1249,7 +1309,7 @@ function onNotification(method, p, tid) {
         updateStatus();
         paintQueue();
       }
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       break;
     }
     case 'turn/completed': {
@@ -1275,7 +1335,11 @@ function onNotification(method, p, tid) {
       } else {
         meta.unread = true;
       }
-      paintWorkspaces();
+      if (document.hidden || !current) {
+        markDoneUnread(p.threadId);
+        maybeNotifyCompletion(p.threadId, t);
+      }
+      schedulePaintWorkspaces();
       loadThreads({ reset: true }).catch(() => {});
       updateTitle();
       break;
@@ -1363,7 +1427,7 @@ function onNotification(method, p, tid) {
       const id = p.threadId;
       state.threads = state.threads.filter((t) => t.id !== id);
       if (id === state.threadId && method === 'thread/archived') newThread();
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       break;
     }
     case 'thread/deleted': {
@@ -1371,7 +1435,7 @@ function onNotification(method, p, tid) {
       LS.del(artStorageKey(id));
       state.threads = state.threads.filter((t) => t.id !== id);
       if (id === state.threadId) newThread();
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       break;
     }
     case 'error': {
@@ -1422,7 +1486,7 @@ async function refreshBootstrap() {
   state.hidden = j.workspaces?.hidden || state.hidden;
   paintAuthBadge();
   paintRate();
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   renderBanner();
 }
 
@@ -1443,9 +1507,12 @@ async function syncActiveThread({ merge = false, force = false } = {}) {
     const thread = res.thread || {};
     if (!thread.id) return;
     let page = null;
-    try {
-      page = await rpc('thread/turns/list', turnsPageParams(tid, null, HISTORY_PAGE_TURNS));
-    } catch { /* metadata is still useful when history cannot be read */ }
+    // 已释放较新一端时只更新元数据：合并最新页会替换用户正在看的旧窗口。
+    if (!state.historyTailTrimmed) {
+      try {
+        page = await rpc('thread/turns/list', turnsPageParams(tid, null, HISTORY_PAGE_TURNS));
+      } catch { /* metadata is still useful when history cannot be read */ }
+    }
     if (state.threadId !== tid || seq !== syncSeq) return;
     if (page) {
       const latest = pageTurnsAsc(page);
@@ -1515,7 +1582,7 @@ async function loadThreads({ reset = false } = {}) {
   state.threads = normalizeThreads([...keep, ...(j.data || [])]);
   state.nextCursor = j.nextCursor || null;
   state.readStates = j.readStates || state.readStates || {};
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   return true;
 }
 
@@ -1633,7 +1700,7 @@ function autoTitleThread(text, hasAttachments = false) {
   const t = state.threads.find((x) => x.id === id);
   if (t) t.name = title;
   paintHeader();
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   api('/api/threads/rename', { threadId: id, name: title }).catch(() => {});
 }
 
@@ -1675,23 +1742,66 @@ function paintSwitching() {
   });
 }
 
+let wsPaintRaf = 0;
+let wsRendered = { mode: '', search: '', keys: [], html: new Map() };
+
+function schedulePaintWorkspaces() {
+  if (wsPaintRaf) return;
+  if (paintSuspended()) { state.uiDirty = true; return; }
+  wsPaintRaf = requestAnimationFrame(() => {
+    wsPaintRaf = 0;
+    if (paintSuspended()) { state.uiDirty = true; return; }
+    paintWorkspaces();
+  });
+}
+
 function paintWorkspaces() {
   const box = $('#ws-tree');
   if (!box) return;
   if (state.viewMode === 'attention') {
+    wsTree = [];
+    wsRendered = { mode: 'attention', search: '', keys: [], html: new Map() };
     paintAttentionView(box);
     return;
   }
   const groups = threadGroups();
   if (!groups.length) {
     wsTree = [];
+    wsRendered = { mode: state.viewMode, search: state.search || '', keys: [], html: new Map() };
     box.innerHTML = '<div class="ws-empty">还没有工作区，点右上角的目录图标添加</div>';
     return;
   }
   wsTree = state.viewMode === 'workspace'
     ? groups.map((g) => ({ ...g, children: [], total: g.threads.length }))
     : buildWorkspaceTree(groups);
-  box.innerHTML = wsTree.map((node) => wsNodeHtml(node, 0)).join('');
+
+  const rows = wsTree.map((node) => ({ key: rowKey(node), html: wsNodeHtml(node, 0) }));
+  const keys = rows.map((r) => r.key);
+  const searchSig = state.search || '';
+  const full = wsRendered.mode !== state.viewMode || wsRendered.search !== searchSig
+    || wsRendered.keys.length === 0 || box.querySelector(':scope > .ws-empty');
+  if (full) {
+    box.innerHTML = rows.map((r) => r.html).join('');
+  } else {
+    const diff = diffRows(wsRendered.keys, keys);
+    for (const key of diff.removed) {
+      const node = [...box.children].find((el) => el.dataset && el.dataset.path === key);
+      if (node) node.remove();
+    }
+    for (const row of rows) {
+      const node = [...box.children].find((el) => el.dataset && el.dataset.path === row.key);
+      if (!node) { box.insertAdjacentHTML('beforeend', row.html); continue; }
+      if (wsRendered.html.get(row.key) !== row.html) node.outerHTML = row.html;
+    }
+    // 只调整顺序，不重建内容没变的节点（保住展开态/滚动/焦点）。
+    rows.forEach((row, i) => {
+      const node = [...box.children].find((el) => el.dataset && el.dataset.path === row.key);
+      if (!node) return;
+      const at = box.children[i];
+      if (at !== node) box.insertBefore(node, at || null);
+    });
+  }
+  wsRendered = { mode: state.viewMode, search: searchSig, keys, html: new Map(rows.map((r) => [r.key, r.html])) };
   maybeLoadMoreThreads();
 }
 
@@ -1806,7 +1916,7 @@ function toggleWorkspace(p) {
   const cur = wsExpanded(p);
   state.expanded[p] = !cur;
   LS.set('ws-expanded', state.expanded);
-  paintWorkspaces();
+  schedulePaintWorkspaces();
 }
 
 function expandAncestors(p) {
@@ -1828,7 +1938,7 @@ async function addWorkspace(p) {
   setCwd(j.path || p);
   state.expanded[state.cwd] = true;
   LS.set('ws-expanded', state.expanded);
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   paintBranch();
   return true;
 }
@@ -1845,7 +1955,7 @@ async function removeWorkspace(p) {
     const next = state.workspaces.map((w) => w.path).find((x) => x !== p) || state.boot?.home || '/';
     setCwd(next);
   }
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   paintBranch();
   toast('已从工作区移除，不会删除文件夹；会话仍在历史里');
 }
@@ -1913,21 +2023,140 @@ function paintLoadEarlierState() {
   btn.textContent = state.historyLoading ? '加载中…' : `加载更早的 ${HISTORY_PAGE_TURNS} 轮`;
 }
 
+function syncLoadEarlierButton() {
+  const box = $('#messages');
+  if (!box) return;
+  const el = box.querySelector('.history-more');
+  const html = loadEarlierHtml();
+  if (!html) { if (el) el.remove(); return; }
+  if (el) el.outerHTML = html;
+  else box.insertAdjacentHTML('afterbegin', html);
+}
+
+/** 把一页更早的轮次增量前插到消息区顶部；不整窗重建。 */
+function prependTurns(entries) {
+  const box = $('#messages');
+  if (!box || !entries.length) return;
+  const existing = new Set(box.children);
+  const beforeOrderLen = state.order.length;
+  for (const entry of entries) {
+    for (const item of entry.turn.items || []) {
+      upsertItem(item, { final: item.status !== 'inProgress', turnId: entry.turn.id });
+      const stored = state.items.get(item.id);
+      if (stored) { stored._turnId = entry.turn.id; stored._prevTurnId = entry.prevTurnId; }
+    }
+  }
+  const addedIds = state.order.slice(beforeOrderLen);
+  if (addedIds.length) {
+    state.order.splice(beforeOrderLen);
+    state.order.unshift(...addedIds);
+  }
+  const more = box.querySelector('.history-more');
+  const anchor = more ? more.nextElementSibling : box.firstElementChild;
+  const addedNodes = [...box.children].filter((node) => !existing.has(node));
+  for (const node of addedNodes) {
+    if (anchor && node !== anchor) box.insertBefore(node, anchor);
+  }
+}
+
+/** 窗口裁剪：把被释放的轮次从 state、DOM 与相关缓存里一并清掉。 */
+function dropTurns(ids) {
+  const gone = new Set(ids.filter(Boolean));
+  if (!gone.size) return;
+  const box = $('#messages');
+  const goneItems = new Set();
+  for (const id of state.order) {
+    const it = state.items.get(id);
+    if (it && gone.has(it._turnId)) goneItems.add(id);
+  }
+  const goneBlocks = new Set([...gone].map((turnId) => 'team:' + turnId));
+  for (const id of goneBlocks) if (state.items.has(id)) goneItems.add(id);
+  state.order = state.order.filter((id) => !goneItems.has(id));
+  for (const id of goneItems) state.items.delete(id);
+  for (const [itemId, blockId] of [...state.absorbed]) {
+    if (goneItems.has(itemId) || goneBlocks.has(blockId)) state.absorbed.delete(itemId);
+  }
+  state.historyTurns = (state.historyTurns || []).filter((t) => !gone.has(t?.id));
+  for (const turnId of gone) {
+    artifactCache.delete(turnId);
+    if (relinkTimers.has(turnId)) { clearTimeout(relinkTimers.get(turnId)); relinkTimers.delete(turnId); }
+  }
+  for (const id of goneItems) {
+    state.pendingPaint.delete(id);
+    if (box) for (const node of box.querySelectorAll(`[data-id="${cssEsc(id)}"]`)) node.remove();
+    for (const key of [...openState.keys()]) {
+      if (key === id || key.endsWith(':' + id) || key.startsWith(id + ':')) openState.delete(key);
+    }
+  }
+  markdownHtmlCache.deleteWhere((key) => {
+    const cut = key.indexOf(':');
+    return cut > 0 && goneItems.has(key.slice(0, cut));
+  });
+  invalidateRailPositions();
+  scheduleRailRender();
+  scheduleActivityLayout();
+  updateTurnCount();
+  updateEmpty();
+  updateLatest();
+}
+
 async function loadEarlierTurns() {
   const tid = state.threadId;
   const cursor = state.historyCursor;
-  if (!tid || !cursor || state.historyLoading) return;
+  if (!tid || !cursor || state.historyLoading) return false;
   state.historyLoading = true;
   paintLoadEarlierState();
   try {
     const page = await rpc('thread/turns/list', turnsPageParams(tid, cursor, HISTORY_PAGE_TURNS));
-    if (state.threadId !== tid) return;
-    const turns = mergeOlderTurns(state.historyTurns, pageTurnsAsc(page));
+    if (state.threadId !== tid) return false;
+    const older = pageTurnsAsc(page);
+    const known = new Set((state.historyTurns || []).map((t) => t?.id));
+    const merged = mergeOlderTurns(state.historyTurns, older);
+    const { turns: kept, trimmed } = trimWindowTurns(merged, {
+      limit: HISTORY_WINDOW_TURNS, running: state.running, activeTurnId: state.turnId,
+    });
+    const keptIds = new Set(kept.map((t) => t?.id));
+    const freshIds = new Set(older
+      .filter((t) => t?.id && !known.has(t.id) && keptIds.has(t.id))
+      .map((t) => t.id));
+    const entries = windowedEntries(kept).filter((entry) => freshIds.has(entry.turn?.id));
+
+    const box = $('#messages');
+    const wasNearBottom = state.nearBottom;
+    const beforeHeight = box ? box.scrollHeight : 0;
+    const beforeTop = box ? box.scrollTop : 0;
+
     state.historyCursor = page?.nextCursor || null;
     state.historyLoading = false;
-    rebuildFromThread({ turns }, { preserveScroll: true });
+    rebuilding = true;
+    try {
+      prependTurns(entries);
+    } finally {
+      rebuilding = false;
+    }
+    if (trimmed.length) {
+      dropTurns(trimmed.map((t) => t?.id));
+      state.historyTailTrimmed = true;
+    }
+    state.historyTurns = slimTurns(kept);
+    if (box) {
+      if (wasNearBottom) { state.nearBottom = true; box.scrollTop = box.scrollHeight; }
+      else { state.nearBottom = false; box.scrollTop = beforeTop + (box.scrollHeight - beforeHeight); }
+    }
+    syncLoadEarlierButton();
+    updateEmpty();
+    updateTurnCount();
+    updateLatest();
+    paintLoadEarlierState();
+    hideErrorBanner('history');
+    return true;
   } catch (err) {
-    if (state.threadId === tid) toast(err?.message || '加载更早消息失败');
+    if (state.threadId === tid) {
+      reportOperationError(err, () => {
+        if (state.threadId === tid) return loadEarlierTurns();
+      }, 'history', '加载更早消息失败');
+    }
+    return false;
   } finally {
     if (state.threadId === tid) {
       state.historyLoading = false;
@@ -1965,6 +2194,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
   resumeAbort = abort;
   state.switchingTo = id;
   cancelHistoryRender();
+  hideErrorBanner();
   paintSwitching();
 
   try {
@@ -2007,9 +2237,12 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
     state.turnId = null;
     state.historyCursor = cursor;
     state.historyLoading = false;
+    state.historyTailTrimmed = false;
     state.lastSyncAt = Date.now();
     loadArtifactTurns(id, { paint: false });
     state.title = threadLabel(thread);
+    clearDoneUnread(id);
+    hideErrorBanner('resume');
     state.usage = LS.get('usage:' + id, null) || null;
     loadTurnUsage(id);
     paintUsage();
@@ -2043,9 +2276,10 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
     requestAnimationFrame(() => {
       if (state.threadId !== id) return;
       paintHeader();
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       refreshArtifacts();
       updateStatus();
+      prefetchThreadChanges(id);
       restoreUsageFromServer(id);
       scheduleArtifactGitRefresh();
     });
@@ -2057,6 +2291,9 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
       paintSwitching();
     }
     if (seq !== resumeSeq || err?.name === 'AbortError') return;
+    reportOperationError(err, () => {
+      resumeThread(id, { silent, keepDraft }).catch(() => {});
+    }, 'resume', '读取会话失败');
     throw err;
   } finally {
     if (resumeAbort === abort) resumeAbort = null;
@@ -2065,6 +2302,9 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
 
 function newThread(clearStorage = true, { focus = true } = {}) {
   resumeSeq++;
+  hideErrorBanner();
+  closeMsgSearch({ restoreFocus: false });
+  closeQuickSwitch({ restoreFocus: false });
   if (resumeAbort) { resumeAbort.abort(); resumeAbort = null; }
   state.switchingTo = null;
   cancelHistoryRender();
@@ -2090,6 +2330,9 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   state.historyTurns = [];
   state.historyCursor = null;
   state.historyLoading = false;
+  state.historyTailTrimmed = false;
+  state.pendingPaint.clear();
+  state.pendingPaintAll = false;
   state.usage = null;
   state.turnUsage = null;
   state.images = [];
@@ -2100,7 +2343,7 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   paintSwitching();
   paintHeader();
   updateStatus();
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   if (clearStorage) LS.set('threadId', '');
   refreshBranch();
   // A new conversation starts from the saved default mode, not the previous
@@ -2113,6 +2356,282 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   // 把页面顶偏，顶栏被推出视野。用户主动新建（按钮 / ⌘N / /new）仍聚焦。
   if (focus) $('#input')?.focus();
 }
+
+/* ---------------------------------------------- 键盘切换与会话内搜索 */
+
+const quickSwitchState = { open: false, items: [], active: 0, lastFocus: null };
+const msgSearchState = {
+  open: false, seq: 0, timer: 0, results: [], active: -1,
+  lastFocus: null, jumpSeq: 0,
+};
+
+function quickSwitchCandidates(query) {
+  const q = String(query || '').trim().toLowerCase();
+  const ordered = orderThreads(
+    (state.threads || []).filter((t) => t && t.id),
+    state.sort || 'updated',
+    threadLabel,
+  );
+  if (!q) return ordered;
+  return ordered.filter((t) => (
+    threadLabel(t).toLowerCase().includes(q)
+    || String(t.cwd || '').toLowerCase().includes(q)
+  ));
+}
+
+function paintQuickSwitch() {
+  const list = $('#quick-switch-list');
+  if (!list) return;
+  list.textContent = '';
+  const items = quickSwitchState.items;
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'quick-switch-empty';
+    empty.textContent = '没有匹配的会话';
+    list.appendChild(empty);
+    return;
+  }
+  if (quickSwitchState.active < 0) quickSwitchState.active = 0;
+  if (quickSwitchState.active >= items.length) quickSwitchState.active = items.length - 1;
+  items.forEach((t, i) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'quick-switch-row' + (i === quickSwitchState.active ? ' active' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(i === quickSwitchState.active));
+    row.dataset.quickId = t.id;
+    const title = document.createElement('span');
+    title.className = 'qs-title';
+    title.textContent = threadLabel(t);
+    const path = document.createElement('span');
+    path.className = 'qs-path';
+    path.textContent = t.cwd || '';
+    row.append(title, path);
+    list.appendChild(row);
+  });
+  list.querySelector('.quick-switch-row.active')?.scrollIntoView({ block: 'nearest' });
+}
+
+function openQuickSwitch() {
+  const el = $('#quick-switch');
+  const input = $('#quick-switch-input');
+  if (!el || !input) return;
+  if (!$('#msg-search').hidden) closeMsgSearch({ restoreFocus: false });
+  if (!quickSwitchState.open) quickSwitchState.lastFocus = document.activeElement;
+  quickSwitchState.open = true;
+  el.hidden = false;
+  input.value = '';
+  quickSwitchState.items = quickSwitchCandidates('');
+  quickSwitchState.active = quickSwitchState.items.length ? 0 : -1;
+  paintQuickSwitch();
+  requestAnimationFrame(() => { input.focus(); input.select(); });
+}
+
+function closeQuickSwitch({ restoreFocus = true } = {}) {
+  if (!quickSwitchState.open && !$('#quick-switch')) return;
+  quickSwitchState.open = false;
+  quickSwitchState.items = [];
+  quickSwitchState.active = 0;
+  const el = $('#quick-switch');
+  if (el) el.hidden = true;
+  const last = quickSwitchState.lastFocus;
+  quickSwitchState.lastFocus = null;
+  if (restoreFocus && last && last.isConnected) last.focus();
+}
+
+function chooseQuickSwitch(id) {
+  const next = id || quickSwitchState.items[quickSwitchState.active]?.id;
+  closeQuickSwitch();
+  if (!next) return;
+  if (next === state.threadId) {
+    clearDoneUnread(next);
+    return;
+  }
+  closeMsgSearch({ restoreFocus: false });
+  resumeThread(next, { silent: true }).catch(() => {});
+}
+
+function maybeSwitchAdjacentSession(delta) {
+  const ids = treeFlatten(wsTree);
+  const next = neighborSession(ids, state.threadId, delta);
+  if (!next || next === state.threadId) return false;
+  closeMsgSearch({ restoreFocus: false });
+  resumeThread(next, { silent: true }).catch(() => {});
+  return true;
+}
+
+function isEditableTarget(target) {
+  const el = target && target.nodeType === 1 ? target : target?.parentElement;
+  if (!el) return false;
+  if (el.matches('input, textarea')) return true;
+  return !!el.isContentEditable || !!el.closest('[contenteditable=""], [contenteditable="true"]');
+}
+
+function scheduleMsgSearch(query) {
+  clearTimeout(msgSearchState.timer);
+  msgSearchState.timer = 0;
+  const q = String(query || '').trim();
+  msgSearchState.seq++;
+  const seq = msgSearchState.seq;
+  const count = $('#msg-search-count');
+  if (!q) {
+    msgSearchState.results = [];
+    msgSearchState.active = -1;
+    if (count) count.textContent = '';
+    const box = $('#msg-search-results');
+    if (box) { box.hidden = true; box.textContent = ''; }
+    return;
+  }
+  if (count) count.textContent = '搜索中…';
+  const tid = state.threadId;
+  msgSearchState.timer = setTimeout(() => runMsgSearch(q, tid, seq), 200);
+}
+
+async function runMsgSearch(query, tid, seq) {
+  let j;
+  try {
+    j = await api(
+      '/api/thread-search?threadId=' + encodeURIComponent(tid || '')
+      + '&q=' + encodeURIComponent(query) + '&limit=50',
+    );
+  } catch (err) {
+    if (seq !== msgSearchState.seq || tid !== state.threadId || !msgSearchState.open) return;
+    j = { ok: false, error: err?.message || '搜索失败' };
+  }
+  if (seq !== msgSearchState.seq || tid !== state.threadId || !msgSearchState.open) return;
+  const count = $('#msg-search-count');
+  if (!j.ok) {
+    msgSearchState.results = [];
+    msgSearchState.active = -1;
+    if (count) count.textContent = '搜索失败';
+    const box = $('#msg-search-results');
+    if (box) { box.hidden = true; box.textContent = ''; }
+    return;
+  }
+  if (j.available === false) {
+    msgSearchState.results = [];
+    msgSearchState.active = -1;
+    if (count) count.textContent = '该会话暂不支持全文搜索';
+    const box = $('#msg-search-results');
+    if (box) { box.hidden = true; box.textContent = ''; }
+    return;
+  }
+  const matches = Array.isArray(j.matches) ? j.matches : [];
+  msgSearchState.results = matches;
+  msgSearchState.active = matches.length ? 0 : -1;
+  if (count) count.textContent = matches.length
+    ? `${matches.length} 条${j.truncated ? '（已截断）' : ''}`
+    : '没有匹配';
+  paintMsgSearchResults();
+}
+
+function paintMsgSearchResults() {
+  const box = $('#msg-search-results');
+  if (!box) return;
+  box.textContent = '';
+  const matches = msgSearchState.results;
+  box.hidden = !matches.length;
+  if (!matches.length) return;
+  matches.forEach((m, i) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'msg-search-hit' + (i === msgSearchState.active ? ' active' : '');
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(i === msgSearchState.active));
+    row.dataset.msgSearchIndex = String(i);
+    const role = document.createElement('span');
+    role.className = 'hit-role';
+    role.textContent = m.role === 'user' ? '你' : (m.role === 'assistant' ? 'AI' : (m.role || '消息'));
+    const turn = document.createElement('span');
+    turn.className = 'hit-role';
+    turn.textContent = m.turnId ? `轮次 ${String(m.turnId).slice(0, 8)}` : '轮次 —';
+    const snippet = document.createElement('span');
+    snippet.className = 'hit-snippet';
+    snippet.textContent = m.snippet || '';
+    row.append(role, turn, snippet);
+    box.appendChild(row);
+  });
+  box.querySelector('.msg-search-hit.active')?.scrollIntoView({ block: 'nearest' });
+}
+
+async function jumpToSearchMatch(match) {
+  const tid = state.threadId;
+  if (!tid || !match?.itemId) return;
+  const seq = ++msgSearchState.jumpSeq;
+  const flash = () => {
+    if (seq !== msgSearchState.jumpSeq || tid !== state.threadId) return false;
+    const node = document.querySelector(`#messages .item[data-id="${cssEsc(match.itemId)}"]`);
+    if (!node) return false;
+    node.scrollIntoView({ block: 'center' });
+    node.classList.remove('flash');
+    void node.offsetWidth;
+    node.classList.add('flash');
+    setTimeout(() => node.classList.remove('flash'), 1300);
+    return true;
+  };
+  if (flash()) return;
+
+  for (let i = 0; i < 5; i++) {
+    if (seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+    if (!state.historyCursor) break;
+    const ok = await loadEarlierTurns();
+    if (!ok || seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+    if (flash()) return;
+  }
+
+  if (seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+  try {
+    await resumeThread(tid, { silent: true, keepDraft: true });
+  } catch {
+    return; // resumeThread 已经在错误条里给出失败原因与重试入口。
+  }
+  if (seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+  if (flash()) return;
+
+  for (let i = 0; i < 10; i++) {
+    if (seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+    if (!state.historyCursor) break;
+    const ok = await loadEarlierTurns();
+    if (!ok || seq !== msgSearchState.jumpSeq || tid !== state.threadId) return;
+    if (flash()) return;
+  }
+  if (seq === msgSearchState.jumpSeq && tid === state.threadId) {
+    toast('该消息在当前会话的较早位置，请加载更早历史', 5200);
+  }
+}
+
+function openMsgSearch() {
+  if (!state.threadId) { toast('先打开一个会话再搜索'); return; }
+  const el = $('#msg-search');
+  const input = $('#msg-search-input');
+  if (!el || !input) return;
+  if (quickSwitchState.open) closeQuickSwitch({ restoreFocus: false });
+  if (!msgSearchState.open) msgSearchState.lastFocus = document.activeElement;
+  msgSearchState.open = true;
+  el.hidden = false;
+  input.focus();
+  input.select();
+  if (input.value.trim()) scheduleMsgSearch(input.value);
+}
+
+function closeMsgSearch({ restoreFocus = true } = {}) {
+  clearTimeout(msgSearchState.timer);
+  msgSearchState.timer = 0;
+  msgSearchState.seq++;
+  msgSearchState.open = false;
+  msgSearchState.results = [];
+  msgSearchState.active = -1;
+  const el = $('#msg-search');
+  if (el) el.hidden = true;
+  const box = $('#msg-search-results');
+  if (box) { box.hidden = true; box.textContent = ''; }
+  const count = $('#msg-search-count');
+  if (count) count.textContent = '';
+  const last = msgSearchState.lastFocus;
+  msgSearchState.lastFocus = null;
+  if (restoreFocus && last && last.isConnected) last.focus();
+}
+
 
 /* -------------------------------------------------------------- file tree */
 
@@ -2602,7 +3121,7 @@ async function setWorkspacePinned(p, pinned) {
     }
     state.workspaces = j.workspaces || [];
     state.hidden = j.hidden || state.hidden;
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     if (j.evicted > 0) toast('已置顶，自动取消 1 个较早的置顶');
   } catch (err) {
     toast(err.message || '操作失败');
@@ -2625,10 +3144,10 @@ async function persistWorkspaceOrder(prevList) {
     if (!j.ok) throw new Error(j.error?.message || '排序保存失败');
     state.workspaces = j.workspaces || [];
     state.hidden = j.hidden || state.hidden;
-    paintWorkspaces();
+    schedulePaintWorkspaces();
   } catch (err) {
     state.workspaces = prevList;
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     toast(err.message || '排序保存失败');
   }
 }
@@ -3534,40 +4053,71 @@ function setChangeBadge(n) {
   badge.hidden = gitCount === 0;
 }
 
-function collectAllSessionChanges() {
-  const byId = new Map();
-  for (const turn of state.historyTurns || []) {
-    for (const it of turn.items || []) {
-      if (it?.id) byId.set(it.id, it);
-    }
+// 本会话文件变更由服务端按整个会话聚合（与浏览器加载/裁剪了哪些轮次无关）；
+// 当前窗口里尚未落库的流式 fileChange 条目按路径覆盖合并进来。
+let sessionChanges = { threadId: null, changes: null, complete: false };
+let sessionChangesSeq = 0;
+
+function liveSessionChanges() {
+  return collectChanges(state.order, state.items);
+}
+
+function mergeSessionChanges(serverChanges) {
+  const map = new Map();
+  for (const c of serverChanges || []) if (c?.path) map.set(c.path, c);
+  for (const c of liveSessionChanges()) map.set(c.path, c);
+  return [...map.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function currentSessionChanges() {
+  const base = sessionChanges.threadId === state.threadId && Array.isArray(sessionChanges.changes)
+    ? sessionChanges.changes
+    : [];
+  return mergeSessionChanges(base);
+}
+
+function prefetchThreadChanges(threadId, { force = false } = {}) {
+  if (!threadId) return Promise.resolve();
+  if (!force && sessionChanges.threadId === threadId && Array.isArray(sessionChanges.changes)) {
+    return Promise.resolve();
   }
-  for (const id of state.order) {
-    const it = state.items.get(id);
-    if (it) byId.set(id, it);
-  }
-  return collectChanges([...byId.keys()], byId);
+  const seq = ++sessionChangesSeq;
+  return fetch(withBase('api/thread-changes?threadId=' + encodeURIComponent(threadId)), { credentials: 'same-origin' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      if (seq !== sessionChangesSeq || state.threadId !== threadId || !j?.ok) return;
+      sessionChanges = { threadId, changes: j.changes || [], complete: !!j.complete };
+      sessionSetCache.sig = '';
+    })
+    .catch(() => {});
 }
 
 function renderSessionChanges(box, emptyText = '本会话还没有文件变更') {
-  const list = collectAllSessionChanges();
-  setChangeBadge(list.length);
-  if (!list.length) {
-    box.innerHTML = `<div class="fp-empty">${esc(emptyText)}</div>`;
-    return;
-  }
-  const statusText = { completed: '完成', failed: '失败', declined: '已拒绝', inProgress: '进行中' };
-  box.innerHTML = list.map((c) => {
-    const info = changeKind(c.kind);
-    const rel = relToRoot(c.path);
-    const cut = rel.lastIndexOf('/');
-    const dir = cut >= 0 ? rel.slice(0, cut + 1) : '';
-    const name = cut >= 0 ? rel.slice(cut + 1) : rel;
-    return `<div class="chg" data-path="${esc(c.path)}" data-side="session" role="button" tabindex="0" title="${esc(c.path)}">
-      <span class="chg-kind ${info.cls}" aria-label="${info.text}">${info.letter}</span>
-      <span class="chg-path"><span class="chg-dir">${esc(dir)}</span>${esc(name)}</span>
-      <span class="chg-state">${esc(statusText[c.status] || '')}</span>
-    </div>`;
-  }).join('');
+  const paint = (list) => {
+    setChangeBadge(list.length);
+    if (!list.length) {
+      box.innerHTML = `<div class="fp-empty">${esc(emptyText)}</div>`;
+      return;
+    }
+    const statusText = { completed: '完成', failed: '失败', declined: '已拒绝', inProgress: '进行中' };
+    box.innerHTML = list.map((c) => {
+      const info = changeKind(c.kind);
+      const rel = relToRoot(c.path);
+      const cut = rel.lastIndexOf('/');
+      const dir = cut >= 0 ? rel.slice(0, cut + 1) : '';
+      const name = cut >= 0 ? rel.slice(cut + 1) : rel;
+      return `<div class="chg" data-path="${esc(c.path)}" data-side="session" role="button" tabindex="0" title="${esc(c.path)}">
+        <span class="chg-kind ${info.cls}" aria-label="${info.text}">${info.letter}</span>
+        <span class="chg-path"><span class="chg-dir">${esc(dir)}</span>${esc(name)}</span>
+        <span class="chg-state">${esc(statusText[c.status] || '')}</span>
+      </div>`;
+    }).join('');
+  };
+  paint(currentSessionChanges());
+  if (!state.threadId) return;
+  prefetchThreadChanges(state.threadId, { force: true }).then(() => {
+    if (box.isConnected && state.threadId) paint(currentSessionChanges());
+  });
 }
 
 function gitRow(file, side) {
@@ -3595,16 +4145,14 @@ function gitRow(file, side) {
     </div>`;
 }
 
-let sessionSetCache = { history: null, orderLen: -1, lastId: '', set: new Set(), at: 0 };
+let sessionSetCache = { sig: '', set: new Set(), at: 0 };
 function sessionPathSet() {
   const now = Date.now();
   const lastId = state.order.length ? state.order[state.order.length - 1] : '';
-  if (sessionSetCache.history === state.historyTurns
-    && sessionSetCache.orderLen === state.order.length
-    && sessionSetCache.lastId === lastId
-    && now - sessionSetCache.at < 500) return sessionSetCache.set;
-  const set = new Set(collectAllSessionChanges().map((c) => c.path));
-  sessionSetCache = { history: state.historyTurns, orderLen: state.order.length, lastId, set, at: now };
+  const sig = `${sessionChanges.threadId}|${(sessionChanges.changes || []).length}|${state.order.length}|${lastId}`;
+  if (sessionSetCache.sig === sig && now - sessionSetCache.at < 500) return sessionSetCache.set;
+  const set = new Set(currentSessionChanges().map((c) => c.path));
+  sessionSetCache = { sig, set, at: now };
   return set;
 }
 
@@ -3824,7 +4372,7 @@ function selectComposerWorkspace(p) {
   setCwd(p);
   state.expanded[p] = true;
   LS.set('ws-expanded', state.expanded);
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   paintBranch();
 }
 
@@ -4557,7 +5105,7 @@ async function savePinnedMax(n) {
   state.settings = j.settings || { ...(state.settings || {}), pinnedMax: n };
   if (Array.isArray(j.workspaces)) state.workspaces = j.workspaces;
   if (Array.isArray(j.hidden)) state.hidden = j.hidden;
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   if (j.unpinned > 0) toast(`已取消 ${j.unpinned} 个较早的置顶`);
   return state.settings;
 }
@@ -4567,7 +5115,7 @@ async function saveAttentionReadLimit(n) {
   if (!j.ok) throw new Error(j.error?.message || '保存设置失败');
   state.settings = j.settings || { ...(state.settings || {}), attentionReadLimit: n };
   state.readQueue = trimReadQueue(state.readQueue, attentionReadLimitOf(state.settings));
-  paintWorkspaces();
+  schedulePaintWorkspaces();
   return state.settings;
 }
 
@@ -4642,6 +5190,8 @@ function syncSettingsUi() {
   if (ct) ct.checked = changesTabEnabled();
   const title = $('#settings-short-title');
   if (title) title.checked = keepTitleOnShortCommandEnabled();
+  const notify = $('#settings-notify');
+  if (notify) notify.checked = notifyEnabled();
   state.ddSettingsPinned?.setValue(String(pinnedMaxOf(state.settings)));
   state.ddSettingsPerm?.setValue(defaultPermissionOf(state.settings));
   state.ddSettingsReadLimit?.setValue(String(attentionReadLimitOf(state.settings)));
@@ -4689,7 +5239,7 @@ function openSettings(tab = 'general') {
   loadSettings().then(() => {
     syncSettingsUi();
     state.readQueue = trimReadQueue(state.readQueue, attentionReadLimitOf(state.settings));
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     // 另一个标签页改过开关时才动标签栏，避免把用户手动关掉的「变更」重新塞回来。
     if (changesTabEnabled() !== changesBefore) applyChangesTabSetting();
   }).catch(() => {});
@@ -4855,7 +5405,7 @@ async function handleThreadMenu(act) {
     LS.set('renamed:' + id, 1);
     if (thread) thread.name = trimmed;
     if (id === state.threadId) { state.title = trimmed; paintHeader(); }
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     return;
   }
   if (act === 'fork') {
@@ -4864,7 +5414,7 @@ async function handleThreadMenu(act) {
     const newId = j.result?.thread?.id;
     if (!newId) return toast('分叉成功，但没有拿到新会话 ID');
     await loadThreads({ reset: true });
-    resumeThread(newId).catch((e) => toast(e.message));
+    resumeThread(newId).catch(() => {});
     return;
   }
   if (act === 'compact') {
@@ -4900,7 +5450,7 @@ async function handleThreadMenu(act) {
     if (!j.ok) return toast(j.error?.message || '归档失败');
     state.threads = state.threads.filter((t) => t.id !== id);
     if (id === state.threadId) newThread();
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     toast('已归档');
     return;
   }
@@ -4917,7 +5467,7 @@ async function handleThreadMenu(act) {
     if (!j.ok) return toast(j.error?.message || '删除失败');
     state.threads = state.threads.filter((t) => t.id !== id);
     if (id === state.threadId) newThread();
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     toast('已删除');
   }
 }
@@ -5720,7 +6270,7 @@ async function editAndResend(item) {
     await send();
     toast('已回到这条消息之前，正在重新发送', 4000);
   } catch (err) {
-    toast(err.message || '编辑重发失败');
+    if (!err?.cdxBannerShown) toast(err.message || '编辑重发失败');
   }
 }
 
@@ -5814,7 +6364,7 @@ function sessionTurnCount() {
 // 分支行右侧的「x 轮」，排在用量胶囊前面；新会话没有轮次时不显示。
 function updateTurnCount() {
   const n = sessionTurnCount();
-  const label = turnCountText(n, !!state.historyCursor);
+  const label = turnCountText(n, hasMoreTurns());
   const el = $('#stat-turns');
   if (el) {
     el.hidden = n < 1;
@@ -5829,12 +6379,21 @@ function updateTurnCount() {
 }
 
 function syncHistoryTurns(turns) {
-  state.historyTurns = Array.isArray(turns) ? turns : [];
+  state.historyTurns = slimTurns(turns);
+}
+
+function windowedEntries(turns) {
+  const list = Array.isArray(turns) ? turns : [];
+  return list.map((turn, i) => ({ turn, prevTurnId: i > 0 ? list[i - 1].id : null }));
 }
 
 function windowedTurns() {
-  const turns = state.historyTurns || [];
-  return turns.map((turn, i) => ({ turn, prevTurnId: i > 0 ? turns[i - 1].id : null }));
+  return windowedEntries(state.historyTurns || []);
+}
+
+/** 还有更早页，或最新一端被窗口裁剪过：轮次显示都带 `+`。 */
+function hasMoreTurns() {
+  return !!state.historyCursor || !!state.historyTailTrimmed;
 }
 
 function loadEarlierHtml() {
@@ -5869,7 +6428,8 @@ function rebuildFromThread(thread, { preserveScroll = false, progressive = false
   const wasNearBottom = state.nearBottom;
   const beforeHeight = preserveScroll && box ? box.scrollHeight : 0;
   const beforeTop = preserveScroll && box ? box.scrollTop : 0;
-  syncHistoryTurns(thread.turns || []);
+  const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
+  syncHistoryTurns(rawTurns);
   rebuilding = true;
   state.items.clear();
   state.absorbed.clear();
@@ -5877,7 +6437,7 @@ function rebuildFromThread(thread, { preserveScroll = false, progressive = false
   if (box) box.innerHTML = '';
   if (state.historyCursor && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
 
-  const turns = windowedTurns();
+  const turns = windowedEntries(rawTurns);
   let firstItemNode = null;
 
   const finish = () => {
@@ -6070,12 +6630,16 @@ function teamBlockFor(turnId, create) {
     block = { id, type: 'team', turnId: turnId || state.turnId || '', members: new Map(), cards: [] };
     state.items.set(id, block);
     state.order.push(id);
-    const node = document.createElement('div');
-    node.className = 'item team';
-    node.dataset.id = id;
-    $('#messages').appendChild(node);
-    updateEmpty();
-    paintTeam(block, true);
+    if (paintSuspended()) {
+      markPendingPaint(id);
+    } else {
+      const node = document.createElement('div');
+      node.className = 'item team';
+      node.dataset.id = id;
+      $('#messages').appendChild(node);
+      updateEmpty();
+      paintTeam(block, true);
+    }
   }
   return block;
 }
@@ -6108,7 +6672,9 @@ function scheduleTeamPaint(block) {
   const t = setTimeout(() => {
     teamPaintTimers.delete(block.id);
     const cur = state.items.get(block.id);
-    if (cur) paintTeam(cur);
+    if (!cur) return;
+    if (paintSuspended()) { markPendingPaint(cur.id); return; }
+    paintTeam(cur);
   }, 60);
   teamPaintTimers.set(block.id, t);
 }
@@ -6190,6 +6756,7 @@ function teamSig(block, open) {
 }
 
 function paintTeam(block, force = false) {
+  if (paintSuspended()) { markPendingPaint(block.id); return; }
   const node = $(`#messages .item[data-id="${cssEsc(block.id)}"]`);
   if (!node) return;
   const open = isOpen(block.id, true);
@@ -6365,7 +6932,7 @@ function paintAgentTabs() {
   const total = artifactTotal();
   const onArt = convoView.mode === 'artifacts';
   const turns = sessionTurnCount();
-  const turnLabel = turnCountText(turns, !!state.historyCursor);
+  const turnLabel = turnCountText(turns, hasMoreTurns());
   const chatCount = `<span class="agent-tab-count"${turns ? '' : ' hidden'}>${turnLabel}</span>`;
   let dot = '';
   if (agg.tone === 'running') {
@@ -6708,12 +7275,16 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
   }
   if (!prev) {
     state.order.push(item.id);
-    const node = document.createElement('div');
-    node.className = 'item';
-    node.dataset.id = item.id;
-    $('#messages').appendChild(node);
-    updateEmpty();
-    paintItem(merged, true);
+    if (paintSuspended()) {
+      markPendingPaint(item.id);
+    } else {
+      const node = document.createElement('div');
+      node.className = 'item';
+      node.dataset.id = item.id;
+      $('#messages').appendChild(node);
+      updateEmpty();
+      paintItem(merged, true);
+    }
     scheduleActivityLayout();
     if (!rebuilding && merged.type === 'userMessage') {
       scheduleRailRender();
@@ -6738,11 +7309,15 @@ function applyDelta(itemId, field, delta, type, tail = false) {
     it = { id: itemId, type };
     state.items.set(itemId, it);
     state.order.push(itemId);
-    const node = document.createElement('div');
-    node.className = 'item';
-    node.dataset.id = itemId;
-    $('#messages').appendChild(node);
-    updateEmpty();
+    if (paintSuspended()) {
+      markPendingPaint(itemId);
+    } else {
+      const node = document.createElement('div');
+      node.className = 'item';
+      node.dataset.id = itemId;
+      $('#messages').appendChild(node);
+      updateEmpty();
+    }
   }
   it[field] = (it[field] || '') + (delta || '');
   it._streaming = true;
@@ -6755,14 +7330,89 @@ function applyDelta(itemId, field, delta, type, tail = false) {
   if (!rebuilding) scheduleScroll();
 }
 
+function paintSuspended() {
+  return typeof document !== 'undefined' && !!document.hidden;
+}
+
+function markPendingPaint(id) {
+  if (!id || state.pendingPaintAll) return;
+  if (state.pendingPaint.size >= 2000) {
+    state.pendingPaintAll = true;
+    state.pendingPaint.clear();
+    return;
+  }
+  state.pendingPaint.add(id);
+}
+
 function schedulePaint(it) {
   if (paintTimers.has(it.id)) return;
   const t = setTimeout(() => {
     paintTimers.delete(it.id);
     const cur = state.items.get(it.id);
-    if (cur) paintItem(cur);
+    if (!cur) return;
+    if (paintSuspended()) { markPendingPaint(cur.id); return; }
+    paintItem(cur);
   }, 60);
   paintTimers.set(it.id, t);
+}
+
+/** 后台期间跳过的绘制：回前台后让 DOM 顺序与 state.order 对齐，再分片补画。 */
+function reconcileMessageNodes() {
+  const box = $('#messages');
+  if (!box) return;
+  const wanted = new Set(state.order);
+  for (const node of [...box.children]) {
+    const id = node.dataset && node.dataset.id;
+    if (id ? !wanted.has(id) : !node.classList.contains('history-more')) node.remove();
+  }
+  const more = box.querySelector('.history-more');
+  let cursor = more ? more.nextSibling : box.firstChild;
+  for (const id of state.order) {
+    if (!state.items.has(id)) continue;
+    let node = box.querySelector(`[data-id="${cssEsc(id)}"]`);
+    if (!node) {
+      node = document.createElement('div');
+      node.className = 'item';
+      node.dataset.id = id;
+    }
+    if (node === cursor) { cursor = cursor.nextSibling; continue; }
+    box.insertBefore(node, cursor);
+  }
+}
+
+function flushPendingPaint() {
+  if (paintSuspended()) return;
+  if (!state.pendingPaint.size && !state.pendingPaintAll) return;
+  const all = state.pendingPaintAll;
+  const orderIndex = new Map(state.order.map((id, i) => [id, i]));
+  let ids = all ? state.order.slice() : [...state.pendingPaint];
+  state.pendingPaint.clear();
+  state.pendingPaintAll = false;
+  ids.sort((a, b) => (orderIndex.get(a) ?? 1e9) - (orderIndex.get(b) ?? 1e9));
+  reconcileMessageNodes();
+  let i = 0;
+  const step = () => {
+    if (paintSuspended()) {
+      for (; i < ids.length; i++) markPendingPaint(ids[i]);
+      return;
+    }
+    const started = perfNow();
+    while (i < ids.length) {
+      const id = ids[i++];
+      const it = state.items.get(id);
+      if (!it) continue;
+      paintItem(it, true);
+      if (perfNow() - started >= RENDER_FRAME_BUDGET_MS) break;
+    }
+    if (i < ids.length) { yieldForRender(step); return; }
+    updateEmpty();
+    invalidateRailPositions();
+    scheduleRailRender();
+    scheduleActivityLayout();
+    scheduleScroll();
+    if (fp.open) scheduleChangesRefresh();
+  };
+  step();
 }
 
 function writeStreamingText(el, text) {
@@ -6788,6 +7438,7 @@ function fillFileDiff(row) {
 }
 
 function paintItem(it, force = false) {
+  if (paintSuspended()) { markPendingPaint(it.id); return; }
   const node = $(`#messages .item[data-id="${cssEsc(it.id)}"]`);
   if (!node) return;
   switch (it.type) {
@@ -7668,6 +8319,7 @@ function isOpen(id, dflt) {
 }
 
 function paintHeader() {
+  if (paintSuspended()) { state.uiDirty = true; return; }
   const titleEl = $('#thread-title');
   titleEl.textContent = state.title || '新对话';
   titleEl.title = state.threadId || '';
@@ -7676,10 +8328,56 @@ function paintHeader() {
   syncTopbarHeight();
 }
 
+function updateFavicon() {
+  const link = document.querySelector('link[rel="icon"]');
+  if (!link) return;
+  const href = state.doneUnread.size ? withBase('/favicon-attention.svg') : withBase('/favicon.svg');
+  if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+}
+
+function markDoneUnread(tid) {
+  if (!tid) return;
+  state.doneUnread.add(tid);
+  updateTitle();
+}
+
+function clearDoneUnread(tid) {
+  if (!tid || !state.doneUnread.delete(tid)) return;
+  updateTitle();
+}
+
+function completionPreview(tid, turn) {
+  let items = Array.isArray(turn?.items) ? turn.items : [];
+  if (!items.length && tid === state.threadId) items = [...state.items.values()];
+  const answer = finalAnswer(items);
+  return String(answer || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
+function maybeNotifyCompletion(tid, turn) {
+  if (!document.hidden || !tid || !notifyEnabled()) return;
+  if (typeof Notification !== 'function' || Notification.permission !== 'granted') return;
+  const body = completionPreview(tid, turn) || '回合已完成';
+  try {
+    const n = new Notification(threadLabelById(tid) || 'CDX', { body, tag: tid });
+    n.onclick = () => {
+      window.focus();
+      if (tid && tid !== state.threadId) resumeThread(tid, { silent: true }).catch(() => {});
+      else clearDoneUnread(tid);
+      try { n.close(); } catch { /* ignore */ }
+    };
+  } catch { /* 通知被浏览器策略阻止时保持静默 */ }
+}
+
+function notifyEnabled() {
+  return LS.get('notify-done', false) === true;
+}
+
 function updateTitle() {
   const name = state.threadId ? (state.title || '会话') : '新对话';
-  const pending = state.pending.size > 0 ? '● ' : '';
+  const unread = state.doneUnread.size;
+  const pending = unread ? `●${unread > 1 ? unread : ''} ` : (state.pending.size > 0 ? '● ' : '');
   document.title = `${pending}${state.running ? '… ' : ''}${name} · CDX`;
+  updateFavicon();
 }
 
 const SEND_ICON = '<svg class="send-icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor"></path></svg>';
@@ -7713,6 +8411,7 @@ function refreshSendButton() {
 function updateSendEnabled() { refreshSendButton(); }
 
 function updateStatus() {
+  if (paintSuspended()) { state.uiDirty = true; return; }
   refreshSendButton();
   updateTitle();
 }
@@ -7733,6 +8432,7 @@ function scrollToBottom(force = false) {
 let lastScrollAt = 0;
 let scrollTrail = null;
 function scheduleScroll() {
+  if (paintSuspended()) return;
   // 同步节流：不能依赖 rAF，后台标签页里它会被暂停，流式输出就永远不跟底。
   const now = Date.now();
   if (now - lastScrollAt >= 40) {
@@ -7752,7 +8452,16 @@ function updateLatest(dist = null) {
   const btn = $('#btn-latest');
   if (!box || !btn) return;
   if (dist == null) dist = box.scrollHeight - box.scrollTop - box.clientHeight;
-  btn.hidden = dist < 160 || state.order.length === 0;
+  const trimmed = !!state.historyTailTrimmed;
+  btn.hidden = !trimmed && (dist < 160 || state.order.length === 0);
+  btn.classList.toggle('latest-trimmed', trimmed);
+  if (trimmed) {
+    btn.textContent = '回到最新';
+    btn.title = '较新的历史已释放，点击回到最新';
+  } else {
+    btn.textContent = '↓';
+    btn.title = '';
+  }
 }
 
 /* ---------------------------------------------------------------- turn rail */
@@ -8309,7 +9018,7 @@ async function startTurn(msg) {
       LS.set('threadId', state.threadId);
       if (groupPath) LS.set('last:' + groupPath, state.threadId);
       paintHeader();
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       api('/api/threads/rename', { threadId: state.threadId, name: state.title }).catch(() => {});
     }
     const turnParams = {
@@ -8338,6 +9047,7 @@ async function startTurn(msg) {
       }
     }
     state.turnId = res?.turn?.id || state.turnId;
+    hideErrorBanner('send');
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
     pendingArtifactBaseline = null;
@@ -8352,8 +9062,6 @@ async function startTurn(msg) {
     }
     if (state.turnUsage?.active) finishTurnUsage();
     updateStatus();
-    toast(err.message || '发送失败');
-    addSystemError(err.message || '发送失败');
     if (msg.text && !$('#input').value) {
       $('#input').value = msg.text;
       autosize();
@@ -8362,6 +9070,16 @@ async function startTurn(msg) {
       state.images = msg.images.concat(state.images).slice(0, 6);
       paintAttachments();
     }
+    reportOperationError(err, () => {
+      if (msg.text && $('#input').value === msg.text) {
+        $('#input').value = '';
+        autosize();
+        LS.del('draft:' + threadKey());
+      }
+      if (msg.images?.length) state.images = state.images.filter((img) => !msg.images.includes(img));
+      paintAttachments();
+      return startTurn(msg);
+    }, 'send', '发送失败');
   }
 }
 
@@ -9122,7 +9840,7 @@ function initViewMenu() {
       if (!state.sessionLimit.enabled) {
         state.sessionLimit = normalizeWorkspaceSessionLimit({ ...state.sessionLimit, enabled: true });
         LS.set('ws-session-limit', state.sessionLimit);
-        paintWorkspaces();
+        schedulePaintWorkspaces();
       }
       limitPanel = true;
       renderMenu();
@@ -9137,14 +9855,14 @@ function initViewMenu() {
       });
       LS.set('ws-session-limit', state.sessionLimit);
       close({ focus: true });
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       return;
     }
     if (act === 'session-limit-disable') {
       state.sessionLimit = normalizeWorkspaceSessionLimit({ ...state.sessionLimit, enabled: false });
       LS.set('ws-session-limit', state.sessionLimit);
       close({ focus: true });
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       return;
     }
     if (act === 'view') {
@@ -9152,14 +9870,14 @@ function initViewMenu() {
       state.viewMode = v === 'workspace' || v === 'attention' ? v : 'tree';
       LS.set('ws-view', state.viewMode);
       close({ focus: true });
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       return;
     }
     if (act === 'sort') {
       state.sort = item.dataset.value === 'name' ? 'name' : 'updated';
       LS.set('sort', state.sort);
       close({ focus: true });
-      paintWorkspaces();
+      schedulePaintWorkspaces();
       return;
     }
     if (act === 'filter') {
@@ -9248,6 +9966,27 @@ function wireUI() {
       toast(err.message || '保存设置失败');
     });
   });
+  $('#settings-notify')?.addEventListener('change', async (e) => {
+    const box = e.target;
+    if (!box.checked) { LS.set('notify-done', false); return; }
+    if (typeof Notification !== 'function') {
+      box.checked = false;
+      LS.set('notify-done', false);
+      toast('当前浏览器不支持桌面通知');
+      return;
+    }
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      try { permission = await Notification.requestPermission(); } catch { permission = 'denied'; }
+    }
+    if (permission !== 'granted') {
+      box.checked = false;
+      LS.set('notify-done', false);
+      toast('浏览器未授予通知权限');
+      return;
+    }
+    LS.set('notify-done', true);
+  });
   // 另一个标签页改了设置，这边同步。
   window.addEventListener('storage', (e) => {
     if (e.key === 'codex-web:collapse-activity') {
@@ -9255,6 +9994,8 @@ function wireUI() {
       activitySig = '';
       repaintActivityCards();
       layoutActivity();
+    } else if (e.key === 'codex-web:notify-done') {
+      syncSettingsUi();
     }
   });
   $('#cost-refresh')?.addEventListener('click', () => {
@@ -9267,6 +10008,78 @@ function wireUI() {
     if (e.target.matches('input[data-cost-key]')) updateCostApplyButton();
   });
   $('#cost-guard')?.addEventListener('change', (e) => LS.set('cost-guard', !!e.target.checked));
+
+  // 错误条：主操作失败时的持久提示；轻量反馈仍走 toast。
+  $('#error-banner-close')?.addEventListener('click', () => hideErrorBanner());
+  $('#error-banner-retry')?.addEventListener('click', retryErrorBanner);
+
+  // 会话内搜索。
+  const msgSearch = $('#msg-search');
+  const msgSearchInput = $('#msg-search-input');
+  msgSearchInput?.addEventListener('input', (e) => scheduleMsgSearch(e.target.value));
+  $('#msg-search-close')?.addEventListener('click', () => closeMsgSearch());
+  $('#msg-search-results')?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-msg-search-index]');
+    if (!row) return;
+    jumpToSearchMatch(msgSearchState.results[Number(row.dataset.msgSearchIndex)]);
+  });
+  msgSearch?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); closeMsgSearch();
+      return;
+    }
+    if (!msgSearchState.results.length) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      const n = msgSearchState.results.length;
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      msgSearchState.active = (msgSearchState.active + step + n) % n;
+      paintMsgSearchResults();
+      return;
+    }
+    if (e.key === 'Enter' && e.target === msgSearchInput) {
+      const hit = msgSearchState.results[msgSearchState.active];
+      if (!hit) return;
+      e.preventDefault(); e.stopPropagation();
+      jumpToSearchMatch(hit);
+    }
+  });
+
+  // 快速切换会话浮层。
+  const quickSwitch = $('#quick-switch');
+  const quickSwitchInput = $('#quick-switch-input');
+  quickSwitchInput?.addEventListener('input', (e) => {
+    quickSwitchState.items = quickSwitchCandidates(e.target.value);
+    quickSwitchState.active = quickSwitchState.items.length ? 0 : -1;
+    paintQuickSwitch();
+  });
+  $('#quick-switch-list')?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-quick-id]');
+    if (row) chooseQuickSwitch(row.dataset.quickId);
+  });
+  quickSwitch?.addEventListener('click', (e) => {
+    if (e.target === quickSwitch) closeQuickSwitch();
+  });
+  quickSwitch?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); closeQuickSwitch();
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      if (!quickSwitchState.items.length) return;
+      const n = quickSwitchState.items.length;
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      quickSwitchState.active = (quickSwitchState.active + step + n) % n;
+      paintQuickSwitch();
+      return;
+    }
+    if (e.key === 'Enter' && e.target === quickSwitchInput) {
+      e.preventDefault(); e.stopPropagation();
+      chooseQuickSwitch();
+    }
+  });
+
   $('#messages').addEventListener('scroll', hideQuotePop, { passive: true });
   window.addEventListener('resize', hideQuotePop);
   window.addEventListener('blur', hideQuotePop);
@@ -9539,7 +10352,7 @@ function wireUI() {
     if (unchanged) return;
     const prev = state.workspaces;
     state.workspaces = res.list;
-    paintWorkspaces();
+    schedulePaintWorkspaces();
     persistWorkspaceOrder(prev);
   });
   tree.addEventListener('dragend', () => {
@@ -9556,7 +10369,8 @@ function wireUI() {
     }
     const th = e.target.closest('.thread-item[data-id]');
     if (th) {
-      resumeThread(th.dataset.id).catch((err) => toast(err.message));
+      closeMsgSearch({ restoreFocus: false });
+      resumeThread(th.dataset.id).catch(() => {});
       showSidebar(false);
       return;
     }
@@ -9573,7 +10387,7 @@ function wireUI() {
         setCwd(p);
         state.expanded[p] = true;
         LS.set('ws-expanded', state.expanded);
-        paintWorkspaces();
+        schedulePaintWorkspaces();
         newThread();
         showSidebar(false);
       }
@@ -9810,7 +10624,15 @@ function wireUI() {
     state.nearBottom = dist < 120;
     updateLatest(dist);
   });
-  $('#btn-latest').addEventListener('click', () => { state.nearBottom = true; scrollToBottom(true); });
+  $('#btn-latest').addEventListener('click', () => {
+    if (state.historyTailTrimmed && state.threadId) {
+      state.nearBottom = true;
+      resumeThread(state.threadId).catch(() => {});
+      return;
+    }
+    state.nearBottom = true;
+    scrollToBottom(true);
+  });
 
   $('#composer-wrap').addEventListener('click', (e) => {
     const removeImg = e.target.closest('[data-remove-img]');
@@ -9976,8 +10798,22 @@ function wireUI() {
   // global shortcuts
   document.addEventListener('keydown', (e) => {
     const meta = e.metaKey || e.ctrlKey;
+    const target = e.target;
+    const inMsgSearch = target?.closest?.('#msg-search');
+    const inQuickSwitch = target?.closest?.('#quick-switch');
+    if (inMsgSearch || inQuickSwitch) {
+      if (meta && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (quickSwitchState.open) quickSwitchInput?.select();
+        else openQuickSwitch();
+      }
+      return;
+    }
+
     if (e.key === 'Escape') {
-      if (!$('#settings').hidden) closeSettings();
+      if (!$('#msg-search').hidden) closeMsgSearch();
+      else if (quickSwitchState.open) closeQuickSwitch();
+      else if (!$('#settings').hidden) closeSettings();
       else if (!$('#dialog').hidden) closeDialog(null);
       else if (!$('#lightbox').hidden) closeLightbox();
       else if (!$('#ctx-menu').hidden) hideCtxMenu();
@@ -9987,12 +10823,32 @@ function wireUI() {
       else if (!$('#picker').hidden) closePicker();
       else if (!$('#thread-menu').hidden) $('#thread-menu').hidden = true;
       else if (isMobile() && $('#sidebar').classList.contains('open')) showSidebar(false);
+      else if (!$('#error-banner').hidden) hideErrorBanner();
       else if (state.pending.size) declineTopApproval();
       return;
     }
+
+    if (meta && e.key.toLowerCase() === 'f') {
+      if (isEditableTarget(target) || quickSwitchState.open) return;
+      e.preventDefault();
+      if (msgSearchState.open) msgSearchInput?.focus();
+      else openMsgSearch();
+      return;
+    }
+
+    if (!meta && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+        && !isEditableTarget(target)
+        && !document.body.classList.contains('side-collapsed')
+        && !(window.innerWidth <= 820 && !$('#sidebar').classList.contains('open'))
+        && $('#msg-search').hidden && !quickSwitchState.open) {
+      const delta = e.key === 'ArrowUp' ? -1 : 1;
+      if (maybeSwitchAdjacentSession(delta)) e.preventDefault();
+      return;
+    }
+
     if (!meta) return;
     if (e.key.toLowerCase() === 'n') { e.preventDefault(); newThread(); }
-    else if (e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(true); }
+    else if (e.key.toLowerCase() === 'k') { e.preventDefault(); openQuickSwitch(); }
     else if (e.key === '.') {
       if (state.running) { e.preventDefault(); stop(); }
     } else if (e.key === 'Enter') {
@@ -10003,6 +10859,15 @@ function wireUI() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
+    clearDoneUnread(state.threadId);
+    flushPendingPaint();
+    if (state.uiDirty) {
+      state.uiDirty = false;
+      paintWorkspaces();
+      paintHeader();
+      updateStatus();
+      paintConn(lastConnPaint.ok, lastConnPaint.note);
+    }
     const age = Date.now() - (state.lastSseAt || 0);
     refreshBranch();
     pokeSse();
@@ -10035,6 +10900,13 @@ function wireUI() {
 }
 
 /* ------------------------------------------------------------------ entry */
+
+// 内存/渲染诊断：只读计数，不返回任何会话正文，控制台可随时调用。
+window.cdxDiag = () => diagSnapshot({
+  state,
+  markdownCache: markdownHtmlCache,
+  doc: typeof document !== 'undefined' ? document : null,
+});
 
 // 诊断入口：仅在 URL 带 ?debug=1 时暴露，方便在浏览器里排查渲染问题。
 if (new URLSearchParams(location.search).has('debug')) {

@@ -159,3 +159,18 @@ func TestThreadStatesClearedOnExit(t *testing.T) {
 		t.Fatalf("states after exit = %#v", c.ThreadStates())
 	}
 }
+
+func TestClientDiagnosticsReadOnly(t *testing.T) {
+	c := New("codex", "test")
+	c.stdin = nopWriteCloser{}
+	if c.PID() != 0 {
+		t.Fatalf("pid before spawn = %d", c.PID())
+	}
+	if c.TrackedThreads() != 0 {
+		t.Fatalf("tracked before events = %d", c.TrackedThreads())
+	}
+	feedEvent(c, "thread/started", `{"thread":{"id":"t1","cwd":"/w"}}`)
+	if c.TrackedThreads() != 1 {
+		t.Fatalf("tracked after thread/started = %d", c.TrackedThreads())
+	}
+}

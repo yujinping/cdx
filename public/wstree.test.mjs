@@ -207,3 +207,31 @@ test('hasExpandedWorkspace：只有可见且展开的真实工作区才算打开
   assert.equal(hasExpandedWorkspace([], () => true), false);
   assert.equal(hasExpandedWorkspace(null, () => true), false);
 });
+
+test('rowKey/diffRows：稳定键与增删移动的最小差集', async () => {
+  const { rowKey, diffRows } = await import('./wstree.js');
+  assert.equal(rowKey({ path: '/a' }), '/a');
+  assert.equal(rowKey(null), '');
+  const d = diffRows(['/a', '/b', '/c'], ['/c', '/a', '/d']);
+  assert.deepEqual(d.removed, ['/b']);
+  assert.deepEqual(d.added, ['/d']);
+  assert.deepEqual(d.kept, ['/c', '/a']);
+  assert.deepEqual(d.moved, ['/c', '/a']);
+  const same = diffRows(['/a', '/b'], ['/a', '/b']);
+  assert.deepEqual(same.moved, []);
+  assert.deepEqual(same.removed, []);
+  assert.deepEqual(same.added, []);
+  assert.deepEqual(diffRows(null, ['/a']).added, ['/a']);
+});
+
+test('treeFlatten 按视觉顺序（子目录在前，再本层会话）展平会话 id', async () => {
+  const { treeFlatten } = await import('./wstree.js');
+  const tree = [
+    { path: '/a', threads: [{ id: 'a1' }, { id: 'a2' }], children: [
+      { path: '/a/b', threads: [{ id: 'b1' }], children: [] },
+    ] },
+    { path: '/c', threads: [{ id: 'c1' }], children: [] },
+  ];
+  assert.deepEqual(treeFlatten(tree), ['b1', 'a1', 'a2', 'c1']);
+  assert.deepEqual(treeFlatten(null), []);
+});

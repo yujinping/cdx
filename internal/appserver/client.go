@@ -117,6 +117,23 @@ func (c *Client) emit(v any) {
 	}
 }
 
+// PID returns the current app-server child PID (0 when not running).
+func (c *Client) PID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cmd == nil || c.cmd.Process == nil {
+		return 0
+	}
+	return c.cmd.Process.Pid
+}
+
+// TrackedThreads reports how many threads the client is tracking.
+func (c *Client) TrackedThreads() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.threads)
+}
+
 // Status reports the child state for /api/health.
 func (c *Client) Status() string {
 	c.mu.Lock()

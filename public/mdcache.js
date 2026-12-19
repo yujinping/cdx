@@ -28,6 +28,20 @@ export function createLruCache(limit = 300) {
     },
     has(key) { return map.has(key); },
     delete(key) { return map.delete(key); },
+    /** 删除满足谓词的条目，返回删除数量（裁剪历史条目时清缓存用）。 */
+    deleteWhere(predicate) {
+      let removed = 0;
+      for (const [k, v] of [...map.entries()]) {
+        if (predicate(k, v)) { map.delete(k); removed++; }
+      }
+      return removed;
+    },
+    /** 缓存里所有值字符串的总长度，诊断用。 */
+    chars() {
+      let n = 0;
+      for (const v of map.values()) n += String(v ?? '').length;
+      return n;
+    },
     clear() { map.clear(); },
     get size() { return map.size; },
     get limit() { return max; },

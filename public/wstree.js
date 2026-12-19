@@ -223,3 +223,35 @@ export function hasExpandedWorkspace(nodes, isExpanded) {
     return hasExpandedWorkspace(node.children, isExpanded);
   });
 }
+
+/** 侧栏顶层节点键：工作区/合成目录的路径。 */
+export function rowKey(node) {
+  return node && node.path ? String(node.path) : '';
+}
+
+/** 顶层节点增/删/保留/移动的最小差集，供侧栏增量更新用。 */
+export function diffRows(prevKeys, nextKeys) {
+  const prev = Array.isArray(prevKeys) ? prevKeys.slice() : [];
+  const next = Array.isArray(nextKeys) ? nextKeys.slice() : [];
+  const prevSet = new Set(prev);
+  const nextSet = new Set(next);
+  const removed = [...prevSet].filter((k) => !nextSet.has(k));
+  const added = [...nextSet].filter((k) => !prevSet.has(k));
+  const kept = next.filter((k) => prevSet.has(k));
+  const prevKept = prev.filter((k) => nextSet.has(k));
+  const moved = kept.filter((k, i) => prevKept[i] !== k);
+  return { removed, added, kept, moved };
+}
+
+/** 按侧栏视觉顺序（子目录在前、本层会话在后）展平会话 id。 */
+export function treeFlatten(tree) {
+  const ids = [];
+  const walk = (nodes) => {
+    for (const node of nodes || []) {
+      walk(node.children);
+      for (const t of node.threads || []) if (t && t.id) ids.push(t.id);
+    }
+  };
+  walk(tree);
+  return ids;
+}

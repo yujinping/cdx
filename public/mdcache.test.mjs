@@ -54,3 +54,17 @@ test('app.js 的完成态消息通过 LRU 复用 Markdown HTML', async () => {
   assert.match(paint, /markdownHtml\(/);
   assert.doesNotMatch(paint, /body\.innerHTML = renderMarkdown\(text\)/);
 });
+
+test('deleteWhere 按前缀/谓词清掉被裁剪条目的缓存，chars 统计总字符数', async () => {
+  const { deleteWhere } = await import('./mdcache.js');
+  const cache = createLruCache(10);
+  cache.set('i1:5:', '<b>hi</b>');
+  cache.set('i2:3:', '<i>x</i>');
+  cache.set('i1:7:', '<p>hello</p>');
+  assert.equal(cache.chars(), 9 + 8 + 12);
+  const removed = cache.deleteWhere((key) => key.startsWith('i1:'));
+  assert.equal(removed, 2);
+  assert.equal(cache.size, 1);
+  assert.equal(cache.has('i2:3:'), true);
+  assert.equal(cache.chars(), 8);
+});

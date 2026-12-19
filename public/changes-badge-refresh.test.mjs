@@ -30,7 +30,7 @@ test('切换到变更标签继续刷新变更数据', async () => {
 
 test('变更徽标唯一写入口同步 gitCount 与 DOM', async () => {
   const js = await read('app.js');
-  const fn = between(js, 'function setChangeBadge(', 'function collectAllSessionChanges(');
+  const fn = between(js, 'function setChangeBadge(', '// 本会话文件变更由服务端按整个会话聚合');
   assert.match(fn, /gitCount\s*=\s*Number\(n\)/);
   assert.match(fn, /#fp-change-count/);
   assert.match(fn, /badge\.textContent/);

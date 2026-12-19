@@ -65,3 +65,31 @@ export function turnCountText(count, hasMore = false) {
   if (n < 1) return '';
   return `${n}${hasMore ? '+' : ''}`;
 }
+
+/** 浏览器里最多保留已加载的轮次数（3 页）；普通会话（30–60 轮）永不触发。 */
+export const HISTORY_WINDOW_TURNS = 120;
+
+/**
+ * 已加载窗口上限：超过 limit 时从最新（尾部）裁掉，保留用户正在看的旧端。
+ * running 为真或活跃轮次落在裁剪区时不裁，避免拆掉正在流式写入的轮次。
+ */
+export function trimWindowTurns(turns, { limit = HISTORY_WINDOW_TURNS, running = false, activeTurnId = null } = {}) {
+  const list = Array.isArray(turns) ? turns.slice() : [];
+  const max = Math.max(1, Number(limit) || HISTORY_WINDOW_TURNS);
+  if (list.length <= max || running) return { turns: list, trimmed: [] };
+  if (activeTurnId) {
+    const idx = list.findIndex((t) => t?.id === activeTurnId);
+    if (idx >= max) return { turns: list, trimmed: [] };
+  }
+  return { turns: list.slice(0, max), trimmed: list.slice(max) };
+}
+
+/** 轮次列表瘦身：只保留 id/status，不保留 turn.items 正文副本。 */
+export function slimTurns(turns) {
+  const out = [];
+  for (const t of Array.isArray(turns) ? turns : []) {
+    if (!t?.id) continue;
+    out.push({ id: t.id, status: t.status });
+  }
+  return out;
+}

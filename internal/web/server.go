@@ -77,6 +77,10 @@ type Server struct {
 	md2xChrome     string
 
 	terminalLauncher terminalLauncher
+
+	changesMu    sync.Mutex
+	changesCache map[string]threadChangesCache
+	rpcCall      func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error)
 }
 
 type skillsCacheEntry struct {
@@ -96,14 +100,24 @@ func New(cfg Config) *Server {
 		stop:             make(chan struct{}),
 		skills:           map[string]skillsCacheEntry{},
 		terminalLauncher: launchSystemTerminal,
+		changesCache:     map[string]threadChangesCache{},
 	}
-	cfg.Client.Sink = func(ev any) {
-		if m, ok := ev.(map[string]any); ok && m["method"] == "skills/changed" {
-			s.skillsMu.Lock()
-			s.skills = map[string]skillsCacheEntry{}
-			s.skillsMu.Unlock()
+	if cfg.Client != nil {
+		s.rpcCall = cfg.Client.Call
+		cfg.Client.Sink = func(ev any) {
+			if m, ok := ev.(map[string]any); ok {
+				method, _ := m["method"].(string)
+				if method == "skills/changed" {
+					s.skillsMu.Lock()
+					s.skills = map[string]skillsCacheEntry{}
+					s.skillsMu.Unlock()
+				}
+				if id := eventThreadID(m); id != "" && (strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "item/")) {
+					s.invalidateThreadChanges(id)
+				}
+			}
+			s.hub.Broadcast(ev)
 		}
-		s.hub.Broadcast(ev)
 	}
 	return s
 }
@@ -259,6 +273,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleCodexVersion(w, r)
 	case r.Method == http.MethodGet && p == "/api/health":
 		s.handleHealth(w, r)
+	case r.Method == http.MethodGet && p == "/api/diag":
+		s.handleDiag(w, r)
+	case r.Method == http.MethodGet && p == "/api/thread-changes":
+		s.handleThreadChanges(w, r)
 	case r.Method == http.MethodGet && p == "/api/pending":
 		pending := s.cfg.Client.PendingRequests()
 		sendJSON(w, 200, map[string]any{"ok": true, "pending": pending})
@@ -296,6 +314,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleThreads(w, r)
 	case r.Method == http.MethodGet && p == "/api/thread-usage":
 		s.handleThreadUsage(w, r)
+	case r.Method == http.MethodGet && p == "/api/thread-search":
+		s.handleThreadSearch(w, r)
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/api/threads/"):
 		s.handleThreadAction(w, r)
 	case r.Method == http.MethodPost && p == "/api/rpc":

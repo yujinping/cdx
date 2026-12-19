@@ -56,7 +56,7 @@
     <div class="ws-head">
       <span>工作区</span>
       <span class="ws-head-acts">
-        <button id="btn-search" class="mini icon-btn" title="搜索会话（⌘K）" aria-label="搜索会话" aria-expanded="false">
+        <button id="btn-search" class="mini icon-btn" title="搜索会话" aria-label="搜索会话" aria-expanded="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg>
         </button>
         <button id="btn-view" class="mini icon-btn" title="视图选项" aria-label="视图选项" aria-haspopup="menu" aria-expanded="false" aria-controls="ws-menu">
@@ -103,9 +103,24 @@
     </header>
 
     <div id="banner" class="banner" hidden role="status"></div>
+    <div id="error-banner" class="banner error-banner" hidden role="alert">
+      <div class="banner-line error">
+        <span id="error-banner-text"></span>
+        <button id="error-banner-retry" class="mini" type="button" hidden>重试</button>
+        <button id="error-banner-close" class="mini" type="button" aria-label="关闭错误提示">✕</button>
+      </div>
+    </div>
 
     <div id="convo">
       <div class="convo-main">
+        <div id="msg-search" class="msg-search" hidden role="search">
+          <div class="msg-search-bar">
+            <input id="msg-search-input" type="search" placeholder="搜索本会话消息（含更早历史）…" autocomplete="off" />
+            <span id="msg-search-count"></span>
+            <button id="msg-search-close" class="mini" type="button" aria-label="关闭会话内搜索">✕</button>
+          </div>
+          <div id="msg-search-results" class="msg-search-results" role="listbox" hidden></div>
+        </div>
         <div id="messages" aria-live="off"></div>
         <div id="agent-view" class="agent-view" hidden aria-label="子智能体过程"></div>
         <div id="artifact-view" class="artifact-view" hidden aria-label="产物"></div>
@@ -314,6 +329,11 @@
           <span class="settings-desc">默认开启：整条消息只是“批准”“继续”“好的”等短指令时保留当前标题；标题由本地生成，不会请求模型或额外消耗 token</span>
         </label>
         <label class="settings-row">
+          <input id="settings-notify" type="checkbox" />
+          <span class="settings-label">回合完成后弹出桌面通知</span>
+          <span class="settings-desc">默认关闭；仅在页面处于后台时提醒，点击通知回到该会话。首次开启会请求浏览器通知权限</span>
+        </label>
+        <label class="settings-row">
           <input id="settings-gitignore" type="checkbox" />
           <span class="settings-label">隐藏 .gitignore 忽略的文件</span>
           <span class="settings-desc">默认开启，整个工作区生效：右栏文件树里不再出现被忽略的文件和文件夹；目录选择器不受影响</span>
@@ -375,6 +395,14 @@
 <div id="lightbox" class="lightbox" hidden title="滚轮缩放 · 拖动查看 · 点击空白或 Esc 关闭"><img alt="图片预览" draggable="false" /></div>
 <button id="quote-pop" class="quote-pop" type="button" hidden aria-label="引用选中的文字"><span class="quote-mark" aria-hidden="true">“</span>引用</button>
 <div id="sr-status" class="sr-only" aria-live="polite"></div>
+
+<div id="quick-switch" hidden>
+  <div class="quick-switch-panel" role="dialog" aria-modal="true" aria-label="快速切换会话">
+    <input id="quick-switch-input" type="text" placeholder="输入标题或路径快速切换会话…"
+           autocomplete="off" spellcheck="false" role="combobox" aria-controls="quick-switch-list" aria-expanded="true" />
+    <div id="quick-switch-list" class="quick-switch-list" role="listbox" aria-label="会话"></div>
+  </div>
+</div>
 
 <script type="module" src="./app.js"></script>
 </body>

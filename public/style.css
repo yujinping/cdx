@@ -2104,6 +2104,15 @@ a:focus-visible {
 }
 .latest-btn[hidden] { display: none; }
 
+.latest-btn.latest-trimmed {
+  width: auto;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 16px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 /* queue + attachments */
 .queue {
   max-width: var(--content-max);
@@ -4255,3 +4264,111 @@ html[data-layout="phone-landscape"] #btn-latest {
     flex: none;
   }
 }
+
+
+/* ---------- 会话内搜索 / 完成提醒 / 错误条 / 快捷键选中 */
+.msg-search {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: min(560px, calc(100% - 32px));
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  padding: 8px;
+}
+.msg-search[hidden] { display: none; }
+.msg-search-bar { display: flex; align-items: center; gap: 8px; }
+.msg-search-bar input {
+  flex: 1; min-width: 0; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; font-size: 13px;
+}
+.msg-search-bar input:focus { outline: none; border-color: var(--accent); }
+#msg-search-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.msg-search-results {
+  margin-top: 8px; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+}
+.msg-search-results[hidden] { display: none; }
+.msg-search-hit {
+  display: flex; gap: 8px; align-items: baseline; text-align: left; width: 100%;
+  background: transparent; border: 0; border-radius: 7px; padding: 6px 8px; cursor: pointer;
+  color: var(--text); font-size: 12px; line-height: 1.5;
+}
+.msg-search-hit:hover, .msg-search-hit.active { background: var(--panel-2); }
+.msg-search-hit .hit-role { color: var(--muted); flex: none; }
+.msg-search-hit .hit-snippet { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.error-banner .banner-line.error {
+  display: flex; align-items: center; gap: 8px;
+  color: var(--bad); border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08);
+}
+.error-banner #error-banner-text { flex: 1; min-width: 0; }
+.error-banner button[hidden] { display: none; }
+.item.flash { animation: cdxItemFlash 1.2s ease-out; }
+@keyframes cdxItemFlash {
+  0% { background: rgba(79, 140, 255, 0.28); border-radius: 10px; }
+  100% { background: transparent; }
+}
+.thread-item.kbd-active { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--panel-2); }
+
+/* ---------- 快速切换浮层（Cmd/Ctrl+K） */
+#quick-switch {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 20px 20px;
+  background: rgba(0, 0, 0, 0.32);
+}
+#quick-switch[hidden] { display: none; }
+.quick-switch-panel {
+  width: min(620px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+}
+#quick-switch-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+#quick-switch-input:focus { border-color: var(--accent); }
+.quick-switch-list {
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quick-switch-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.quick-switch-row:hover,
+.quick-switch-row.active { background: var(--panel-2); }
+.quick-switch-row .qs-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.quick-switch-row .qs-path { flex: 0 1 45%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+.quick-switch-empty { padding: 18px 10px; color: var(--muted); font-size: 12px; text-align: center; }
