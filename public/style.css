@@ -125,11 +125,12 @@ input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline
 #app {
   display: grid;
   grid-template-columns: var(--side-w, 288px) minmax(0, 1fr);
+  /* 不要在这里用自定义属性 + calc 扣软键盘高度：macOS 12 的 WKWebView 窗口
+     缩放后视口单位会卡在旧值（app.js 的 initViewportUnitRefresh 负责刷新），
+     叠一层 calc 更容易塌陷。触摸设备的软键盘由 app.js 直接写内联 height，
+     收起时清空回 100dvh。 */
   height: 100vh;
   height: 100dvh;
-  /* 软键盘弹出时 app.js 写入 --kb-inset，把整个应用抬到键盘上方；
-     键盘收起后回到 100dvh。 */
-  height: calc(100dvh - var(--kb-inset, 0px));
   /* iOS 主屏 PWA（viewport-fit=cover）会把网页画到状态栏底下；iOS 26 起状态栏是
      Liquid Glass，会给下方内容做实时模糊，冷启动后采样不刷新，顶栏首行就留下一条
      「上半截发糊」的带（点一下左栏按钮触发重合成才恢复）。让开顶部安全区后玻璃下面
@@ -3512,7 +3513,9 @@ body.side-collapsed #topbar { padding-left: 54px; }
 #btn-collapse svg,
 #btn-files svg { stroke-width: 1.8; }
 
-@media (min-width: 821px) {
+/* 三栏并排需要给会话区留够宽度，断点与 app.js 的 GRID_MIN_W 一致。
+   窄于 1100px 时右栏走 .filepanel 默认的 fixed 覆盖层，不挤会话区。 */
+@media (min-width: 1100px) {
   body.fp-open #app { grid-template-columns: var(--side-w, 288px) minmax(0, 1fr) var(--fp-w, 300px); }
   body.side-collapsed.fp-open #app { grid-template-columns: 0 minmax(0, 1fr) var(--fp-w, 300px); }
   /* 右栏底部跟 #app 的 Grid 内容盒走，不能从视口高度反推：standalone PWA
@@ -3741,8 +3744,8 @@ body.side-collapsed #topbar { padding-left: 54px; }
 }
 
 
-/* 文件 tab 行与顶栏第二行对齐。 */
-@media (min-width: 821px) {
+/* 文件 tab 行与顶栏第二行对齐（只在并排模式下，覆盖层里右栏在顶栏下方）。 */
+@media (min-width: 1100px) {
   /* 文件 tab 行与「会话 / 产物」同高：中心线与顶栏底边都对齐。
      顶边线用 inset 阴影画，不占行高，否则 tab 会往下偏 0.5px。 */
   body.fp-open:not(.fp-full) .fp-tabs {
@@ -3757,7 +3760,7 @@ body.side-collapsed #topbar { padding-left: 54px; }
 
 /* 右栏打开时顶栏在栏左缘断掉，右上角（设置 / 右栏开关）会露出页面底色。
    在栏宽、顶栏高度这块补一条同顶栏的底，边框与阴影和文件栏接上。 */
-@media (min-width: 821px) {
+@media (min-width: 1100px) {
   body.fp-open:not(.fp-full)::after {
     content: "";
     position: fixed;

@@ -3609,14 +3609,18 @@ function widthValue(kind) {
   return Number.isFinite(v) && v > 0 ? v : cfg.def;
 }
 
-/** 视口给会话区留至少 300px；两侧都展开时两个最小值 240+280 也放得下（≥821px）。 */
+/** 三栏并排只在 GRID_MIN_W 及以上（与 style.css 的 @media (min-width: 1100px) 一致），
+    并排时给会话区留至少 MAIN_MIN_W；更窄时右栏是覆盖层，不参与挤占。 */
+const GRID_MIN_W = 1100;
+const MAIN_MIN_W = 480;
+
 function widthCap(kind) {
   const cfg = WIDTHS[kind];
   const vw = window.innerWidth;
   let max = Math.min(cfg.max, Math.floor(vw * 0.45));
-  if (document.body.classList.contains('fp-open')) {
+  if (vw >= GRID_MIN_W && document.body.classList.contains('fp-open')) {
     const other = widthValue(kind === 'side' ? 'fp' : 'side');
-    max = Math.min(max, vw - other - 300);
+    max = Math.min(max, vw - other - MAIN_MIN_W);
   }
   return Math.max(cfg.min, max);
 }
@@ -5310,9 +5314,12 @@ function initInstall() {
 // 双指缩放时 visualViewport.height 也会变小，但那不是键盘；scale 偏离 1
 // 时保持现状。60px 阈值用来滤掉地址栏收起/展开和滚动回弹。
 function initVisualViewport() {
+  // 只有触摸设备会弹软键盘。桌面鼠标 / WKWebView 没有软键盘，且 macOS 窗口
+  // 缩放瞬间 visualViewport 与 100dvh 探针会短暂错位，会被误判成键盘弹出后一直挂着。
+  if (!window.matchMedia('(pointer: coarse)').matches) return;
   const vv = window.visualViewport;
   if (!vv) return;
-  const root = document.documentElement;
+  const app = document.getElementById('app');
   // 用一个 0 宽的探针读出当前 100dvh 的实际像素：dvh 与 #app 用的是同一
   // 基准，键盘不改 dvh 时它就是布局视口高度，改了也不会重复扣减。
   const probe = document.createElement('div');
@@ -5321,6 +5328,7 @@ function initVisualViewport() {
   document.body.appendChild(probe);
   let applied = -1;
   let raf = 0;
+  let settle = 0;
   const apply = () => {
     raf = 0;
     if (Math.abs(vv.scale - 1) > 0.01) return;
@@ -5331,16 +5339,48 @@ function initVisualViewport() {
     const kb = inset > 60 ? inset : 0;
     if (kb === applied) return;
     applied = kb;
-    root.style.setProperty('--kb-inset', `${kb}px`);
+    // 直接写 #app 内联高度，不走 custom property + calc + dvh：WebKit 在
+    // 自定义属性变化后可能不重算 calc 高度；内联 height 总能触发重排。
+    if (app) app.style.height = kb > 0 ? `${layoutH - kb}px` : '';
     document.body.classList.toggle('kb-open', kb > 0);
     // 会话区矮了一截，正在跟底阅读时重新贴底，别把最新一条顶出视野。
     if (kb > 0 && state.nearBottom) scrollToBottom(true);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
+  // 方向 / 窗口变化时先算一次，等布局稳定（250ms）后再复算一次，避免瞬时
+  // 错位把软键盘状态挂住。
+  const scheduleSettle = () => {
+    schedule();
+    clearTimeout(settle);
+    settle = setTimeout(apply, 250);
+  };
   vv.addEventListener('resize', schedule);
   vv.addEventListener('scroll', schedule);
-  window.addEventListener('orientationchange', schedule);
+  window.addEventListener('resize', scheduleSettle);
+  window.addEventListener('orientationchange', scheduleSettle);
   apply();
+}
+
+/* ---------------------------------------------------- 视口单位刷新 */
+
+// macOS 12 的 WKWebView 在窗口缩放后经常把 100vh / 100dvh 卡在上一次布局的
+// 像素值上（innerHeight 已是新值，视口单位却不重算，#app 停在旧高度），直到
+// 根元素发生一次样式失效才恢复。缩放后的下一个任务里写一下根元素上的自定义
+// 属性，强迫 WebKit 重新解析视口单位；必须在下一个任务里做——在 resize 事件
+// 里同步改，会被 WebKit 随后的视口更新吞掉。
+function initViewportUnitRefresh() {
+  if (window.matchMedia('(pointer: coarse)').matches) return;
+  const root = document.documentElement;
+  let seq = 0;
+  let pending = false;
+  window.addEventListener('resize', () => {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      root.style.setProperty('--viewport-refresh', String(++seq));
+    }, 0);
+  });
 }
 
 async function applyCostConfig() {
@@ -10934,6 +10974,7 @@ initInstall();
 
 // 软键盘会把底部输入区盖住，启动时就接上可视视口监听。
 initVisualViewport();
+initViewportUnitRefresh();
 
 boot().then(() => {
   initFileTree();
