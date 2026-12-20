@@ -2,6 +2,7 @@ pub mod composer;
 pub mod inspector;
 pub mod shell;
 pub mod sidebar;
+pub mod sidebar_menu;
 pub mod timeline;
 pub mod toolbar;
 pub mod topbar;

@@ -25,10 +25,10 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, w: f32) -> El {
         .items_center()
         .gap(4.0)
         .child(toolbar_button("toolbar-sessions", &LAYERS, "会话", sessions_selected, t, |s: &mut State| {
-            s.inspector_open = false;
+            s.set_inspector_open(false);
         }))
         .child(toolbar_button("toolbar-search", &glyphs::SEARCH, "搜索会话", false, t, |s: &mut State| {
-            s.sidebar_open = true;
+            s.set_sidebar_open(true);
             s.search.focused = true;
         }))
         .child(toolbar_button(
@@ -104,8 +104,8 @@ fn select_tab(narrow: bool, tab: InspectorTab) -> impl Fn(&mut State) + 'static 
         if narrow {
             s.toast = Some(NARROW_TOAST.to_owned());
         } else {
-            s.inspector_tab = tab;
-            s.inspector_open = true;
+            s.set_inspector_tab(tab);
+            s.set_inspector_open(true);
         }
     }
 }

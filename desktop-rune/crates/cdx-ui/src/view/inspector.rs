@@ -4,21 +4,22 @@ use cdx_contract::FileNode;
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, SegmentedControl, glyphs};
 
+use super::sidebar_menu;
 use super::timeline::diff_block;
-use super::widgets::{DOTS, icon_button, status_label};
+use super::widgets::status_label;
 use crate::theme::{Radii, Tokens};
 use crate::{InspectorTab, Scene, State};
 
 const ROW_H: f32 = 26.0;
 
-pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
+pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) -> El {
     let panel = col()
         .key("inspector")
         .w(width)
         .h_full()
         .min_h(0.0)
         .fill(t.bg_base)
-        .child(header(s, k, t))
+        .child(header(s, k, t, layer))
         .child(tabs(s, k, t));
 
     let body = match s.inspector_tab {
@@ -29,7 +30,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
     panel.child(body)
 }
 
-fn header(_s: &State, k: &Kit, t: &Tokens) -> El {
+fn header(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     row()
         .key("inspector-header")
         .w_full()
@@ -39,10 +40,7 @@ fn header(_s: &State, k: &Kit, t: &Tokens) -> El {
         .center_y()
         .window_drag()
         .child(text("检查器").font(k.ty.small_medium).color(t.text_3).grow(1.0))
-        .child(icon_button("inspector-menu", &DOTS, "更多", t, |s: &mut State| {
-            s.inspector_tab = InspectorTab::Overview;
-            s.toast = Some("更多菜单（Day 2）".into());
-        }))
+        .child(sidebar_menu::inspector_menu(s, k, t, layer))
 }
 
 fn tabs(s: &State, k: &Kit, t: &Tokens) -> El {
@@ -55,11 +53,11 @@ fn tabs(s: &State, k: &Kit, t: &Tokens) -> El {
         .key("inspector-tabs")
         .width(None)
         .on_pick(|s: &mut State, i, _| {
-            s.inspector_tab = match i {
+            s.set_inspector_tab(match i {
                 0 => InspectorTab::Files,
                 1 => InspectorTab::Changes,
                 _ => InspectorTab::Overview,
-            };
+            });
         })
         .build(k);
     col()
@@ -89,14 +87,105 @@ fn files_tab(s: &State, k: &Kit, t: &Tokens) -> El {
     for r in rows {
         list = list.child(r);
     }
-    col()
+    let mut body = col()
+        .key("files-body")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
+        .gap(6.0)
         .px(6.0)
         .py(6.0)
-        .child(list)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+        );
+    if let Some(path) = s.selected_file.as_deref() {
+        body = body.child(file_preview(s, path, k, t));
+    }
+    body
+}
+
+fn file_preview(s: &State, selected: &str, k: &Kit, t: &Tokens) -> El {
+    let preview = s.file_preview.as_ref().filter(|preview| preview.path == selected);
+    let size = preview.map(|preview| format_bytes(preview.size)).unwrap_or_else(|| "读取中".into());
+    let content = if let Some(preview) = preview {
+        if preview.binary {
+            col()
+                .key("file-preview-binary")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(10.0)
+                .child(text("二进制文件，无法预览").font(k.ty.small).color(t.text_4))
+        } else if let Some(text0) = &preview.content {
+            col()
+                .key("file-preview-text")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .padding(10.0)
+                .child(text(text0.clone()).font(k.ty.mono).color(t.text_2).wrap())
+        } else {
+            col()
+                .key("file-preview-loading")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .padding(10.0)
+                .child(text("正在读取文件…").font(k.ty.small).color(t.text_4))
+        }
+    } else {
+        col()
+            .key("file-preview-loading")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(10.0)
+            .child(text("正在读取文件…").font(k.ty.small).color(t.text_4))
+    };
+    col()
+        .key("file-preview")
+        .w_full()
+        .h(210.0)
+        .shrink()
+        .radius(Radii::MD)
+        .fill(t.code_bg)
+        .border(0.5, t.border_2)
+        .child(
+            row()
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(short_path(selected))
+                        .font(k.ty.mono)
+                        .color(t.text_2)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(text(size).font(k.ty.small).color(t.text_4)),
+        )
+        .child(el().w_full().h(1.0).fill(t.border_2))
+        .child(content)
+}
+
+fn format_bytes(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn tree_rows(node: &FileNode, depth: usize, s: &State, k: &Kit, t: &Tokens, out: &mut Vec<El>) {
@@ -258,17 +347,27 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
             .child(list),
     );
     if let Some(f) = selected {
+        let live = s
+            .git_diff_preview
+            .as_ref()
+            .filter(|preview| {
+                s.active_ws.as_ref() == Some(&preview.workspace_id) && preview.path == f.path
+            })
+            .map(|preview| &preview.diff);
+        let shown = live.unwrap_or(f);
         body = body.child(
             row()
                 .w_full()
                 .gap(6.0)
                 .center_y()
                 .px(2.0)
-                .child(text(f.path.clone()).font(k.ty.text_small_medium).color(t.text_2).truncate().grow(1.0).shrink().min_w(0.0)),
+                .child(text(f.path.clone()).font(k.ty.text_small_medium).color(t.text_2).truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(format!("+{}", shown.added)).font(k.ty.small).color(t.success))
+                .child(text(format!("−{}", shown.removed)).font(k.ty.small).color(t.error)),
         );
         body = body.child(
             col()
-                .key("changes-diff")
+                .key(if live.is_some() { "changes-diff-live" } else { "changes-diff-fallback" })
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -276,10 +375,10 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
                 .fill(t.code_bg)
                 .border(0.5, t.border_2)
                 .scroll(ScrollSpec::default())
-                .child(if f.hunks.is_empty() {
+                .child(if shown.hunks.is_empty() {
                     col().padding(12.0).child(text("二进制文件或没有文本差异").font(k.ty.small).color(t.text_4))
                 } else {
-                    diff_block(f, k, t)
+                    diff_block(shown, k, t)
                 }),
         );
     }

@@ -1,6 +1,7 @@
 //! UI state: the single mutable model the views read, plus the bridge to the core.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cdx_contract::{
@@ -8,6 +9,9 @@ use cdx_contract::{
     Item, ItemId, PermissionMode, StateSnapshot, Thread, ThreadId, ThreadSummary,
     Turn, TurnId, TurnStatus, WorkspaceId,
 };
+
+use crate::preferences::UiPreferences;
+use crate::workspace_tree::{SessionLimit, WorkspaceSort, WorkspaceViewMode};
 use cdx_core::fixtures;
 use cdx_core::mock::MockCore;
 use rune::{TextEdit, Waker};
@@ -38,13 +42,27 @@ pub enum InspectorTab {
 pub enum DialogKind {
     AddWorkspace,
     NewThread,
+    RenameThread,
+    Confirm,
 }
 
 /// Which popover menu is open above the composer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum MenuKind {
     Permission,
     Model,
+    WorkspaceView,
+    Workspace(WorkspaceId),
+    Thread(ThreadId),
+    Inspector,
+}
+
+/// Destructive or expensive actions that wait for the unified confirmation dialog.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ConfirmAction {
+    RemoveWorkspace(WorkspaceId),
+    DeleteThread(ThreadId),
+    CompactThread(ThreadId),
 }
 
 /// Holds the Rune waker until runtime setup installs it. The core can be constructed before the
@@ -119,6 +137,19 @@ pub struct State {
     pub permission: PermissionMode,
     pub model: String,
     pub menu: Option<MenuKind>,
+    pub limit_submenu_open: bool,
+    pub workspace_view: WorkspaceViewMode,
+    pub workspace_sort: WorkspaceSort,
+    pub session_limit: SessionLimit,
+    pub workspace_expanded: HashMap<String, bool>,
+    /// Most recently opened/completed threads shown in the attention view (newest last).
+    pub attention_read_queue: Vec<ThreadId>,
+    /// `None` keeps test and snapshot modes from touching the user's state directory.
+    pub prefs_path: Option<PathBuf>,
+    prefs_warning_shown: bool,
+    pub rename_input: TextEdit,
+    pub rename_target: Option<ThreadId>,
+    pub confirm_dialog: Option<ConfirmAction>,
     /// Request ids that still need a UI answer. The approval cards disable their buttons while a
     /// request is being submitted and re-enable only if the core rejects the submission.
     pub pending_requests: HashSet<String>,
@@ -126,6 +157,7 @@ pub struct State {
     pending_events: VecDeque<Event>,
     active_item_index: HashMap<ItemId, (usize, usize)>,
     awaiting_new_thread: bool,
+    awaiting_new_workspace: bool,
     /// Mock/snapshot modes use the bundled demo fixtures and simulated reply timer.
     demo_fixtures: bool,
     wake: Arc<WakeSlot>,
@@ -171,11 +203,23 @@ impl State {
             permission: PermissionMode::WorkspaceWrite,
             model: "gpt-5-codex".to_owned(),
             menu: None,
+            limit_submenu_open: false,
+            workspace_view: WorkspaceViewMode::default(),
+            workspace_sort: WorkspaceSort::default(),
+            session_limit: SessionLimit::default(),
+            workspace_expanded: HashMap::new(),
+            attention_read_queue: Vec::new(),
+            prefs_path: None,
+            prefs_warning_shown: false,
+            rename_input: TextEdit::new(""),
+            rename_target: None,
+            confirm_dialog: None,
             pending_requests: HashSet::new(),
             submitted_requests: HashSet::new(),
             pending_events: VecDeque::new(),
             active_item_index: HashMap::new(),
             awaiting_new_thread: false,
+            awaiting_new_workspace: false,
             demo_fixtures: false,
             wake,
             mock_core: None,
@@ -227,16 +271,145 @@ impl State {
         self.dispatch(Command::Shutdown);
     }
 
+    /// Load preferences from the core state directory. Production calls this once at startup;
+    /// tests and snapshot modes leave `prefs_path` unset and never touch the user directory.
+    pub fn install_preferences_path(&mut self, path: PathBuf) {
+        let prefs = UiPreferences::load(&path);
+        self.workspace_view = prefs.view_mode;
+        self.workspace_sort = prefs.sort;
+        self.session_limit = prefs.session_limit;
+        self.workspace_expanded = prefs.workspace_expanded;
+        self.sidebar_open = prefs.sidebar_open;
+        self.inspector_open = prefs.inspector_open;
+        self.inspector_tab = prefs.inspector_tab;
+        self.prefs_path = Some(path);
+    }
+
+    fn save_preferences(&mut self) {
+        let Some(path) = self.prefs_path.as_ref() else {
+            return;
+        };
+        let prefs = UiPreferences {
+            view_mode: self.workspace_view,
+            sort: self.workspace_sort,
+            session_limit: self.session_limit,
+            workspace_expanded: self.workspace_expanded.clone(),
+            sidebar_open: self.sidebar_open,
+            inspector_open: self.inspector_open,
+            inspector_tab: self.inspector_tab,
+        };
+        if let Err(message) = prefs.save(path) {
+            if !self.prefs_warning_shown {
+                self.toast = Some(message);
+                self.prefs_warning_shown = true;
+            }
+        }
+    }
+
+    pub fn set_workspace_view(&mut self, mode: WorkspaceViewMode) {
+        if self.workspace_view != mode {
+            self.workspace_view = mode;
+            self.save_preferences();
+        }
+        self.menu = None;
+        self.limit_submenu_open = false;
+    }
+
+    pub fn set_workspace_sort(&mut self, sort: WorkspaceSort) {
+        if self.workspace_sort != sort {
+            self.workspace_sort = sort;
+            self.save_preferences();
+        }
+        self.menu = None;
+        self.limit_submenu_open = false;
+    }
+
+    pub fn set_session_limit(&mut self, limit: SessionLimit) {
+        let normalized = SessionLimit::new(limit.enabled, limit.count);
+        if self.session_limit != normalized {
+            self.session_limit = normalized;
+            self.save_preferences();
+        }
+        self.menu = None;
+        self.limit_submenu_open = false;
+    }
+
+    pub fn set_sidebar_open(&mut self, open: bool) {
+        if self.sidebar_open != open {
+            self.sidebar_open = open;
+            self.save_preferences();
+        }
+    }
+
+    pub fn toggle_sidebar_open(&mut self) {
+        self.set_sidebar_open(!self.sidebar_open);
+    }
+
+    pub fn set_inspector_open(&mut self, open: bool) {
+        if self.inspector_open != open {
+            self.inspector_open = open;
+            self.save_preferences();
+        }
+    }
+
+    pub fn toggle_inspector_open(&mut self) {
+        self.set_inspector_open(!self.inspector_open);
+    }
+
+    pub fn set_inspector_tab(&mut self, tab: InspectorTab) {
+        if self.inspector_tab != tab {
+            self.inspector_tab = tab;
+            self.save_preferences();
+        }
+    }
+
+    pub fn is_workspace_expanded(&self, path: &str) -> bool {
+        let active = crate::workspace_tree::active_workspace_path(
+            &self.snapshot.workspaces,
+            self.active_ws.as_ref(),
+        );
+        crate::workspace_tree::is_expanded(path, active, &self.workspace_expanded)
+    }
+
+    pub fn toggle_workspace_node(&mut self, path: &str) {
+        let expanded = !self.is_workspace_expanded(path);
+        self.workspace_expanded
+            .insert(crate::workspace_tree::normalize_path(path), expanded);
+        self.save_preferences();
+    }
+
+    fn expand_workspace_path(&mut self, path: &str) {
+        crate::workspace_tree::expand_with_ancestors(path, &mut self.workspace_expanded);
+        self.save_preferences();
+    }
+
+    fn expand_workspace(&mut self, id: &WorkspaceId) {
+        if let Some(path) = self
+            .snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| &workspace.id == id)
+            .map(|workspace| workspace.path.clone())
+        {
+            self.expand_workspace_path(&path);
+        }
+    }
+
+    fn clear_file_selection_state(&mut self) {
+        self.files_root = None;
+        self.files_workspace = None;
+        self.expanded.clear();
+        self.selected_file = None;
+        self.file_preview = None;
+        self.git_diff_preview = None;
+    }
+
     /// Select a workspace and load its root directory lazily.
     pub fn select_workspace(&mut self, id: WorkspaceId) {
         let changed = self.active_ws.as_ref() != Some(&id);
         self.active_ws = Some(id);
         if changed {
-            self.files_root = None;
-            self.files_workspace = None;
-            self.expanded.clear();
-            self.selected_file = None;
-            self.file_preview = None;
+            self.clear_file_selection_state();
             self.load_files();
         }
     }
@@ -310,11 +483,11 @@ impl State {
     /// Select a changed file and request its diff from Git.
     pub fn select_changed_file(&mut self, path: String) {
         self.selected_file = Some(path.clone());
+        self.git_diff_preview = None;
         let Some(ws) = self.active_ws.clone() else {
             return;
         };
         if !self.demo_fixtures {
-            self.git_diff_preview = None;
             self.dispatch(Command::GitDiff { workspace_id: ws, path });
         }
     }
@@ -324,17 +497,53 @@ impl State {
         self.snapshot.workspaces.iter().find(|w| &w.id == ws).map(|w| w.path.clone())
     }
 
+    fn record_read(&mut self, id: ThreadId) {
+        self.attention_read_queue.retain(|seen| seen != &id);
+        self.attention_read_queue.push(id);
+        if self.attention_read_queue.len() > 3 {
+            let overflow = self.attention_read_queue.len() - 3;
+            self.attention_read_queue.drain(0..overflow);
+        }
+    }
+
     /// Open a conversation: it becomes the active thread and the core sends the full thread.
     pub fn open_thread(&mut self, id: ThreadId) {
-        if let Some(summary) = self.snapshot.threads.iter().find(|t| t.id == id) {
-            let workspace_changed = self.active_ws.as_ref() != Some(&summary.workspace_id);
-            self.active_ws = Some(summary.workspace_id.clone());
+        self.open_thread_impl(id, true);
+    }
+
+    fn open_thread_impl(&mut self, id: ThreadId, expand_workspace: bool) {
+        let mut workspace_path = None;
+        let mut was_unread = false;
+        let summary_workspace = self
+            .snapshot
+            .threads
+            .iter()
+            .find(|t| t.id == id)
+            .map(|summary| summary.workspace_id.clone());
+        if let Some(workspace_id) = summary_workspace {
+            let workspace_changed = self.active_ws.as_ref() != Some(&workspace_id);
+            self.active_ws = Some(workspace_id.clone());
+            if let Some(summary) = self.snapshot.threads.iter_mut().find(|t| t.id == id) {
+                was_unread = summary.unread;
+                summary.unread = false;
+            }
+            workspace_path = self
+                .snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .map(|workspace| workspace.path.clone());
             if workspace_changed {
-                self.files_root = None;
-                self.files_workspace = None;
-                self.expanded.clear();
-                self.selected_file = None;
+                self.clear_file_selection_state();
                 self.load_files();
+            }
+        }
+        if was_unread {
+            self.record_read(id.clone());
+        }
+        if expand_workspace {
+            if let Some(path) = workspace_path {
+                self.expand_workspace_path(&path);
             }
         }
         self.active_thread = Some(id.clone());
@@ -344,15 +553,169 @@ impl State {
         self.dispatch(Command::ThreadOpen { id });
     }
 
-    /// Create a thread in the selected workspace. The next matching `ThreadChanged` becomes the
-    /// active transcript even if the core emits it before the refreshed summary list.
+    /// Create a thread in the selected workspace (or the first one). A completely empty install
+    /// opens the add-workspace dialog instead of showing a dead-end toast.
     pub fn create_thread(&mut self) {
-        let Some(ws) = self.active_ws.clone() else {
-            self.toast = Some("先选择一个工作区".into());
+        let ws = self
+            .active_ws
+            .clone()
+            .or_else(|| self.snapshot.workspaces.first().map(|workspace| workspace.id.clone()));
+        if let Some(ws) = ws {
+            self.create_thread_in(ws);
+        } else {
+            self.dialog = Some(DialogKind::AddWorkspace);
+        }
+    }
+
+    /// Create a thread in a specific workspace, making that workspace active and expanded first.
+    pub fn create_thread_in(&mut self, workspace_id: WorkspaceId) {
+        let workspace_changed = self.active_ws.as_ref() != Some(&workspace_id);
+        self.active_ws = Some(workspace_id.clone());
+        if workspace_changed {
+            self.clear_file_selection_state();
+            self.load_files();
+        }
+        self.expand_workspace(&workspace_id);
+        self.awaiting_new_thread = true;
+        self.dispatch(Command::ThreadCreate { workspace_id });
+    }
+
+    /// Ask for a thread rename; the dialog is prefilled with the current title.
+    pub fn start_rename_thread(&mut self, id: ThreadId) {
+        let title = self
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .map(|thread| thread.title.clone())
+            .or_else(|| {
+                self.thread
+                    .as_ref()
+                    .filter(|thread| thread.id == id)
+                    .map(|thread| thread.title.clone())
+            })
+            .unwrap_or_default();
+        self.rename_input = TextEdit::new(title);
+        self.rename_input.focused = true;
+        self.rename_target = Some(id);
+        self.confirm_dialog = None;
+        self.menu = None;
+        self.dialog = Some(DialogKind::RenameThread);
+    }
+
+    pub fn confirm_rename_thread(&mut self) {
+        let Some(id) = self.rename_target.take() else {
+            self.dialog = None;
             return;
         };
+        let title = self.rename_input.text.trim().to_owned();
+        let current = self
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .map(|thread| thread.title.clone())
+            .or_else(|| {
+                self.thread
+                    .as_ref()
+                    .filter(|thread| thread.id == id)
+                    .map(|thread| thread.title.clone())
+            });
+        self.dialog = None;
+        if !title.is_empty() && current.as_deref() != Some(title.as_str()) {
+            self.dispatch(Command::ThreadRename { id, title });
+        }
+    }
+
+    pub fn request_delete_thread(&mut self, id: ThreadId) {
+        self.open_confirm(ConfirmAction::DeleteThread(id));
+    }
+
+    pub fn request_compact_thread(&mut self, id: ThreadId) {
+        self.open_confirm(ConfirmAction::CompactThread(id));
+    }
+
+    pub fn request_remove_workspace(&mut self, id: WorkspaceId) {
+        self.open_confirm(ConfirmAction::RemoveWorkspace(id));
+    }
+
+    fn open_confirm(&mut self, action: ConfirmAction) {
+        self.menu = None;
+        self.rename_target = None;
+        self.confirm_dialog = Some(action);
+        self.dialog = Some(DialogKind::Confirm);
+    }
+
+    pub fn cancel_action_dialog(&mut self) {
+        self.confirm_dialog = None;
+        self.rename_target = None;
+        self.dialog = None;
+    }
+
+    pub fn confirm_action(&mut self) {
+        let Some(action) = self.confirm_dialog.take() else {
+            if self.dialog == Some(DialogKind::Confirm) {
+                self.dialog = None;
+            }
+            return;
+        };
+        self.dialog = None;
+        match action {
+            ConfirmAction::RemoveWorkspace(id) => {
+                self.dispatch(Command::WorkspaceRemove { id });
+            }
+            ConfirmAction::DeleteThread(id) => {
+                self.dispatch(Command::ThreadDelete { id });
+            }
+            ConfirmAction::CompactThread(id) => {
+                self.toast = Some("正在压缩上下文…".into());
+                self.dispatch(Command::ThreadCompact { id });
+            }
+        }
+    }
+
+    pub fn fork_thread(&mut self, id: ThreadId) {
+        self.menu = None;
         self.awaiting_new_thread = true;
-        self.dispatch(Command::ThreadCreate { workspace_id: ws });
+        self.dispatch(Command::ThreadFork { id });
+    }
+
+    pub fn archive_thread(&mut self, id: ThreadId) {
+        self.menu = None;
+        self.dispatch(Command::ThreadArchive { id });
+    }
+
+    pub fn toggle_workspace_pin(&mut self, id: WorkspaceId) {
+        let pinned = self
+            .snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == id)
+            .map(|workspace| workspace.pinned)
+            .unwrap_or(false);
+        self.menu = None;
+        self.dispatch(Command::WorkspacePin { id, pinned: !pinned });
+    }
+
+    pub fn refresh_threads(&mut self) {
+        self.menu = None;
+        self.limit_submenu_open = false;
+        self.dispatch(Command::ThreadList { workspace_id: None, query: String::new() });
+    }
+
+    pub fn refresh_files(&mut self) {
+        self.menu = None;
+        let Some(root) = self.workspace_root_for_active_files() else {
+            return;
+        };
+        self.dispatch(Command::ListFiles { root, dir: String::new() });
+    }
+
+    pub fn refresh_git_status(&mut self) {
+        self.menu = None;
+        if let Some(workspace_id) = self.active_ws.clone() {
+            self.dispatch(Command::GitStatus { workspace_id });
+        }
     }
 
     pub(crate) fn approval_is_pending(&self, request_id: &str) -> bool {
@@ -403,6 +766,8 @@ impl State {
         if path.is_empty() {
             return;
         }
+        self.expand_workspace_path(&path);
+        self.awaiting_new_workspace = true;
         self.dispatch(Command::WorkspaceAdd { path });
         self.dialog = None;
     }
@@ -483,18 +848,34 @@ impl State {
                         .or_else(|| self.snapshot.threads.first())
                         .map(|t| t.id.clone());
                     if let Some(id) = candidate {
-                        self.open_thread(id);
+                        self.open_thread_impl(id, false);
                     }
                 }
                 true
             }
             Event::WorkspacesChanged { workspaces } => {
+                let old_ids: HashSet<_> =
+                    self.snapshot.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
+                let new_paths: Vec<String> = if self.awaiting_new_workspace {
+                    workspaces
+                        .iter()
+                        .filter(|workspace| !old_ids.contains(&workspace.id))
+                        .map(|workspace| workspace.path.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.snapshot.workspaces = workspaces;
+                if !new_paths.is_empty() {
+                    self.awaiting_new_workspace = false;
+                    for path in new_paths {
+                        self.expand_workspace_path(&path);
+                    }
+                }
                 if let Some(ws) = &self.active_ws {
                     if !self.snapshot.workspaces.iter().any(|w| &w.id == ws) {
                         self.active_ws = self.snapshot.workspaces.first().map(|w| w.id.clone());
-                        self.files_root = None;
-                        self.files_workspace = None;
+                        self.clear_file_selection_state();
                         self.load_files();
                     }
                 }
@@ -514,8 +895,12 @@ impl State {
                 self.upsert_summary_from_thread(&thread);
                 let accept_new = self.awaiting_new_thread
                     && self.active_thread.as_ref().is_none_or(|id| id != &thread.id);
-                if self.active_thread.as_ref() == Some(&thread.id) || accept_new {
+                let was_other = self.active_thread.as_ref() != Some(&thread.id);
+                if !was_other || accept_new {
                     self.awaiting_new_thread = false;
+                    if was_other || accept_new {
+                        self.expand_workspace(&thread.workspace_id);
+                    }
                     self.active_thread = Some(thread.id.clone());
                     self.active_item_index.clear();
                     self.remember_pending(&thread);
@@ -630,8 +1015,12 @@ impl State {
                 true
             }
             Event::TurnEnded { thread_id, turn_id, status } => {
+                let is_current = self.active_thread.as_ref() == Some(&thread_id);
+                if is_current {
+                    self.record_read(thread_id.clone());
+                }
                 let Some(thread) = self.thread.as_mut().filter(|t| t.id == thread_id) else {
-                    return false;
+                    return is_current;
                 };
                 if let Some(turn) = thread.turns.iter_mut().find(|t| t.id == turn_id) {
                     turn.status = status;
@@ -675,6 +1064,9 @@ impl State {
                 true
             }
             Event::FileRead { path, content, binary, size } => {
+                if self.selected_file.as_deref() != Some(path.as_str()) {
+                    return false;
+                }
                 self.file_preview = Some(FilePreview { path, content, binary, size });
                 true
             }
@@ -685,6 +1077,11 @@ impl State {
                 true
             }
             Event::GitDiffLoaded { workspace_id, path, diff } => {
+                if self.active_ws.as_ref() != Some(&workspace_id)
+                    || self.selected_file.as_deref() != Some(path.as_str())
+                {
+                    return false;
+                }
                 self.git_diff_preview = Some(GitDiffPreview { workspace_id, path, diff });
                 true
             }
@@ -874,14 +1271,19 @@ pub fn main_state() -> State {
         let wake = wake.clone();
         Arc::new(move || wake.wake()) as cdx_core::Notifier
     };
-    let core = cdx_core::Core::spawn(cdx_core::Config { notifier: Some(notifier), ..Default::default() })
+    let config = cdx_core::Config { notifier: Some(notifier), ..Default::default() };
+    let state_dir = config.state_dir();
+    let core = cdx_core::Core::spawn(config)
         .unwrap_or_else(|err| panic!("无法启动 CDX core：{err}"));
-    State::new_with_wake(core, Scene::Main, wake)
+    let mut state = State::new_with_wake(core, Scene::Main, wake);
+    state.install_preferences_path(crate::preferences::prefs_path(&state_dir));
+    state
 }
 
 fn using_tooling_snapshot() -> bool {
     std::env::args_os().skip(1).filter_map(|arg| arg.to_str().map(str::to_owned)).any(|arg| {
-        matches!(arg.as_str(), "--scene" | "--snap" | "--tree") || arg.starts_with("--scene=")
+        matches!(arg.as_str(), "--scene" | "--snap" | "--tree" | "--plan" | "--html")
+            || arg.starts_with("--scene=")
     })
 }
 

@@ -24,7 +24,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, w: f32) -> El {
     let mut bar = row().key("topbar").w_full().h(46.0).px(16.0).gap(10.0).center_y().window_drag();
     bar = bar
         .child(toggle_icon_button("sidebar-toggle", &PANEL_LEFT, "显示/隐藏左栏", s.sidebar_open, t, |s: &mut State| {
-            s.sidebar_open = !s.sidebar_open;
+            s.toggle_sidebar_open();
         }))
         .child(text(title).font(k.ty.body_medium).color(t.text_1).truncate().shrink().min_w(0.0));
 
@@ -77,7 +77,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, w: f32) -> El {
             s.inspector_open && w >= MEDIUM,
             t,
             |s: &mut State| {
-                s.inspector_open = !s.inspector_open;
+                s.toggle_inspector_open();
             },
         ));
     bar

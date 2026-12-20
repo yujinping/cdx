@@ -5,7 +5,7 @@ use rune::{Cursor, Cx, Drag, El, Phase, col, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, TextInput, Toast, ToastRegion, glyphs, root};
 
 use super::widgets::{hline, vline};
-use super::{composer, inspector, sidebar, timeline, toolbar, topbar};
+use super::{composer, inspector, sidebar, sidebar_menu, timeline, toolbar, topbar};
 use crate::state::{DialogKind, State};
 use crate::theme;
 
@@ -76,7 +76,7 @@ pub fn build(s: &State, cx: &mut Cx<State>) -> El {
 
     if s.sidebar_open {
         if full_sidebar {
-            body = body.child(sidebar::build(s, k, t, sidebar_w)).child(sidebar_resizer(t));
+            body = body.child(sidebar::build(s, k, t, sidebar_w, &mut layer)).child(sidebar_resizer(t));
         } else {
             body = body.child(sidebar::rail(s, k, t)).child(vline(&t));
         }
@@ -84,10 +84,12 @@ pub fn build(s: &State, cx: &mut Cx<State>) -> El {
     body = body.child(main);
 
     if inspector_visible {
-        body = body.child(inspector_resizer(t)).child(inspector::build(s, k, t, inspector_w));
+        body = body.child(inspector_resizer(t)).child(inspector::build(s, k, t, inspector_w, &mut layer));
     }
 
     add_workspace_dialog(s, k, &mut layer);
+    sidebar_menu::rename_dialog(s, k, &mut layer);
+    sidebar_menu::confirm_dialog(s, k, &mut layer);
 
     if let Some(msg) = &s.toast {
         let toast = Toast::new("app-toast", msg.clone()).build(k);

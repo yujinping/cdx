@@ -9,15 +9,19 @@
 
 #![forbid(unsafe_code)]
 
+mod preferences;
 mod state;
 mod theme;
 mod view;
+mod workspace_tree;
 
 pub use state::{DialogKind, InspectorTab, MenuKind, Scene, State};
 
-use cdx_contract::{ConnectionState, ThreadStatus};
+use cdx_contract::{ConnectionState, ThreadId, ThreadStatus};
 use cdx_core::mock::MockCore;
 use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker};
+
+use crate::workspace_tree::WorkspaceViewMode;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     view::shell::build(s, cx)
@@ -51,22 +55,23 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
-        s.sidebar_open = true;
+        s.set_sidebar_open(true);
         s.search.focused = true;
         tx.focus("sidebar-search", true);
         return true;
     }
     if ev.is_command('i') {
-        s.inspector_open = !s.inspector_open;
+        s.toggle_inspector_open();
         return true;
     }
     if ev.key == Key::Escape {
-        if s.dialog.is_some() {
-            s.dialog = None;
+        if s.dialog.is_some() || s.confirm_dialog.is_some() || s.rename_target.is_some() {
+            s.cancel_action_dialog();
             return true;
         }
         if s.menu.is_some() {
             s.menu = None;
+            s.limit_submenu_open = false;
             return true;
         }
     }
@@ -139,6 +144,38 @@ fn scene_waiting(s: &mut State) {
     }
 }
 
+fn scene_tree_collapsed(s: &mut State) {
+    if let Some(path) = s.snapshot.workspaces.first().map(|workspace| workspace.path.clone()) {
+        if s.is_workspace_expanded(&path) {
+            s.toggle_workspace_node(&path);
+        }
+    }
+}
+
+fn scene_view_menu(s: &mut State) {
+    s.menu = Some(MenuKind::WorkspaceView);
+}
+
+fn scene_attention(s: &mut State) {
+    s.set_workspace_view(WorkspaceViewMode::Attention);
+}
+
+fn scene_thread_menu(s: &mut State) {
+    s.menu = Some(MenuKind::Thread(ThreadId::new("th-rune-ui")));
+}
+
+fn scene_file_preview(s: &mut State) {
+    s.inspector_tab = InspectorTab::Files;
+    let path = "desktop-rune/crates/cdx-ui/src/theme.rs".to_owned();
+    s.selected_file = Some(path.clone());
+    s.file_preview = Some(crate::state::FilePreview {
+        path,
+        content: Some("pub fn kit(dark: bool) -> Kit {\n    Kit::neutral(dark)\n}\n".into()),
+        binary: false,
+        size: 58,
+    });
+}
+
 const SCENES: &[(&str, fn(&mut State))] = &[
     ("main", |_| {}),
     ("light", scene_light),
@@ -154,6 +191,11 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     ("pending", scene_pending),
     ("new-thread", scene_new_thread),
     ("waiting", scene_waiting),
+    ("tree-collapsed", scene_tree_collapsed),
+    ("view-menu", scene_view_menu),
+    ("attention", scene_attention),
+    ("thread-menu", scene_thread_menu),
+    ("file-preview", scene_file_preview),
 ];
 
 /// Window chrome: full-size content under a transparent titlebar, AppKit's native traffic-light

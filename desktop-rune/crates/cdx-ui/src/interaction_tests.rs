@@ -524,12 +524,16 @@ fn topbar_more_moves_into_the_inspector_header() {
         None,
         "clicking ... in the draggable header never drags or zooms the window"
     );
-    assert_eq!(rt.state.inspector_tab, InspectorTab::Overview);
-    assert_eq!(rt.state.toast.as_deref(), Some("更多菜单（Day 2）"));
+    assert_eq!(rt.state.menu, Some(MenuKind::Inspector));
+    assert!(rt.find("inspector-refresh-files").is_some());
+    assert!(rt.find("inspector-refresh-git").is_some());
+    assert!(rt.state.toast.is_none(), "the inspector menu is real, not a placeholder toast");
 
-    rt.click("inspector-toggle");
+    rt.click("inspector-menu-close");
     rt.frame(0.0);
-    assert!(rt.find("inspector-menu").is_none(), "the ... button disappears with the inspector");
+    assert!(!rt.state.inspector_open);
+    assert!(rt.find("inspector").is_none());
+    assert!(rt.find("inspector-menu").is_none());
 }
 
 #[test]
@@ -770,4 +774,146 @@ fn first_theme_click_switches_from_the_system_theme() {
     );
     light_rt.click("toolbar-theme");
     assert_eq!(light_rt.state.theme_override, Some(false));
+}
+
+
+#[test]
+fn workspace_rows_toggle_and_inline_actions_do_not_fold_the_row() {
+    let mut rt = runtime(crate::state::test_state());
+    assert!(rt.find("thread-th-rune-ui").is_some());
+    assert!(rt.state.is_workspace_expanded("~/workspace/yujinping.top/cdx"));
+    let active_thread = rt.state.active_thread.clone();
+    rt.click("ws-node-ws-notes");
+    assert_eq!(
+        rt.state.active_ws.as_ref().map(|id| id.0.as_str()),
+        Some("ws-cdx"),
+        "toggling another workspace row must not select it"
+    );
+    assert_eq!(rt.state.active_thread, active_thread);
+    assert!(rt.state.is_workspace_expanded("~/notes"));
+    rt.click("ws-node-ws-notes");
+
+    rt.click("ws-node-ws-cdx");
+    assert_eq!(rt.state.active_ws.as_ref().map(|id| id.0.as_str()), Some("ws-cdx"));
+    assert!(!rt.state.is_workspace_expanded("~/workspace/yujinping.top/cdx"));
+    assert!(rt.find("thread-th-rune-ui").is_none(), "collapsed rows hide their sessions");
+
+    rt.click("ws-node-ws-cdx");
+    assert!(rt.find("thread-th-rune-ui").is_some());
+    let expanded = rt.state.is_workspace_expanded("~/workspace/yujinping.top/cdx");
+    rt.click("thread-menu-th-rune-ui");
+    assert_eq!(
+        rt.state.is_workspace_expanded("~/workspace/yujinping.top/cdx"),
+        expanded,
+        "an inline thread action never folds the parent workspace"
+    );
+    assert_eq!(rt.state.menu, Some(MenuKind::Thread("th-rune-ui".into())));
+}
+
+#[test]
+fn workspace_new_thread_action_selects_and_expands_its_workspace() {
+    let mut rt = runtime(crate::state::test_state());
+    assert!(!rt.state.is_workspace_expanded("~/notes"));
+    rt.click("ws-node-new-ws-notes");
+    assert_eq!(rt.state.active_ws.as_ref().map(|id| id.0.as_str()), Some("ws-notes"));
+    assert!(rt.state.is_workspace_expanded("~/notes"));
+}
+
+#[test]
+fn view_menu_switches_modes_and_opens_the_limit_panel() {
+    use crate::workspace_tree::{WorkspaceSort, WorkspaceViewMode};
+
+    let mut rt = runtime(crate::state::test_state());
+    rt.click("ws-view-menu");
+    assert_eq!(rt.state.menu, Some(MenuKind::WorkspaceView));
+    assert!(rt.find("view-mode-workspace").is_some());
+    assert!(rt.find("view-mode-tree").is_some());
+    assert!(rt.find("view-mode-attention").is_some());
+    assert!(rt.find("view-refresh").is_some());
+
+    rt.click("view-mode-attention");
+    assert_eq!(rt.state.workspace_view, WorkspaceViewMode::Attention);
+    assert!(rt.find("attention-view").is_some());
+
+    rt.click("ws-view-menu");
+    rt.click("view-sort-name");
+    assert_eq!(rt.state.workspace_sort, WorkspaceSort::Name);
+
+    rt.click("ws-view-menu");
+    rt.click("view-limit");
+    rt.frame(0.0);
+    assert!(rt.find("limit-5").is_some());
+    rt.click("limit-5");
+    assert!(rt.state.session_limit.enabled);
+    assert_eq!(rt.state.session_limit.count, 5);
+
+    rt.click("ws-view-menu");
+    rt.click("view-refresh");
+    assert_eq!(rt.state.menu, None);
+}
+
+#[test]
+fn workspace_and_thread_menus_use_confirmation_dialogs() {
+    let mut rt = runtime(crate::state::test_state());
+    rt.click("ws-node-menu-ws-cdx");
+    assert_eq!(rt.state.menu, Some(MenuKind::Workspace("ws-cdx".into())));
+    rt.click("ws-menu-remove");
+    assert_eq!(rt.state.dialog, Some(DialogKind::Confirm));
+    rt.click("dialog-cancel");
+    assert!(rt.state.confirm_dialog.is_none());
+
+    rt.click("thread-menu-th-rune-ui");
+    assert_eq!(rt.state.menu, Some(MenuKind::Thread("th-rune-ui".into())));
+    rt.click("thread-menu-delete");
+    assert_eq!(rt.state.dialog, Some(DialogKind::Confirm));
+    rt.click("dialog-cancel");
+    assert!(rt.state.dialog.is_none());
+
+    rt.click("thread-menu-th-rune-ui");
+    rt.click("thread-menu-rename");
+    assert_eq!(rt.state.dialog, Some(DialogKind::RenameThread));
+    assert!(!rt.state.rename_input.text.is_empty());
+    rt.click("dialog-cancel");
+    assert!(rt.state.dialog.is_none());
+}
+
+#[test]
+fn inspector_renders_file_text_binary_and_live_diff_previews() {
+    use cdx_contract::{FileDiff, WorkspaceId};
+    use crate::state::{FilePreview, GitDiffPreview};
+
+    let mut rt = runtime(crate::state::test_state());
+    rt.state.select_file("/tmp/demo.rs".into());
+    rt.state.file_preview = Some(FilePreview {
+        path: "/tmp/demo.rs".into(),
+        content: Some("fn main() {}\n".into()),
+        binary: false,
+        size: 13,
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("file-preview").is_some());
+    assert!(rt.find("file-preview-text").is_some());
+
+    rt.state.file_preview = Some(FilePreview {
+        path: "/tmp/demo.rs".into(),
+        content: None,
+        binary: true,
+        size: 64,
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("file-preview-binary").is_some());
+
+    let changed = "desktop-rune/crates/cdx-ui/src/theme.rs";
+    rt.state.inspector_tab = InspectorTab::Changes;
+    rt.state.select_changed_file(changed.into());
+    rt.state.git_diff_preview = Some(GitDiffPreview {
+        workspace_id: WorkspaceId::new("ws-cdx"),
+        path: changed.into(),
+        diff: FileDiff { path: changed.into(), added: 2, removed: 1, binary: false, hunks: Vec::new() },
+    });
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.find("changes-diff-live").is_some());
 }

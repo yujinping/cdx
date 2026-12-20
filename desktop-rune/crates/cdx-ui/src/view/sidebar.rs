@@ -1,12 +1,18 @@
-//! Left sidebar: brand row, search, workspace groups with their threads, footer.
+//! Left sidebar: brand row, search, workspace tree with sessions, attention view and footer.
 
-use cdx_contract::{ThreadSummary, Workspace};
+use std::collections::HashMap;
+
+use cdx_contract::{ThreadId, ThreadSummary};
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, TextInput, glyphs};
 
+use super::sidebar_menu;
 use super::widgets::{dot, hline, icon_button, state_dot, status_color, status_label};
+use crate::state::State;
 use crate::theme::{Radii, Tokens};
-use crate::State;
+use crate::workspace_tree::{
+    build_attention_groups, build_workspace_nodes, WorkspaceNode, WorkspaceViewMode,
+};
 
 pub const RAIL_W: f32 = 56.0;
 const TITLEBAR_H: f32 = 40.0;
@@ -55,29 +61,13 @@ fn hue_of(id: &str) -> rune::Color {
     rune::oklch(0.55, 0.10, hues[(sum as usize) % hues.len()])
 }
 
-pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
-    let q = s.search.text.trim().to_lowercase();
-    let matches = |t0: &ThreadSummary| q.is_empty() || t0.title.to_lowercase().contains(&q);
-
-    let mut list = col().key("ws-list").w_full().gap(2.0);
-    for ws in &s.snapshot.workspaces {
-        list = list.child(workspace_group(s, ws, k, t, &matches));
-    }
-
+pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) -> El {
     let body: El = if s.snapshot.workspaces.is_empty() {
         empty_hint(k, t)
     } else if s.scene == crate::Scene::Loading {
         skeleton(k, t)
     } else {
-        let threads: Vec<&ThreadSummary> = s.snapshot.threads.iter().filter(|x| matches(x)).collect();
-        if threads.is_empty() && !q.is_empty() {
-            col().w_full().padding(12.0).child(text("没有匹配的会话").font(k.ty.text_small).color(t.text_4))
-        } else if threads.is_empty() {
-            // Workspaces exist but every group is empty; show the groups anyway (below).
-            list
-        } else {
-            list
-        }
+        workspace_body(s, k, t, layer)
     };
 
     col()
@@ -86,7 +76,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
         .h_full()
         .fill(t.bg_sidebar)
         .child(el().key("sidebar-titlebar-drag").w_full().h(TITLEBAR_H).window_drag())
-        .child(header(s, k, t))
+        .child(header(s, k, t, layer))
         .child(search_box(s, k, t))
         .child(
             col()
@@ -104,22 +94,23 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
         .child(footer(s, k, t))
 }
 
-fn header(s: &State, k: &Kit, t: &Tokens) -> El {
+fn header(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let count = format!("{} 个工作区", s.snapshot.workspaces.len());
     row()
         .key("sidebar-header")
         .w_full()
-        .px(14.0)
+        .px(10.0)
         .h(30.0)
         .center_y()
-        .gap(4.0)
+        .gap(2.0)
         .child(text("工作区").font(k.ty.small_medium).color(t.text_4).grow(1.0).help(count))
+        .child(icon_button("ws-new-thread", &glyphs::PLUS, "新对话", t, |s: &mut State| {
+            s.create_thread();
+        }))
         .child(icon_button("ws-add", &glyphs::PLUS, "添加工作区", t, |s: &mut State| {
             s.dialog = Some(crate::DialogKind::AddWorkspace);
         }))
-        .child(icon_button("ws-refresh", &glyphs::CHEVRON_DOWN, "刷新", t, |s: &mut State| {
-            s.dispatch(cdx_contract::Command::Bootstrap);
-        }))
+        .child(sidebar_menu::view_menu(s, k, t, layer))
 }
 
 fn search_box(s: &State, k: &Kit, t: &Tokens) -> El {
@@ -140,70 +131,224 @@ fn search_box(s: &State, k: &Kit, t: &Tokens) -> El {
         )
 }
 
-fn workspace_group<'a>(
+fn workspace_body(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    if s.workspace_view == WorkspaceViewMode::Attention {
+        return attention_view(s, k, t, layer);
+    }
+
+    let query = s.search.text.trim();
+    let nodes = build_workspace_nodes(
+        &s.snapshot.workspaces,
+        &s.snapshot.threads,
+        s.workspace_view,
+        s.workspace_sort,
+        s.session_limit,
+        query,
+        s.active_thread.as_ref(),
+    );
+    if nodes.is_empty() && !query.is_empty() {
+        return no_matches(k, t);
+    }
+
+    let threads: HashMap<&ThreadId, &ThreadSummary> =
+        s.snapshot.threads.iter().map(|thread| (&thread.id, thread)).collect();
+    let mut list = col().key("ws-list").w_full().gap(2.0);
+    for node in &nodes {
+        list = list.child(workspace_node(s, node, &threads, 0, k, t, layer));
+    }
+    list
+}
+
+fn workspace_node(
     s: &State,
-    ws: &Workspace,
+    node: &WorkspaceNode,
+    threads: &HashMap<&ThreadId, &ThreadSummary>,
+    depth: usize,
     k: &Kit,
     t: &Tokens,
-    matches: &impl Fn(&ThreadSummary) -> bool,
+    layer: &mut Vec<El>,
 ) -> El {
-    let selected_ws = s.active_ws.as_ref() == Some(&ws.id);
-    let mut group = col().key(format!("group-{}", ws.id)).w_full().gap(2.0);
-
-    let ws_id = ws.id.clone();
-    let ws_name = ws.name.clone();
-    let ws_row = row()
-        .key(format!("ws-{}", ws.id))
+    let expanded = s.is_workspace_expanded(&node.path);
+    let selected = node
+        .workspace_id
+        .as_ref()
+        .is_some_and(|id| s.active_ws.as_ref() == Some(id));
+    let key_id = node
+        .workspace_id
+        .as_ref()
+        .map(|id| id.0.clone())
+        .unwrap_or_else(|| node.path.clone());
+    let path = node.path.clone();
+    let mut row0 = row()
+        .key(format!("ws-node-{key_id}"))
         .w_full()
-        .h(28.0)
-        .px(8.0)
-        .gap(6.0)
+        .h(ROW_H)
+        .pl(6.0 + depth as f32 * 12.0)
+        .pr(4.0)
+        .gap(5.0)
         .center_y()
         .radius(Radii::SM)
+        .fill(if selected { t.layer_2 } else { t.bg_sidebar })
         .hover(t.hover)
+        .press(t.active)
         .focusable(true)
         .role("button")
-        .label(format!("工作区 {}", ws.name))
-        .on_press(move |s: &mut State| s.select_workspace(ws_id.clone()))
-        .child(rune::icon(&glyphs::CHEVRON_DOWN, 12.0).color(t.text_4))
+        .label(format!("工作区 {}", node.name))
+        .on_press(move |s: &mut State| s.toggle_workspace_node(&path))
         .child(
-            text(ws.name.clone())
+            rune::icon(
+                if expanded { &glyphs::CHEVRON_DOWN } else { &glyphs::CHEVRON_RIGHT },
+                12.0,
+            )
+            .color(t.text_4),
+        )
+        .child(
+            text(node.name.clone())
                 .font(k.ty.small_medium)
-                .color(if selected_ws { t.text_1 } else { t.text_3 })
+                .color(if selected { t.text_1 } else { t.text_3 })
                 .truncate()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
         )
-        .child(text(ws.thread_count.to_string()).font(k.ty.small).color(t.text_4));
-    group = group.child(ws_row);
+        .child(
+            text(count_label(node.shown_total, node.candidate_total))
+                .font(k.ty.small)
+                .color(t.text_4),
+        );
 
-    let threads: Vec<&ThreadSummary> = s
-        .snapshot
-        .threads
-        .iter()
-        .filter(|x| x.workspace_id == ws.id && matches(x))
-        .collect();
-    for th in threads {
-        group = group.child(thread_row(s, th, k, t));
+    if let Some(id) = node.workspace_id.clone() {
+        let plus_id = id.clone();
+        row0 = row0.child(compact_add_button(
+            format!("ws-node-new-{}", id.0),
+            "在此工作区新建会话",
+            t,
+            move |s: &mut State| s.create_thread_in(plus_id.clone()),
+        ));
+        row0 = row0.child(sidebar_menu::workspace_menu(
+            s,
+            k,
+            t,
+            id,
+            node.pinned,
+            layer,
+        ));
     }
-    let _ = ws_name;
+
+    let mut group = col().key(format!("ws-group-{key_id}")).w_full().gap(2.0);
+    group = group.child(row0);
+    if expanded {
+        for child in &node.children {
+            group = group.child(workspace_node(s, child, threads, depth + 1, k, t, layer));
+        }
+        for thread_id in &node.threads {
+            if let Some(thread) = threads.get(thread_id) {
+                group = group.child(thread_row(s, thread, None, k, t, layer));
+            }
+        }
+    }
     group
 }
 
-fn thread_row(s: &State, th: &ThreadSummary, k: &Kit, t: &Tokens) -> El {
+fn compact_add_button(
+    key: String,
+    label: &str,
+    t: &Tokens,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    el()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .size(22.0, 22.0)
+        .radius(6.0)
+        .center()
+        .hover(t.hover)
+        .press(t.active)
+        .on_press(on_press)
+        .child(rune::icon(&glyphs::PLUS, 13.0).color(t.text_3))
+}
+
+fn count_label(shown: usize, total: usize) -> String {
+    if total > shown { format!("{shown}/{total}") } else { shown.to_string() }
+}
+
+fn attention_view(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
+    let groups = build_attention_groups(
+        &s.snapshot.threads,
+        &s.search.text,
+        s.active_thread.as_ref(),
+        &s.attention_read_queue,
+    );
+    if groups.is_empty() {
+        if !s.search.text.trim().is_empty() {
+            return no_matches(k, t);
+        }
+        return col()
+            .key("attention-view")
+            .w_full()
+            .padding(12.0)
+            .child(
+                text("现在没有需要关注的会话")
+                    .font(k.ty.text_small)
+                    .color(t.text_4),
+            );
+    }
+
+    let threads: HashMap<&ThreadId, &ThreadSummary> =
+        s.snapshot.threads.iter().map(|thread| (&thread.id, thread)).collect();
+    let workspaces: HashMap<_, _> = s
+        .snapshot
+        .workspaces
+        .iter()
+        .map(|workspace| (&workspace.id, workspace.name.as_str()))
+        .collect();
+    let mut out = col().key("attention-view").w_full().gap(8.0);
+    for group in groups {
+        let mut section = col().w_full().gap(2.0);
+        section = section.child(
+            row()
+                .w_full()
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .gap(6.0)
+                .child(text(group.kind.label()).font(k.ty.small_medium).color(t.text_4))
+                .child(text(group.thread_ids.len().to_string()).font(k.ty.small).color(t.text_4)),
+        );
+        for id in &group.thread_ids {
+            if let Some(thread) = threads.get(id) {
+                let workspace = workspaces.get(&thread.workspace_id).copied();
+                section = section.child(thread_row(s, thread, workspace, k, t, layer));
+            }
+        }
+        out = out.child(section.key(format!("attention-group-{:?}", group.kind)));
+    }
+    out
+}
+
+fn thread_row(
+    s: &State,
+    th: &ThreadSummary,
+    workspace: Option<&str>,
+    k: &Kit,
+    t: &Tokens,
+    layer: &mut Vec<El>,
+) -> El {
     let selected = s.active_thread.as_ref() == Some(&th.id);
     let id = th.id.clone();
     let mut r = row()
         .key(format!("thread-{}", th.id))
         .w_full()
         .h(ROW_H)
-        .px(10.0)
-        .gap(8.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
         .center_y()
         .radius(Radii::SM)
         .fill(if selected { t.layer_2 } else { t.bg_sidebar })
-        .hover(if selected { t.hover } else { t.hover })
+        .hover(t.hover)
         .press(t.active)
         .focusable(true)
         .role("button")
@@ -219,6 +364,9 @@ fn thread_row(s: &State, th: &ThreadSummary, k: &Kit, t: &Tokens) -> El {
                 .shrink()
                 .min_w(0.0),
         );
+    if let Some(workspace) = workspace {
+        r = r.child(text(workspace.to_owned()).font(k.ty.small).color(t.text_4));
+    }
     if th.unread {
         r = r.child(dot(t.accent, 6.0));
     }
@@ -227,7 +375,14 @@ fn thread_row(s: &State, th: &ThreadSummary, k: &Kit, t: &Tokens) -> El {
     } else {
         r = r.child(text(th.updated_at.clone()).font(k.ty.small).color(t.text_4));
     }
-    r
+    r.child(sidebar_menu::thread_menu(s, k, t, th.id.clone(), layer))
+}
+
+fn no_matches(k: &Kit, t: &Tokens) -> El {
+    col()
+        .w_full()
+        .padding(12.0)
+        .child(text("没有匹配的会话").font(k.ty.text_small).color(t.text_4))
 }
 
 fn footer(s: &State, k: &Kit, t: &Tokens) -> El {

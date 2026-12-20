@@ -53,6 +53,9 @@ dependencies = [
  "cdx-core",
  "rune",
  "rune-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

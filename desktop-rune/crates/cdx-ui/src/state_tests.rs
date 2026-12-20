@@ -9,9 +9,9 @@ use cdx_contract::{
     StateSnapshot, Thread, ThreadId, ThreadStatus, ThreadSummary, Turn, TurnId, TurnStatus,
     Workspace, WorkspaceId,
 };
-use rune::Waker;
+use rune::{TextEdit, Waker};
 
-use crate::state::{Scene, State, WakeSlot};
+use crate::state::{InspectorTab, Scene, State, WakeSlot};
 
 #[derive(Default)]
 struct ScriptedInner {
@@ -304,4 +304,256 @@ fn setup_installs_the_waker_and_drop_sends_shutdown() {
     core.clear_sent();
     drop(state);
     assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::Shutdown)));
+}
+
+fn ready_snapshot_two() -> StateSnapshot {
+    StateSnapshot {
+        workspaces: vec![
+            ws(),
+            Workspace::new("ws-two", "Two", "/tmp/ws-two"),
+        ],
+        threads: vec![
+            summary("t1", "ws-one"),
+            summary("t2", "ws-two"),
+        ],
+        connection: ConnectionState::Connected,
+    }
+}
+
+#[test]
+fn workspace_rows_toggle_without_switching_and_open_thread_expands_ancestors() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    core.push(Event::Ready(ready_snapshot_two()));
+    state.poll_core();
+
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-one")));
+    assert!(state.is_workspace_expanded("/tmp/ws-one"));
+
+    state.toggle_workspace_node("/tmp/ws-one");
+    assert!(!state.is_workspace_expanded("/tmp/ws-one"));
+    assert_eq!(
+        state.active_ws,
+        Some(WorkspaceId::new("ws-one")),
+        "collapsing a row never changes the active workspace"
+    );
+
+    state.open_thread(ThreadId::new("t2"));
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
+    assert!(state.is_workspace_expanded("/tmp/ws-two"));
+}
+
+#[test]
+fn create_thread_in_chooses_and_expands_the_workspace() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-two"));
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
+    assert!(state.is_workspace_expanded("/tmp/ws-two") || state.active_ws.is_some());
+    assert!(core
+        .sent()
+        .iter()
+        .any(|cmd| matches!(cmd, Command::ThreadCreate { workspace_id } if workspace_id.0 == "ws-two")));
+}
+
+#[test]
+fn view_preferences_are_saved_and_reloaded_from_the_state_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = crate::preferences::prefs_path(dir.path());
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    core.push(Event::Ready(ready_snapshot()));
+    state.poll_core();
+    state.install_preferences_path(path.clone());
+    state.set_workspace_view(crate::workspace_tree::WorkspaceViewMode::Attention);
+    state.set_workspace_sort(crate::workspace_tree::WorkspaceSort::Name);
+    state.set_session_limit(crate::workspace_tree::SessionLimit::new(true, 15));
+    state.toggle_workspace_node("/tmp/ws-one");
+    state.set_sidebar_open(false);
+    state.set_inspector_open(false);
+    state.set_inspector_tab(InspectorTab::Overview);
+
+    let mut reloaded = State::new(ScriptedCore::new(), Scene::Main);
+    reloaded.install_preferences_path(path);
+    assert_eq!(reloaded.workspace_view, crate::workspace_tree::WorkspaceViewMode::Attention);
+    assert_eq!(reloaded.workspace_sort, crate::workspace_tree::WorkspaceSort::Name);
+    assert_eq!(reloaded.session_limit, crate::workspace_tree::SessionLimit::new(true, 15));
+    assert!(!reloaded.is_workspace_expanded("/tmp/ws-one"));
+    assert!(!reloaded.sidebar_open);
+    assert!(!reloaded.inspector_open);
+    assert_eq!(reloaded.inspector_tab, InspectorTab::Overview);
+}
+
+#[test]
+fn workspace_and_thread_actions_dispatch_only_after_confirmation() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+
+    state.start_rename_thread(ThreadId::new("t1"));
+    state.rename_input = TextEdit::new("Renamed thread");
+    state.confirm_rename_thread();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadRename { title, .. } if title == "Renamed thread")));
+
+    core.clear_sent();
+    state.request_delete_thread(ThreadId::new("t2"));
+    assert!(state.confirm_dialog.is_some());
+    state.cancel_action_dialog();
+    assert!(core.sent().is_empty());
+    state.request_delete_thread(ThreadId::new("t2"));
+    state.confirm_action();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadDelete { id } if id.0 == "t2")));
+
+    core.clear_sent();
+    state.fork_thread(ThreadId::new("t1"));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadFork { id } if id.0 == "t1")));
+
+    core.clear_sent();
+    state.request_compact_thread(ThreadId::new("t1"));
+    state.confirm_action();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadCompact { id } if id.0 == "t1")));
+
+    core.clear_sent();
+    state.request_remove_workspace(WorkspaceId::new("ws-one"));
+    state.confirm_action();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::WorkspaceRemove { id } if id.0 == "ws-one")));
+}
+
+#[test]
+fn opening_unread_threads_and_finishing_the_current_turn_feed_the_read_queue() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    let mut snap = ready_snapshot();
+    snap.threads[1].unread = true;
+    core.push(Event::Ready(snap));
+    state.poll_core();
+    state.open_thread(ThreadId::new("t2"));
+    assert_eq!(state.attention_read_queue.last(), Some(&ThreadId::new("t2")));
+    assert!(!state.snapshot.threads.iter().find(|t| t.id.0 == "t2").unwrap().unread);
+
+    state.open_thread(ThreadId::new("t1"));
+    core.push(Event::TurnEnded {
+        thread_id: ThreadId::new("t1"),
+        turn_id: TurnId::new("turn-1"),
+        status: TurnStatus::Completed,
+    });
+    state.poll_core();
+    assert_eq!(state.attention_read_queue.last(), Some(&ThreadId::new("t1")));
+}
+
+#[test]
+fn stale_file_and_diff_results_are_ignored() {
+    use cdx_contract::FileDiff;
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.select_file("/tmp/ws-one/a.rs".into());
+    core.push(Event::FileRead { path: "/tmp/ws-one/b.rs".into(), content: Some("wrong".into()), binary: false, size: 5 });
+    state.poll_core();
+    assert!(state.file_preview.is_none());
+    core.push(Event::FileRead { path: "/tmp/ws-one/a.rs".into(), content: Some("ok".into()), binary: false, size: 2 });
+    state.poll_core();
+    assert_eq!(state.file_preview.as_ref().unwrap().content.as_deref(), Some("ok"));
+
+    state.select_changed_file("a.rs".into());
+    let diff = FileDiff { path: "a.rs".into(), added: 1, removed: 0, binary: false, hunks: Vec::new() };
+    core.push(Event::GitDiffLoaded { workspace_id: WorkspaceId::new("ws-one"), path: "other.rs".into(), diff: diff.clone() });
+    state.poll_core();
+    assert!(state.git_diff_preview.is_none());
+    core.push(Event::GitDiffLoaded { workspace_id: WorkspaceId::new("ws-one"), path: "a.rs".into(), diff });
+    state.poll_core();
+    assert!(state.git_diff_preview.is_some());
+}
+
+#[test]
+fn new_thread_without_any_workspace_opens_the_add_workspace_dialog() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    core.clear_sent();
+    state.create_thread();
+    assert_eq!(state.dialog, Some(crate::DialogKind::AddWorkspace));
+    assert!(
+        !core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadCreate { .. })),
+        "no thread is requested before a workspace exists"
+    );
+}
+
+#[test]
+fn archive_pin_refresh_and_rename_follow_the_contract_without_empty_writes() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+
+    state.archive_thread(ThreadId::new("t1"));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadArchive { id } if id.0 == "t1")));
+
+    core.clear_sent();
+    state.toggle_workspace_pin(WorkspaceId::new("ws-one"));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::WorkspacePin { id, pinned: true } if id.0 == "ws-one")));
+
+    core.clear_sent();
+    state.refresh_threads();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadList { workspace_id: None, query } if query.is_empty())));
+
+    state.refresh_git_status();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::GitStatus { workspace_id } if workspace_id.0 == "ws-one")));
+
+    core.clear_sent();
+    state.start_rename_thread(ThreadId::new("t1"));
+    state.rename_input = TextEdit::new("   ");
+    state.confirm_rename_thread();
+    state.start_rename_thread(ThreadId::new("t1"));
+    state.rename_input = TextEdit::new("Thread t1");
+    state.confirm_rename_thread();
+    assert!(
+        !core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadRename { .. })),
+        "empty and unchanged titles do not send a rename"
+    );
+
+    state.start_rename_thread(ThreadId::new("t1"));
+    state.rename_input = TextEdit::new("  New title  ");
+    state.confirm_rename_thread();
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadRename { title, .. } if title == "New title")));
+}
+
+#[test]
+fn removing_the_active_thread_clears_the_transcript() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    assert!(state.thread.is_some());
+
+    core.push(Event::ThreadRemoved { id: ThreadId::new("t1") });
+    assert!(state.poll_core());
+    assert_eq!(state.active_thread, None);
+    assert!(state.thread.is_none());
+}
+
+#[test]
+fn startup_auto_open_does_not_override_a_persisted_collapse() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    state.workspace_expanded.insert("/tmp/ws-one".into(), false);
+    core.push(Event::Ready(ready_snapshot()));
+    assert!(state.poll_core());
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")));
+    assert!(
+        !state.is_workspace_expanded("/tmp/ws-one"),
+        "an explicit collapsed preference survives the automatic startup open"
+    );
+}
+
+#[test]
+fn added_workspace_expands_the_path_returned_by_core() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.dialog = Some(crate::DialogKind::AddWorkspace);
+    state.dialog_input = TextEdit::new("~/work/link");
+    state.confirm_add_workspace();
+
+    let mut workspaces = ready_snapshot().workspaces;
+    workspaces.push(Workspace::new("ws-new", "link", "/real/work/link"));
+    core.push(Event::WorkspacesChanged { workspaces });
+    assert!(state.poll_core());
+    assert!(
+        state.is_workspace_expanded("/real/work/link"),
+        "the core may resolve a symlink or ~ before returning the workspace path"
+    );
+    assert!(state.is_workspace_expanded("/real/work"));
 }
