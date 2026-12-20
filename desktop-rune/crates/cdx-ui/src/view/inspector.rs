@@ -76,7 +76,7 @@ fn tabs(s: &State, k: &Kit, t: &Tokens) -> El {
 
 fn files_tab(s: &State, k: &Kit, t: &Tokens) -> El {
     let mut rows: Vec<El> = Vec::new();
-    for node in &s.files {
+    for node in s.files() {
         tree_rows(node, 0, s, k, t, &mut rows);
     }
     if rows.is_empty() {
@@ -124,11 +124,9 @@ fn tree_rows(node: &FileNode, depth: usize, s: &State, k: &Kit, t: &Tokens, out:
         .label(node.name.clone())
         .on_press(move |s: &mut State| {
             if is_dir {
-                if !s.expanded.remove(&path) {
-                    s.expanded.insert(path.clone());
-                }
+                s.toggle_directory_path(&path);
             } else {
-                s.selected_file = Some(path.clone());
+                s.select_file(path.clone());
             }
         });
 
@@ -235,7 +233,7 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
                 .focusable(true)
                 .role("button")
                 .label(f.path.clone())
-                .on_press(move |s: &mut State| s.selected_file = Some(path.clone()))
+                .on_press(move |s: &mut State| s.select_changed_file(path.clone()))
                 .child(rune::icon(file_icon(&f.path), 13.0).color(t.text_4))
                 .child(
                     text(short_path(&f.path))

@@ -1,0 +1,951 @@
+//! Local operations: workspace persistence, filesystem listing/reading, unified
+//! diff parsing and Git status/diff.
+//!
+//! The integration test includes the source modules directly with `#[path]` so
+//! this task can be tested before `lib.rs` exports them (module declarations in
+//! `lib.rs` are owned by another change).
+
+#[path = "../src/files.rs"]
+mod files;
+#[path = "../src/git.rs"]
+mod git;
+#[path = "../src/persist.rs"]
+mod persist;
+
+use cdx_contract::WorkspaceId;
+use files::{list_dir, parse_unified_diff, read_file};
+use git::{git_diff, git_status};
+use persist::{Store, WorkspaceRecord, WorkspaceState, normalize_path, workspace_id_for_path};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use tempfile::TempDir;
+
+fn tempdir() -> TempDir {
+    tempfile::tempdir().expect("create tempdir")
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dirs");
+    }
+    fs::write(path, bytes).expect("write file");
+}
+
+fn write_text(path: &Path, text: &str) {
+    write(path, text.as_bytes());
+}
+
+fn canonical(path: &Path) -> String {
+    fs::canonicalize(path)
+        .expect("canonicalize path")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn path_str(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).expect("create symlink");
+}
+
+fn git_output(dir: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("spawn git")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = git_output(dir, args);
+    assert!(
+        output.status.success(),
+        "git {:?} failed: stdout={} stderr={}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn init_repo(dir: &Path) {
+    fs::create_dir_all(dir).expect("create repo dir");
+    git(dir, &["init", "-q"]);
+    git(dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "user.name", "Test User"]);
+}
+
+// ---------------------------------------------------------------------------
+// persist.rs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn normalize_path_expands_home_resolves_symlinks_and_cleans() {
+    let tmp = tempdir();
+    let home = tmp.path().join("home");
+    let project = home.join("project");
+    fs::create_dir_all(&project).expect("create project");
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&project, &alias);
+
+    assert_eq!(normalize_path("~/project", &home), canonical(&project));
+    #[cfg(unix)]
+    assert_eq!(
+        normalize_path(&path_str(&alias), &home),
+        canonical(&project)
+    );
+    assert_eq!(normalize_path("", &home), canonical(&home));
+    assert_eq!(
+        normalize_path("~/project/../project/./", &home),
+        canonical(&project)
+    );
+
+    let missing = normalize_path("~/missing/../nope", &home);
+    assert!(Path::new(&missing).is_absolute());
+    assert!(!missing.split('/').any(|part| part == ".."));
+    assert_eq!(
+        workspace_id_for_path("/some/path"),
+        WorkspaceId::new("/some/path")
+    );
+}
+
+#[test]
+fn loads_v2_workspaces_dedups_symlinks_filters_hidden_and_partitions_pinned() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let one = home.join("one");
+    let two = home.join("two");
+    fs::create_dir_all(&one).expect("create one");
+    fs::create_dir_all(&two).expect("create two");
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&one, &alias);
+
+    let alias_path = {
+        #[cfg(unix)]
+        {
+            path_str(&alias)
+        }
+        #[cfg(not(unix))]
+        {
+            path_str(&one)
+        }
+    };
+    let raw = json!({
+        "version": 2,
+        "workspaces": [
+            {"path": path_str(&one), "addedAt": 100, "pinned": false, "pinnedAt": 0},
+            {"path": alias_path, "addedAt": 150, "pinned": false, "pinnedAt": 0},
+            {"path": path_str(&two), "addedAt": 200, "pinned": true, "pinnedAt": 250},
+            {"path": "   ", "addedAt": 1, "pinned": true, "pinnedAt": 2}
+        ],
+        "hidden": [path_str(&one), alias_path, "", path_str(&two), path_str(&two)]
+    });
+    write_text(
+        &state_dir.join("workspaces.json"),
+        &serde_json::to_string_pretty(&raw).unwrap(),
+    );
+
+    let store = Store::new(&state_dir, &home);
+    let loaded = store.load_workspaces();
+
+    assert_eq!(loaded.version, 2);
+    assert_eq!(
+        loaded.workspaces.len(),
+        2,
+        "symlink duplicate should collapse"
+    );
+    assert_eq!(loaded.workspaces[0].path, canonical(&two));
+    assert!(loaded.workspaces[0].pinned);
+    assert_eq!(loaded.workspaces[0].pinned_at, 250);
+    assert_eq!(loaded.workspaces[1].path, canonical(&one));
+    assert!(!loaded.workspaces[1].pinned);
+    assert_eq!(loaded.workspaces[1].added_at, 100);
+    assert_eq!(
+        loaded.hidden,
+        vec![canonical(&one), canonical(&two)],
+        "hidden entries should be normalized, de-duplicated and blank-free"
+    );
+
+    store.save_workspaces(&loaded).expect("save workspaces");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(state_dir.join("workspaces.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["workspaces"].as_array().unwrap().len(), 2);
+    assert_eq!(saved["workspaces"][0]["path"], canonical(&two));
+    assert_eq!(saved["workspaces"][0]["pinned"], true);
+    assert_eq!(saved["workspaces"][0]["pinnedAt"], 250);
+    assert_eq!(saved["hidden"], json!([canonical(&one), canonical(&two)]));
+    assert_eq!(store.load_workspaces(), loaded);
+}
+
+#[test]
+fn loads_go_workspaces_without_optional_fields() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let one = home.join("one");
+    fs::create_dir_all(&one).unwrap();
+    let raw = json!({
+        "version": 2,
+        "workspaces": [{"path": path_str(&one), "addedAt": 123}],
+        "hidden": []
+    });
+    write_text(
+        &state_dir.join("workspaces.json"),
+        &serde_json::to_string(&raw).unwrap(),
+    );
+
+    let loaded = Store::new(&state_dir, &home).load_workspaces();
+    assert_eq!(loaded.workspaces.len(), 1);
+    assert_eq!(loaded.workspaces[0].added_at, 123);
+    assert!(!loaded.workspaces[0].pinned);
+    assert_eq!(loaded.workspaces[0].pinned_at, 0);
+}
+
+#[test]
+fn bad_json_falls_back_and_names_sidecar_roundtrips() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    write_text(&state_dir.join("workspaces.json"), "{ broken");
+    write_text(&state_dir.join("rune-state.json"), "definitely not json");
+
+    let store = Store::new(&state_dir, tmp.path());
+    let loaded = store.load_workspaces();
+    assert_eq!(loaded, WorkspaceState::default());
+    assert_eq!(loaded.version, 2);
+    assert!(loaded.workspaces.is_empty());
+    assert!(loaded.hidden.is_empty());
+    assert!(store.load_names().is_empty());
+
+    let mut names = HashMap::new();
+    names.insert("/abs/project".to_string(), "我的项目".to_string());
+    store.save_names(&names).expect("save names");
+
+    assert_eq!(store.load_names(), names);
+    let raw: Value =
+        serde_json::from_slice(&fs::read(state_dir.join("rune-state.json")).unwrap()).unwrap();
+    assert_eq!(raw["version"], 1);
+    assert_eq!(raw["workspaceNames"]["/abs/project"], "我的项目");
+    assert_eq!(
+        fs::read_to_string(state_dir.join("workspaces.json")).unwrap(),
+        "{ broken",
+        "saving names must not touch the Go workspaces file"
+    );
+
+    write_text(
+        &state_dir.join("workspaces.json"),
+        r#"{"version":2,"workspaces":{},"hidden":[]}"#,
+    );
+    assert_eq!(store.load_workspaces(), WorkspaceState::default());
+
+    store
+        .save_workspaces(&WorkspaceState::default())
+        .expect("save empty workspaces");
+    assert_eq!(
+        store.load_names(),
+        names,
+        "saving workspaces must not touch names"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_is_atomic_private_and_leaves_no_temp_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("nested").join("state");
+    let home = tmp.path().join("home");
+    let store = Store::new(&state_dir, &home);
+
+    let first = WorkspaceState {
+        version: 2,
+        workspaces: vec![WorkspaceRecord {
+            path: "/first".into(),
+            added_at: 1,
+            pinned: false,
+            pinned_at: 0,
+        }],
+        hidden: vec!["/hidden".into()],
+    };
+    store.save_workspaces(&first).unwrap();
+
+    assert_eq!(
+        fs::metadata(&state_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(state_dir.join("workspaces.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let leftovers: Vec<String> = fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+
+    store
+        .save_names(&HashMap::from([(
+            "/first".to_string(),
+            "First".to_string(),
+        )]))
+        .unwrap();
+    assert_eq!(
+        fs::metadata(state_dir.join("rune-state.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    let second = WorkspaceState {
+        version: 2,
+        workspaces: vec![WorkspaceRecord {
+            pinned: true,
+            pinned_at: 3,
+            ..WorkspaceRecord::new("/second", 2)
+        }],
+        hidden: vec![],
+    };
+    store.save_workspaces(&second).unwrap();
+    assert_eq!(store.load_workspaces(), second);
+    let leftovers: Vec<String> = fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+}
+
+// ---------------------------------------------------------------------------
+// files.rs — list_dir
+// ---------------------------------------------------------------------------
+
+#[test]
+fn list_dir_is_lazy_sorted_and_skips_vcs_and_ds_store() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("alpha")).unwrap();
+    write_text(&root.join("alpha/nested.txt"), "nested\n");
+    fs::create_dir_all(root.join(".hidden_dir")).unwrap();
+    write_text(&root.join(".hidden_dir/hidden.txt"), "hidden\n");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    write_text(&root.join(".git/config"), "[core]\n");
+    write_text(&root.join(".DS_Store"), "junk");
+    write_text(&root.join(".hidden.txt"), "hidden\n");
+    write_text(&root.join("Beta.txt"), "beta\n");
+    write_text(&root.join("alpha.txt"), "alpha\n");
+    write_text(&root.join("Zed.txt"), "zed\n");
+
+    let node = list_dir(&path_str(root), "").expect("list root");
+    assert!(node.is_dir);
+    assert_eq!(node.path, canonical(root));
+    assert_eq!(
+        node.name,
+        fs::canonicalize(root)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    );
+    let names: Vec<&str> = node
+        .children
+        .iter()
+        .map(|child| child.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "alpha",
+            ".hidden_dir",
+            "alpha.txt",
+            "Beta.txt",
+            "Zed.txt",
+            ".hidden.txt"
+        ]
+    );
+    for child in &node.children {
+        assert_eq!(
+            PathBuf::from(&child.path),
+            Path::new(&node.path).join(&child.name)
+        );
+        assert!(Path::new(&child.path).is_absolute());
+        if child.is_dir {
+            assert!(child.children.is_empty(), "children must be loaded lazily");
+        }
+    }
+
+    let alpha = list_dir(&path_str(root), "alpha").expect("list alpha");
+    assert_eq!(alpha.name, "alpha");
+    assert_eq!(
+        alpha.path,
+        Path::new(&node.path).join("alpha").to_string_lossy()
+    );
+    assert_eq!(alpha.children.len(), 1);
+    assert_eq!(alpha.children[0].name, "nested.txt");
+    assert_eq!(
+        alpha.children[0].path,
+        Path::new(&node.path)
+            .join("alpha/nested.txt")
+            .to_string_lossy()
+    );
+}
+
+#[test]
+fn list_dir_rejects_escapes_and_non_directories() {
+    let tmp = tempdir();
+    let root = tmp.path().join("root");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    write_text(&tmp.path().join("outside.txt"), "outside\n");
+    let file = root.join("file.txt");
+    write_text(&file, "file\n");
+
+    assert!(list_dir(&path_str(&root), "..").is_err());
+    assert!(list_dir(&path_str(&root), "sub/../..").is_err());
+    assert!(list_dir(&path_str(&root), "/etc").is_err());
+    assert!(list_dir(&path_str(&root), "missing").is_err());
+    assert!(list_dir(&path_str(&file), "").is_err());
+    assert!(list_dir(&path_str(&tmp.path().join("no-root")), "").is_err());
+
+    #[cfg(unix)]
+    {
+        let outside_dir = tmp.path().join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        write_text(&outside_dir.join("secret.txt"), "secret\n");
+        symlink(&outside_dir, &root.join("escape"));
+        symlink(&tmp.path().join("outside.txt"), &root.join("escape.txt"));
+        let listed = list_dir(&path_str(&root), "").expect("list root");
+        assert!(
+            listed
+                .children
+                .iter()
+                .all(|c| c.name != "escape" && c.name != "escape.txt"),
+            "symlink escapes must not be listed: {:?}",
+            listed.children.iter().map(|c| &c.name).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn list_dir_gitignore_filter_is_best_effort() {
+    let tmp = tempdir();
+    init_repo(tmp.path());
+    write_text(&tmp.path().join(".gitignore"), "ignored.txt\nsecret/\n");
+    write_text(&tmp.path().join("ignored.txt"), "ignored\n");
+    write_text(&tmp.path().join("secret/inside.txt"), "inside\n");
+    write_text(&tmp.path().join("keep.txt"), "keep\n");
+
+    let listed = list_dir(&path_str(tmp.path()), "").expect("list repo root");
+    let names: Vec<&str> = listed.children.iter().map(|c| c.name.as_str()).collect();
+    assert!(names.contains(&".gitignore"), "{names:?}");
+    assert!(names.contains(&"keep.txt"), "{names:?}");
+    assert!(!names.contains(&"ignored.txt"), "{names:?}");
+    assert!(!names.contains(&"secret"), "{names:?}");
+    assert!(!names.contains(&".git"), "{names:?}");
+}
+
+#[test]
+fn list_dir_caps_a_directory_at_2000_entries() {
+    let tmp = tempdir();
+    for i in 0..2005 {
+        write_text(&tmp.path().join(format!("f{i:04}.txt")), "x");
+    }
+    let listed = list_dir(&path_str(tmp.path()), "").expect("list many files");
+    assert_eq!(listed.children.len(), 2000);
+    assert_eq!(listed.children.first().unwrap().name, "f0000.txt");
+    assert_eq!(listed.children.last().unwrap().name, "f1999.txt");
+}
+
+// ---------------------------------------------------------------------------
+// files.rs — read_file
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_file_reads_text_and_flags_binary() {
+    let tmp = tempdir();
+    let root = tmp.path().join("root");
+    fs::create_dir_all(&root).unwrap();
+    let notes = root.join("notes.txt");
+    write_text(&notes, "hello\n");
+    let binary = root.join("blob.bin");
+    write(&binary, &[0x00, 0x01, 0xff]);
+    let invalid = root.join("invalid.txt");
+    write(&invalid, &[0xff, 0xfe, 0xfd]);
+
+    let by_abs = read_file(&path_str(&root), &path_str(&notes)).expect("read abs");
+    assert_eq!(by_abs.path, canonical(&notes));
+    assert_eq!(by_abs.content.as_deref(), Some("hello\n"));
+    assert!(!by_abs.binary);
+    assert_eq!(by_abs.size, 6);
+
+    let by_rel = read_file(&path_str(&root), "notes.txt").expect("read rel");
+    assert_eq!(by_rel, by_abs);
+
+    let bin = read_file(&path_str(&root), &path_str(&binary)).expect("read binary");
+    assert!(bin.binary);
+    assert_eq!(bin.content, None);
+    assert_eq!(bin.size, 3);
+
+    let invalid_utf8 = read_file(&path_str(&root), "invalid.txt").expect("read invalid utf8");
+    assert!(invalid_utf8.binary);
+    assert_eq!(invalid_utf8.content, None);
+    assert_eq!(invalid_utf8.size, 3);
+}
+
+#[test]
+fn read_file_enforces_size_limit_and_workspace_root() {
+    let tmp = tempdir();
+    let root = tmp.path().join("root");
+    fs::create_dir_all(&root).unwrap();
+    let outside = tmp.path().join("outside.txt");
+    write_text(&outside, "outside\n");
+    let big = root.join("big.txt");
+    let limit = 2 * 1024 * 1024;
+    write(&big, &vec![b'a'; limit + 1]);
+
+    let err = read_file(&path_str(&root), &path_str(&big)).expect_err("too large");
+    assert!(
+        err.contains("2 MiB") || err.contains("2MB"),
+        "unexpected error: {err}"
+    );
+
+    let limit_file = root.join("limit.txt");
+    write(&limit_file, &vec![b'a'; limit]);
+    let at_limit = read_file(&path_str(&root), "limit.txt").expect("exactly 2 MiB is allowed");
+    assert_eq!(at_limit.size, limit as u64);
+    assert!(!at_limit.binary);
+    assert_eq!(
+        at_limit.content.as_ref().map(|text| text.len()),
+        Some(limit)
+    );
+    assert!(read_file(&path_str(&root), "../outside.txt").is_err());
+    assert!(read_file(&path_str(&root), &path_str(&outside)).is_err());
+    assert!(read_file(&path_str(&root), &path_str(&root)).is_err());
+    assert!(read_file(&path_str(&root), "").is_err());
+    assert!(read_file(&path_str(&root), "bad\0path").is_err());
+    assert!(read_file(&path_str(&root), "missing.txt").is_err());
+
+    #[cfg(unix)]
+    {
+        symlink(&outside, &root.join("link.txt"));
+        let linked = root.join("link.txt");
+        assert!(read_file(&path_str(&root), &path_str(&linked)).is_err());
+        let inside_dir = root.join("dir");
+        fs::create_dir_all(&inside_dir).unwrap();
+        write_text(&inside_dir.join("ok.txt"), "ok\n");
+        symlink(&inside_dir, &root.join("dir-link"));
+        // A symlink that stays inside the workspace is allowed.
+        let ok = read_file(&path_str(&root), "dir-link/ok.txt").expect("inside symlink");
+        assert_eq!(ok.content.as_deref(), Some("ok\n"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// files.rs — parse_unified_diff
+// ---------------------------------------------------------------------------
+
+#[test]
+fn parse_unified_diff_tracks_hunks_line_numbers_and_counts() {
+    let diff = "\
+diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,4 +20,5 @@ fn demo() {
+ ctx-start
+-del-a
+-del-b
++add-a
++add-b
++add-c
+ ctx-end
+@@ -40,2 +50,2 @@
+-remove
++insert
+ shared
+";
+    let parsed = parse_unified_diff("src/lib.rs", diff);
+    assert_eq!(parsed.path, "src/lib.rs");
+    assert_eq!(parsed.added, 4);
+    assert_eq!(parsed.removed, 3);
+    assert!(!parsed.binary);
+    assert_eq!(parsed.hunks.len(), 2);
+
+    let first = &parsed.hunks[0];
+    assert_eq!(first.header, "@@ -10,4 +20,5 @@ fn demo() {");
+    let kinds: Vec<(files::DiffLineKind, Option<u32>, Option<u32>, &str)> = first
+        .lines
+        .iter()
+        .map(|line| (line.kind, line.old_line, line.new_line, line.text.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (files::DiffLineKind::Ctx, Some(10), Some(20), "ctx-start"),
+            (files::DiffLineKind::Del, Some(11), None, "del-a"),
+            (files::DiffLineKind::Del, Some(12), None, "del-b"),
+            (files::DiffLineKind::Add, None, Some(21), "add-a"),
+            (files::DiffLineKind::Add, None, Some(22), "add-b"),
+            (files::DiffLineKind::Add, None, Some(23), "add-c"),
+            (files::DiffLineKind::Ctx, Some(13), Some(24), "ctx-end"),
+        ]
+    );
+
+    let second = &parsed.hunks[1];
+    assert_eq!(second.header, "@@ -40,2 +50,2 @@");
+    assert_eq!(second.lines.len(), 3);
+    assert_eq!(
+        (
+            second.lines[0].kind,
+            second.lines[0].old_line,
+            second.lines[0].new_line
+        ),
+        (files::DiffLineKind::Del, Some(40), None)
+    );
+    assert_eq!(
+        (
+            second.lines[1].kind,
+            second.lines[1].old_line,
+            second.lines[1].new_line
+        ),
+        (files::DiffLineKind::Add, None, Some(50))
+    );
+    assert_eq!(
+        (
+            second.lines[2].kind,
+            second.lines[2].old_line,
+            second.lines[2].new_line
+        ),
+        (files::DiffLineKind::Ctx, Some(41), Some(51))
+    );
+}
+
+#[test]
+fn parse_unified_diff_handles_omitted_counts_and_no_newline_markers() {
+    let diff = "\
+@@ -1 +1 @@
+-old
+\\ No newline at end of file
++new
+\\ No newline at end of file
+";
+    let parsed = parse_unified_diff("a.txt", diff);
+    assert_eq!(parsed.added, 1);
+    assert_eq!(parsed.removed, 1);
+    assert!(!parsed.binary);
+    assert_eq!(parsed.hunks.len(), 1);
+    assert_eq!(parsed.hunks[0].header, "@@ -1 +1 @@");
+    assert_eq!(parsed.hunks[0].lines.len(), 2);
+    assert_eq!(parsed.hunks[0].lines[0].kind, files::DiffLineKind::Del);
+    assert_eq!(parsed.hunks[0].lines[0].old_line, Some(1));
+    assert_eq!(parsed.hunks[0].lines[1].kind, files::DiffLineKind::Add);
+    assert_eq!(parsed.hunks[0].lines[1].new_line, Some(1));
+}
+
+#[test]
+fn parse_unified_diff_detects_binary_and_empty_diffs() {
+    let binary = "\
+diff --git a/img.png b/img.png
+index 1111111..2222222 100644
+Binary files a/img.png and b/img.png differ
+";
+    let parsed = parse_unified_diff("img.png", binary);
+    assert!(parsed.binary);
+    assert_eq!(parsed.added, 0);
+    assert_eq!(parsed.removed, 0);
+    assert!(parsed.hunks.is_empty());
+
+    let git_binary = "diff --git a/x b/x\nGIT binary patch\nliteral 0\n";
+    assert!(parse_unified_diff("x", git_binary).binary);
+
+    let singular = "diff --git a/x b/x\nBinary file x differs\n";
+    assert!(parse_unified_diff("x", singular).binary);
+
+    let nul = parse_unified_diff("nul.txt", "diff --git a/nul.txt b/nul.txt\n+abc\0def\n");
+    assert!(nul.binary);
+    assert_eq!((nul.added, nul.removed), (0, 0));
+    assert!(nul.hunks.is_empty());
+
+    let empty = parse_unified_diff("empty.txt", "");
+    assert!(!empty.binary);
+    assert_eq!(empty.added, 0);
+    assert_eq!(empty.removed, 0);
+    assert!(empty.hunks.is_empty());
+
+    let headers_only = "\
+diff --git a/a b/a
+--- a/a
++++ b/a
+";
+    let parsed = parse_unified_diff("a", headers_only);
+    assert_eq!(parsed.added, 0);
+    assert_eq!(parsed.removed, 0);
+    assert!(parsed.hunks.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// git.rs
+// ---------------------------------------------------------------------------
+
+#[test]
+fn git_status_reports_non_repo_branch_dirty_and_detached_head() {
+    let tmp = tempdir();
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    assert_eq!(git_status(&path_str(&plain)).unwrap(), None);
+    assert!(git_status(&path_str(&tmp.path().join("missing"))).is_err());
+
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join("a.txt"), "one\n");
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    let status = git_status(&path_str(&repo)).unwrap().expect("repo status");
+    assert_eq!(status.branch, "main");
+    assert!(!status.dirty);
+    assert_eq!((status.ahead, status.behind), (0, 0));
+
+    write_text(&repo.join("a.txt"), "changed\n");
+    let dirty = git_status(&path_str(&repo)).unwrap().unwrap();
+    assert!(dirty.dirty);
+    assert_eq!(dirty.branch, "main");
+
+    git(&repo, &["checkout", "-q", "--", "a.txt"]);
+    assert!(!git_status(&path_str(&repo)).unwrap().unwrap().dirty);
+
+    git(&repo, &["checkout", "-q", "--detach", "HEAD"]);
+    let detached = git_status(&path_str(&repo)).unwrap().unwrap();
+    assert_eq!(detached.branch, "HEAD");
+    assert!(!detached.dirty);
+}
+
+#[test]
+fn git_status_counts_ahead_and_behind_against_upstream() {
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    let remote = tmp.path().join("remote.git");
+    let other = tmp.path().join("other");
+    init_repo(&repo);
+    write_text(&repo.join("a.txt"), "one\n");
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "init"]);
+    git(
+        &tmp.path().join("."),
+        &["init", "-q", "--bare", &path_str(&remote)],
+    );
+    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(&repo, &["remote", "add", "origin", &path_str(&remote)]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+
+    let status = git_status(&path_str(&repo)).unwrap().unwrap();
+    assert_eq!((status.ahead, status.behind), (0, 0));
+
+    write_text(&repo.join("local.txt"), "local\n");
+    git(&repo, &["add", "local.txt"]);
+    git(&repo, &["commit", "-qm", "local"]);
+    let status = git_status(&path_str(&repo)).unwrap().unwrap();
+    assert_eq!((status.ahead, status.behind), (1, 0));
+
+    git(
+        &tmp.path().join("."),
+        &["clone", "-q", &path_str(&remote), &path_str(&other)],
+    );
+    git(&other, &["config", "user.email", "other@example.com"]);
+    git(&other, &["config", "user.name", "Other"]);
+    write_text(&other.join("remote.txt"), "remote\n");
+    git(&other, &["add", "remote.txt"]);
+    git(&other, &["commit", "-qm", "remote"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+
+    git(&repo, &["fetch", "-q", "origin"]);
+    let status = git_status(&path_str(&repo)).unwrap().unwrap();
+    assert_eq!((status.ahead, status.behind), (1, 1));
+}
+
+#[test]
+fn git_diff_handles_tracked_staged_untracked_binary_and_clean_files() {
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join("tracked.txt"), "one\ntwo\n");
+    write_text(&repo.join("clean.txt"), "same\n");
+    write(&repo.join("bin.dat"), &[0, 1, 2, 3]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    write_text(&repo.join("tracked.txt"), "one\nTWO\n");
+    let diff = git_diff(&path_str(&repo), "tracked.txt").unwrap();
+    assert_eq!(diff.path, "tracked.txt");
+    assert_eq!((diff.added, diff.removed), (1, 1));
+    assert!(!diff.binary);
+    assert_eq!(diff.hunks.len(), 1);
+    assert_eq!(diff.hunks[0].lines.len(), 3);
+    assert_eq!(diff.hunks[0].lines[1].kind, files::DiffLineKind::Del);
+    assert_eq!(diff.hunks[0].lines[1].text, "two");
+    assert_eq!(diff.hunks[0].lines[2].kind, files::DiffLineKind::Add);
+    assert_eq!(diff.hunks[0].lines[2].text, "TWO");
+
+    let absolute = path_str(&repo.join("tracked.txt"));
+    let from_abs = git_diff(&path_str(&repo), &absolute).unwrap();
+    assert_eq!(
+        from_abs, diff,
+        "absolute path should be stripped to workspace-relative"
+    );
+
+    git(&repo, &["add", "tracked.txt"]);
+    let staged = git_diff(&path_str(&repo), "tracked.txt").unwrap();
+    assert_eq!(staged, diff, "staged changes should still be visible");
+
+    write_text(&repo.join("newstaged.txt"), "brand new\n");
+    git(&repo, &["add", "newstaged.txt"]);
+    let staged_new = git_diff(&path_str(&repo), "newstaged.txt").unwrap();
+    assert_eq!(staged_new.path, "newstaged.txt");
+    assert_eq!((staged_new.added, staged_new.removed), (1, 0));
+    assert!(!staged_new.binary);
+    assert_eq!(staged_new.hunks.len(), 1);
+    assert_eq!(staged_new.hunks[0].lines[0].kind, files::DiffLineKind::Add);
+    assert_eq!(staged_new.hunks[0].lines[0].text, "brand new");
+
+    write_text(&repo.join("untracked.txt"), "hello\nworld\n");
+    let untracked = git_diff(&path_str(&repo), "untracked.txt").unwrap();
+    assert_eq!(untracked.path, "untracked.txt");
+    assert_eq!((untracked.added, untracked.removed), (2, 0));
+    assert!(!untracked.binary);
+    assert_eq!(untracked.hunks.len(), 1);
+    assert_eq!(untracked.hunks[0].lines.len(), 2);
+    assert_eq!(untracked.hunks[0].lines[0].kind, files::DiffLineKind::Add);
+    assert_eq!(untracked.hunks[0].lines[0].new_line, Some(1));
+    assert_eq!(untracked.hunks[0].lines[0].text, "hello");
+    assert_eq!(untracked.hunks[0].lines[1].new_line, Some(2));
+    assert_eq!(untracked.hunks[0].lines[1].text, "world");
+
+    write(&repo.join("blob.bin"), &[0, 1, 2]);
+    let untracked_bin = git_diff(&path_str(&repo), "blob.bin").unwrap();
+    assert!(untracked_bin.binary);
+    assert_eq!((untracked_bin.added, untracked_bin.removed), (0, 0));
+    assert!(untracked_bin.hunks.is_empty());
+
+    let clean = git_diff(&path_str(&repo), "clean.txt").unwrap();
+    assert_eq!(clean.path, "clean.txt");
+    assert_eq!((clean.added, clean.removed), (0, 0));
+    assert!(!clean.binary);
+    assert!(clean.hunks.is_empty());
+
+    write(&repo.join("bin.dat"), &[0, 1, 2, 4]);
+    let tracked_bin = git_diff(&path_str(&repo), "bin.dat").unwrap();
+    assert!(tracked_bin.binary);
+    assert_eq!((tracked_bin.added, tracked_bin.removed), (0, 0));
+    assert!(tracked_bin.hunks.is_empty());
+
+    fs::remove_file(repo.join("clean.txt")).unwrap();
+    let deleted = git_diff(&path_str(&repo), "clean.txt").unwrap();
+    assert_eq!((deleted.added, deleted.removed), (0, 1));
+    assert!(!deleted.binary);
+    assert_eq!(deleted.hunks.len(), 1);
+    assert_eq!(deleted.hunks[0].lines[0].kind, files::DiffLineKind::Del);
+
+    write_text(&repo.join("-dash.txt"), "dash\n");
+    let dash = git_diff(&path_str(&repo), "-dash.txt").unwrap();
+    assert_eq!((dash.added, dash.removed), (1, 0));
+}
+
+#[test]
+fn git_status_and_diff_work_in_a_repo_without_commits() {
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join("first.txt"), "first\nsecond\n");
+    git(&repo, &["add", "first.txt"]);
+
+    let status = git_status(&path_str(&repo))
+        .unwrap()
+        .expect("unborn repo status");
+    assert_eq!(status.branch, "main");
+    assert!(status.dirty);
+    assert_eq!((status.ahead, status.behind), (0, 0));
+
+    let diff = git_diff(&path_str(&repo), "first.txt").unwrap();
+    assert_eq!(diff.path, "first.txt");
+    assert_eq!((diff.added, diff.removed), (2, 0));
+    assert!(!diff.binary);
+    assert_eq!(diff.hunks.len(), 1);
+    assert_eq!(diff.hunks[0].lines[0].text, "first");
+    assert_eq!(diff.hunks[0].lines[1].text, "second");
+}
+
+#[test]
+fn git_diff_synthesizes_ignored_untracked_files_too() {
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join(".gitignore"), "ignored.txt\n");
+    write_text(&repo.join("ignored.txt"), "ignored but readable\n");
+
+    let diff = git_diff(&path_str(&repo), "ignored.txt").unwrap();
+    assert_eq!((diff.added, diff.removed), (1, 0));
+    assert_eq!(diff.hunks.len(), 1);
+    assert_eq!(diff.hunks[0].lines[0].text, "ignored but readable");
+}
+
+#[test]
+fn git_diff_rejects_escapes_and_non_repos() {
+    let tmp = tempdir();
+    let plain = tmp.path().join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    write_text(&plain.join("a.txt"), "a\n");
+    assert!(git_diff(&path_str(&plain), "a.txt").is_err());
+
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join("a.txt"), "a\n");
+    write_text(&repo.join("sub/inside.txt"), "inside\n");
+    git(&repo, &["add", "a.txt", "sub/inside.txt"]);
+    git(&repo, &["commit", "-qm", "init"]);
+
+    let outside = tmp.path().join("outside.txt");
+    write_text(&outside, "outside\n");
+    assert!(git_diff(&path_str(&repo), "../outside.txt").is_err());
+    assert!(git_diff(&path_str(&repo), &path_str(&outside)).is_err());
+    assert!(git_diff(&path_str(&repo), "").is_err());
+    assert!(
+        git_diff(&path_str(&repo), "sub").is_err(),
+        "directories are not files"
+    );
+}
+
+#[test]
+fn git_diff_disables_external_diff_config() {
+    let tmp = tempdir();
+    let repo = tmp.path().join("repo");
+    init_repo(&repo);
+    write_text(&repo.join("a.txt"), "one\n");
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "init"]);
+    git(&repo, &["config", "diff.external", "/usr/bin/false"]);
+    write_text(&repo.join("a.txt"), "two\n");
+
+    let diff = git_diff(&path_str(&repo), "a.txt").expect("external diff must be ignored");
+    assert_eq!((diff.added, diff.removed), (1, 1));
+    assert!(!diff.binary);
+}

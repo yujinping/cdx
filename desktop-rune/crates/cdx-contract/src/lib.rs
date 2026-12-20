@@ -272,6 +272,13 @@ pub enum ConnectionState {
     Disconnected,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInputAnswer {
+    /// Question id from the app-server request.
+    pub id: String,
+    pub answers: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalDecision {
@@ -336,6 +343,7 @@ pub enum Command {
     Interrupt { thread_id: ThreadId },
     RespondApproval { request_id: String, decision: ApprovalDecision },
     RespondUserInput { request_id: String, answer: String },
+    RespondUserInputAnswers { request_id: String, answers: Vec<UserInputAnswer>, skipped: bool },
     SetPermissionMode { thread_id: ThreadId, mode: PermissionMode },
     SetModel { thread_id: ThreadId, model: String },
     GitStatus { workspace_id: WorkspaceId },
@@ -361,6 +369,14 @@ pub enum Event {
     TurnStarted { thread_id: ThreadId, turn_id: TurnId },
     ItemDelta { thread_id: ThreadId, item_id: ItemId, delta: String },
     ItemUpdated { thread_id: ThreadId, item: Item },
+    /// Stable-id replacement for streamed items. Real cores emit this instead of `ItemUpdated`.
+    ItemUpserted { thread_id: ThreadId, turn_id: TurnId, item_id: ItemId, item: Item },
+    ItemRemoved { thread_id: ThreadId, turn_id: TurnId, item_id: ItemId },
+    RequestResolved { request_id: String },
+    FileRead { path: String, content: Option<String>, binary: bool, size: u64 },
+    GitStatusLoaded { workspace_id: WorkspaceId, status: Option<GitStatus> },
+    GitDiffLoaded { workspace_id: WorkspaceId, path: String, diff: FileDiff },
+    ThreadRemoved { id: ThreadId },
     TurnEnded { thread_id: ThreadId, turn_id: TurnId, status: TurnStatus },
     ApprovalRequested { thread_id: ThreadId, request_id: String, command: String },
     UserInputRequested { thread_id: ThreadId, request_id: String, prompt: String },

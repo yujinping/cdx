@@ -39,6 +39,11 @@ fn every_command_roundtrips() {
         Command::Interrupt { thread_id: th.clone() },
         Command::RespondApproval { request_id: "req-1".into(), decision: ApprovalDecision::AllowAlways },
         Command::RespondUserInput { request_id: "req-2".into(), answer: "A".into() },
+        Command::RespondUserInputAnswers {
+            request_id: "req-3".into(),
+            answers: vec![UserInputAnswer { id: "q1".into(), answers: vec!["A".into(), "B".into()] }],
+            skipped: false,
+        },
         Command::SetPermissionMode { thread_id: th.clone(), mode: PermissionMode::WorkspaceWrite },
         Command::SetModel { thread_id: th.clone(), model: "gpt-5".into() },
         Command::GitStatus { workspace_id: ws.clone() },
@@ -79,6 +84,21 @@ fn every_event_roundtrips() {
         Event::TurnStarted { thread_id: th.clone(), turn_id: turn.clone() },
         Event::ItemDelta { thread_id: th.clone(), item_id: ItemId::new("i1"), delta: "…".into() },
         Event::ItemUpdated { thread_id: th.clone(), item: Item::AgentMessage { text: "ok".into() } },
+        Event::ItemUpserted {
+            thread_id: th.clone(),
+            turn_id: turn.clone(),
+            item_id: ItemId::new("item-1"),
+            item: Item::AgentMessage { text: "ok".into() },
+        },
+        Event::ItemRemoved { thread_id: th.clone(), turn_id: turn.clone(), item_id: ItemId::new("item-1") },
+        Event::RequestResolved { request_id: "req-1".into() },
+        Event::FileRead { path: "/tmp/cdx/README.md".into(), content: Some("# CDX".into()), binary: false, size: 5 },
+        Event::GitStatusLoaded {
+            workspace_id: ws.clone(),
+            status: Some(GitStatus { branch: "master".into(), dirty: false, ahead: 0, behind: 0 }),
+        },
+        Event::GitDiffLoaded { workspace_id: ws.clone(), path: "src/lib.rs".into(), diff: sample_file_diff() },
+        Event::ThreadRemoved { id: th.clone() },
         Event::TurnEnded { thread_id: th.clone(), turn_id: turn.clone(), status: TurnStatus::Completed },
         Event::ApprovalRequested { thread_id: th.clone(), request_id: "req-1".into(), command: "cargo test".into() },
         Event::UserInputRequested { thread_id: th.clone(), request_id: "req-2".into(), prompt: "选哪个？".into() },
@@ -170,4 +190,12 @@ pub fn sample_thread() -> Thread {
             ],
         }],
     }
+}
+
+#[test]
+fn legacy_item_updated_still_roundtrips() {
+    roundtrip_event(Event::ItemUpdated {
+        thread_id: ThreadId::new("th-legacy"),
+        item: Item::AgentMessage { text: "legacy".into() },
+    });
 }

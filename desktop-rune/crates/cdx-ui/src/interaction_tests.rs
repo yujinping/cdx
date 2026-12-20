@@ -29,7 +29,7 @@ fn approval_resolved(rt: &Runtime<State>, needle: &str) -> bool {
 }
 
 fn click_approval(key: &str, needle: &str) {
-    let mut rt = runtime(State::new(MockCore::standard(), Scene::Main));
+    let mut rt = runtime(State::new_mock(MockCore::standard(), Scene::Main));
     assert!(rt.find("approval-allow").is_some(), "approval card renders");
     rt.click(key);
     rt.state.pump();
@@ -56,7 +56,7 @@ fn approval_reject_button_resolves_the_card() {
 
 #[test]
 fn composer_sends_and_the_mock_reply_finishes_the_turn() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.state.composer = TextEdit::new("帮我看下右栏");
     rt.frame(0.0);
     rt.click("composer-send");
@@ -79,7 +79,7 @@ fn composer_sends_and_the_mock_reply_finishes_the_turn() {
 
 #[test]
 fn add_workspace_dialog_adds_a_workspace() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     let before = rt.state.snapshot.workspaces.len();
     rt.click("ws-add");
     rt.frame(0.0);
@@ -97,7 +97,7 @@ fn add_workspace_dialog_adds_a_workspace() {
 
 #[test]
 fn command_i_toggles_the_inspector() {
-    let mut state = crate::state::main_state();
+    let mut state = crate::state::test_state();
     let mut tx = Tx::at(0.0);
     assert!(crate::on_key(&mut state, &chord('i'), &mut tx));
     assert!(!state.inspector_open);
@@ -113,7 +113,7 @@ fn command_i_toggles_the_inspector() {
 
 #[test]
 fn command_k_focuses_the_search_box() {
-    let mut state = crate::state::main_state();
+    let mut state = crate::state::test_state();
     let mut tx = Tx::at(0.0);
     assert!(crate::on_key(&mut state, &chord('k'), &mut tx));
     assert!(state.search.focused);
@@ -124,7 +124,7 @@ fn command_k_focuses_the_search_box() {
 
 #[test]
 fn escape_closes_dialog_then_menu() {
-    let mut state = crate::state::main_state();
+    let mut state = crate::state::test_state();
     state.dialog = Some(DialogKind::AddWorkspace);
     state.menu = Some(MenuKind::Model);
     let esc = KeyEvent { key: Key::Escape, mods: Mods::default() };
@@ -141,7 +141,7 @@ fn escape_closes_dialog_then_menu() {
 
 #[test]
 fn poll_schedules_a_wake_and_tick_finishes_the_mock_reply() {
-    let mut state = crate::state::main_state();
+    let mut state = crate::state::test_state();
     state.composer = TextEdit::new("写个测试");
     assert!(state.send_composer());
     state.pump();
@@ -162,7 +162,7 @@ fn poll_schedules_a_wake_and_tick_finishes_the_mock_reply() {
 
 #[test]
 fn responsive_breakpoints_drop_sidebar_then_inspector() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.set_viewport((1280.0, 800.0), 1.0);
     rt.frame(0.0);
     assert!(rt.find("sidebar").is_some());
@@ -197,7 +197,7 @@ fn element_fill(rt: &mut Runtime<State>, key: &str) -> Option<rune::Color> {
 
 #[test]
 fn toolbar_actions_drive_existing_views() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     let selected_fill = crate::theme::tokens(true).layer_2;
 
     assert!(rt.state.inspector_open, "inspector starts open");
@@ -243,7 +243,7 @@ fn toolbar_actions_drive_existing_views() {
 
 #[test]
 fn toolbar_renders_at_all_breakpoints() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     for w in [1280.0f32, 1128.0, 1000.0, 868.0, 700.0] {
         rt.set_viewport((w, 800.0), 1.0);
         rt.frame(0.0);
@@ -277,7 +277,7 @@ fn toolbar_renders_at_all_breakpoints() {
 
 #[test]
 fn titlebar_empty_area_double_click_requests_zoom() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
 
     for key in ["toolbar-titlebar-drag", "sidebar-titlebar-drag", "topbar", "inspector-header"] {
         assert!(rt.find(key).is_some(), "drag region {key} renders");
@@ -319,7 +319,7 @@ fn titlebar_empty_area_double_click_requests_zoom() {
 
 #[test]
 fn topbar_window_drag_keeps_buttons_clickable() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.find("topbar").is_some());
     assert!(rt.find("inspector-toggle").is_some());
     assert!(rt.find("sidebar-toggle").is_some());
@@ -359,7 +359,7 @@ fn topbar_window_drag_keeps_buttons_clickable() {
 
 #[test]
 fn narrow_window_inspector_toolbar_action_shows_toast() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.set_viewport((700.0, 800.0), 1.0);
     rt.frame(0.0);
     assert!(rt.state.inspector_open);
@@ -386,7 +386,7 @@ fn chrome_uses_native_traffic_light_placement() {
 
 #[test]
 fn topbar_left_toggle_hides_and_restores_the_left_pane() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.state.sidebar_open, "the sidebar starts open");
     assert!(rt.find("sidebar").is_some());
     assert!(rt.find("sidebar-toggle").is_some());
@@ -406,7 +406,7 @@ fn topbar_left_toggle_hides_and_restores_the_left_pane() {
 
 #[test]
 fn left_pane_toggle_respects_the_narrow_rail() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.set_viewport((1000.0, 800.0), 1.0);
     rt.frame(0.0);
     assert!(rt.find("sidebar-rail").is_some());
@@ -423,7 +423,7 @@ fn left_pane_toggle_respects_the_narrow_rail() {
 
 #[test]
 fn toolbar_only_keeps_theme_and_opens_the_sidebar_for_search() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.find("toolbar-theme").is_some());
     assert!(rt.find("toolbar-inspector").is_none(), "the right-pane toggle is not in the toolbar");
 
@@ -436,7 +436,7 @@ fn toolbar_only_keeps_theme_and_opens_the_sidebar_for_search() {
 
 #[test]
 fn command_k_reopens_a_collapsed_sidebar() {
-    let mut state = crate::state::main_state();
+    let mut state = crate::state::test_state();
     state.sidebar_open = false;
     let mut tx = Tx::at(0.0);
     assert!(crate::on_key(&mut state, &chord('k'), &mut tx));
@@ -455,7 +455,7 @@ fn element_rect(rt: &mut Runtime<State>, key: &str) -> Option<[f32; 4]> {
 
 #[test]
 fn toolbar_divider_starts_below_the_titlebar() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.set_viewport((1280.0, 800.0), 1.0);
     rt.frame(0.0);
     let divider = element_rect(&mut rt, "toolbar-divider").expect("toolbar divider renders");
@@ -477,7 +477,7 @@ fn toolbar_divider_starts_below_the_titlebar() {
 
 #[test]
 fn left_footer_dividers_share_the_same_height() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.set_viewport((1280.0, 800.0), 1.0);
     rt.frame(0.0);
     let toolbar_line =
@@ -494,7 +494,7 @@ fn left_footer_dividers_share_the_same_height() {
 
 #[test]
 fn theme_switch_lives_only_in_the_toolbar() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.find("toolbar-theme").is_some(), "the toolbar keeps the theme toggle");
     assert!(rt.find("theme-btn").is_none(), "the topbar theme button is gone");
     assert!(rt.find("theme-toggle").is_none(), "the sidebar footer text toggle is gone");
@@ -511,7 +511,7 @@ fn theme_switch_lives_only_in_the_toolbar() {
 
 #[test]
 fn topbar_more_moves_into_the_inspector_header() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.find("menu-btn").is_none(), "the topbar no longer has the ... button");
     assert!(rt.find("inspector-close").is_none(), "the inspector header has no × button");
     let menu = rt.find("inspector-menu").expect("the ... button lives in the inspector header");
@@ -534,7 +534,7 @@ fn topbar_more_moves_into_the_inspector_header() {
 
 #[test]
 fn drawer_toggles_show_their_state() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     let selected_fill = crate::theme::tokens(true).layer_2;
     assert!(rt.state.sidebar_open);
     assert_eq!(
@@ -591,7 +591,7 @@ fn app_icon_asset_is_a_valid_icns() {
 
 #[test]
 fn toolbar_divider_cap_matches_the_sidebar_in_light_mode() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.state.theme_override = Some(false);
     rt.invalidate();
     rt.frame(0.0);
@@ -606,7 +606,7 @@ fn toolbar_divider_cap_matches_the_sidebar_in_light_mode() {
 
 #[test]
 fn sidebar_resizer_drags_and_clamps() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert_eq!(rt.state.sidebar_width, 264.0);
 
     let (x, y) = rt.find("sidebar-resizer").expect("sidebar resizer renders at 1280px");
@@ -640,7 +640,7 @@ fn sidebar_resizer_drags_and_clamps() {
 
 #[test]
 fn inspector_resizer_drags_and_clamps() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert_eq!(rt.state.inspector_width, 304.0);
 
     let (x, y) = rt.find("inspector-resizer").expect("inspector resizer renders at 1280px");
@@ -677,7 +677,7 @@ fn inspector_resizer_drags_and_clamps() {
 
 #[test]
 fn resizers_follow_pane_visibility() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     assert!(rt.find("sidebar-resizer").is_some());
     assert!(rt.find("inspector-resizer").is_some());
 
@@ -708,7 +708,7 @@ fn resizers_follow_pane_visibility() {
 
 #[test]
 fn resizer_double_click_resets_default_width() {
-    let mut rt = runtime(crate::state::main_state());
+    let mut rt = runtime(crate::state::test_state());
     rt.state.sidebar_width = 330.0;
     rt.state.inspector_width = 400.0;
     rt.invalidate();
@@ -738,7 +738,7 @@ fn resizer_double_click_resets_default_width() {
 #[test]
 fn first_theme_click_switches_from_the_system_theme() {
     let mut dark_rt = Runtime::new(
-        crate::state::main_state(),
+        crate::state::test_state(),
         view,
         (1280.0, 800.0),
         Env::new(true, 1.0),
@@ -755,7 +755,7 @@ fn first_theme_click_switches_from_the_system_theme() {
     assert_eq!(dark_rt.state.theme_override, Some(true));
 
     let mut light_rt = Runtime::new(
-        crate::state::main_state(),
+        crate::state::test_state(),
         view,
         (1280.0, 800.0),
         Env::new(false, 1.0),

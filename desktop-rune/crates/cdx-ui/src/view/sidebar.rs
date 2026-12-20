@@ -31,7 +31,7 @@ pub fn rail(s: &State, k: &Kit, t: &Tokens) -> El {
                 .center()
                 .fill(if selected { t.layer_2 } else { hue })
                 .hover(t.hover)
-                .on_press(move |s: &mut State| s.active_ws = Some(id.clone()))
+                .on_press(move |s: &mut State| s.select_workspace(id.clone()))
                 .child(text(initial).font(k.ty.small_medium).color(t.text_1)),
         );
     }
@@ -164,7 +164,7 @@ fn workspace_group<'a>(
         .focusable(true)
         .role("button")
         .label(format!("工作区 {}", ws.name))
-        .on_press(move |s: &mut State| s.active_ws = Some(ws_id.clone()))
+        .on_press(move |s: &mut State| s.select_workspace(ws_id.clone()))
         .child(rune::icon(&glyphs::CHEVRON_DOWN, 12.0).color(t.text_4))
         .child(
             text(ws.name.clone())

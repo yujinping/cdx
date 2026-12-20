@@ -24,7 +24,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
         Scene::Loading => loading_state(k, t),
         Scene::Error => error_state(k, t),
         _ => match &s.thread {
-            Some(thread) => thread_view(thread, k, t),
+            Some(thread) => thread_view(thread, s, k, t),
             None => no_thread_state(s, k, t),
         },
     };
@@ -32,21 +32,21 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
     viewport.child(col().w_full().items_center().px(24.0).py(20.0).child(content))
 }
 
-fn thread_view(thread: &Thread, k: &Kit, t: &Tokens) -> El {
+fn thread_view(thread: &Thread, s: &State, k: &Kit, t: &Tokens) -> El {
     let mut col0 = col().key("turns").w_full().max_w(760.0).gap(22.0);
     for turn in &thread.turns {
-        col0 = col0.child(turn_view(turn, k, t));
+        col0 = col0.child(turn_view(turn, s, k, t));
     }
     col0
 }
 
-fn turn_view(turn: &Turn, k: &Kit, t: &Tokens) -> El {
+fn turn_view(turn: &Turn, s: &State, k: &Kit, t: &Tokens) -> El {
     let mut c = col().key(format!("turn-{}", turn.id)).w_full().gap(12.0);
     if let Some(user) = &turn.user {
         c = c.child(user_bubble(user, k, t));
     }
     for (i, item) in turn.items.iter().enumerate() {
-        c = c.child(item_view(item, i, k, t));
+        c = c.child(item_view(item, s, i, k, t));
     }
     c
 }
@@ -64,7 +64,7 @@ fn user_bubble(content: &str, k: &Kit, t: &Tokens) -> El {
     )
 }
 
-fn item_view(item: &Item, index: usize, k: &Kit, t: &Tokens) -> El {
+fn item_view(item: &Item, s: &State, index: usize, k: &Kit, t: &Tokens) -> El {
     let key = format!("item-{index}");
     match item {
         Item::UserMessage { text: body, .. } => user_bubble(body, k, t).key(key),
@@ -77,7 +77,9 @@ fn item_view(item: &Item, index: usize, k: &Kit, t: &Tokens) -> El {
             command_card(command, output, *exit, *running, k, t).key(key)
         }
         Item::FileChange { files } => file_change_card(files, k, t).key(key),
-        Item::ApprovalRequest { id, kind, command, detail } => approval_card(id, *kind, command, detail, k, t).key(key),
+        Item::ApprovalRequest { id, kind, command, detail } => {
+            approval_card(id, *kind, command, detail, s.approval_is_pending(id), k, t).key(key)
+        }
         Item::UserInputRequest { id, prompt } => user_input_card(id, prompt, k, t).key(key),
         Item::Error { message } => error_card(message, k, t).key(key),
         _ => el().key(key),
@@ -277,7 +279,15 @@ fn diff_line(line: &DiffLine, k: &Kit, t: &Tokens) -> El {
         )
 }
 
-fn approval_card(id: &str, kind: ApprovalKind, command: &str, detail: &str, k: &Kit, t: &Tokens) -> El {
+fn approval_card(
+    id: &str,
+    kind: ApprovalKind,
+    command: &str,
+    detail: &str,
+    disabled: bool,
+    k: &Kit,
+    t: &Tokens,
+) -> El {
     let title = match kind {
         ApprovalKind::Command => "需要你批准运行命令",
         ApprovalKind::FileChange => "需要你批准修改文件",
@@ -338,6 +348,7 @@ fn approval_card(id: &str, kind: ApprovalKind, command: &str, detail: &str, k: &
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut State| s.respond_approval(&req, ApprovalDecision::Reject))
+                        .disabled(disabled)
                         .build(k)
                         .key("approval-reject"),
                 )
@@ -346,6 +357,7 @@ fn approval_card(id: &str, kind: ApprovalKind, command: &str, detail: &str, k: &
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut State| s.respond_approval(&req2, ApprovalDecision::AllowAlways))
+                        .disabled(disabled)
                         .build(k)
                         .key("approval-always"),
                 )
@@ -354,6 +366,7 @@ fn approval_card(id: &str, kind: ApprovalKind, command: &str, detail: &str, k: &
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Regular)
                         .on_press(move |s: &mut State| s.respond_approval(&req3, ApprovalDecision::Allow))
+                        .disabled(disabled)
                         .build(k)
                         .key("approval-allow"),
                 ),

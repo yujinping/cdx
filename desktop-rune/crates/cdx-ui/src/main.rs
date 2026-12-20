@@ -1,7 +1,7 @@
 //! CDX desktop — native, local-first UI built on Rune.
 //!
-//! `cdx-ui` only reads `cdx-contract` types; all data comes through [`MockCore`] today and the
-//! real core tomorrow.
+//! `cdx-ui` reads `cdx-contract` types through [`cdx_contract::CoreHandle`]. Production launches
+//! the real in-process core; snapshot tooling uses the bundled mock core.
 //!
 //! Daily use: `cargo run --release -p cdx-ui`.
 //! Local iteration: `cargo run --profile fast-dev -p cdx-ui`.
@@ -17,15 +17,22 @@ pub use state::{DialogKind, InspectorTab, MenuKind, Scene, State};
 
 use cdx_contract::{ConnectionState, ThreadStatus};
 use cdx_core::mock::MockCore;
-use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx};
+use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker};
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     view::shell::build(s, cx)
 }
 
 /// Per-frame poll: drain core events and run the mock agent's scripted reply timer.
+fn setup(s: &mut State, waker: Waker) {
+    s.setup(waker);
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.poll_core();
+    if s.has_pending_events() {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
 
     if s.needs_mock_reply() {
         let due = now + 1.4;
@@ -85,7 +92,7 @@ fn scene_loading(s: &mut State) {
 }
 
 fn scene_empty(s: &mut State) {
-    *s = State::new(MockCore::empty(), Scene::Empty);
+    *s = State::new_mock(MockCore::empty(), Scene::Empty);
 }
 
 fn scene_error(s: &mut State) {
@@ -158,14 +165,18 @@ fn chrome() -> Chrome {
 fn main() {
     rune::App::new(AppSpec {
         scenes: SCENES,
+        setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((680.0, 520.0)),
         ..AppSpec::new("CDX", (1280.0, 800.0), state::main_state, view)
     })
     .chrome(chrome())
+    .on_close(|s: &mut State, _| s.shutdown())
     .run();
 }
 
 #[cfg(test)]
 mod interaction_tests;
+#[cfg(test)]
+mod state_tests;
