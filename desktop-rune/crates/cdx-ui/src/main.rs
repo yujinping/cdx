@@ -44,6 +44,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
+        s.sidebar_open = true;
         s.search.focused = true;
         tx.focus("sidebar-search", true);
         return true;
@@ -148,8 +149,13 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     ("waiting", scene_waiting),
 ];
 
+/// Window chrome: full-size content under a transparent titlebar, AppKit's native traffic-light
+/// placement, and explicit `.window_drag()` drag regions.
+fn chrome() -> Chrome {
+    Chrome { full_size_content: true, traffic_lights: None, drag_regions: true }
+}
+
 fn main() {
-    let chrome = Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     rune::App::new(AppSpec {
         scenes: SCENES,
         poll: Some(poll),
@@ -157,7 +163,7 @@ fn main() {
         min_size: Some((680.0, 520.0)),
         ..AppSpec::new("CDX", (1280.0, 800.0), state::main_state, view)
     })
-    .chrome(chrome)
+    .chrome(chrome())
     .run();
 }
 

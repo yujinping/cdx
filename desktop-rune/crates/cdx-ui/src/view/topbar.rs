@@ -3,11 +3,12 @@
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
-use super::widgets::{BRANCH, DOTS, MOON, PANEL_RIGHT, SUN, chip, dot, icon_button, state_dot, status_label};
+use super::shell::MEDIUM;
+use super::widgets::{BRANCH, PANEL_LEFT, PANEL_RIGHT, chip, dot, state_dot, status_label, toggle_icon_button};
 use crate::theme::{Radii, Tokens};
-use crate::{InspectorTab, Scene, State};
+use crate::{Scene, State};
 
-pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
+pub fn build(s: &State, k: &Kit, t: &Tokens, w: f32) -> El {
     let title = s
         .thread
         .as_ref()
@@ -19,8 +20,12 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
 
     let status = s.thread.as_ref().map(|th| th.status).unwrap_or(cdx_contract::ThreadStatus::Idle);
 
-    let mut bar = row().key("topbar").w_full().h(46.0).px(16.0).gap(10.0).center_y();
+    // The bar is a window drag region; buttons and chips inside keep their own presses.
+    let mut bar = row().key("topbar").w_full().h(46.0).px(16.0).gap(10.0).center_y().window_drag();
     bar = bar
+        .child(toggle_icon_button("sidebar-toggle", &PANEL_LEFT, "显示/隐藏左栏", s.sidebar_open, t, |s: &mut State| {
+            s.sidebar_open = !s.sidebar_open;
+        }))
         .child(text(title).font(k.ty.body_medium).color(t.text_1).truncate().shrink().min_w(0.0));
 
     if let Some(thread) = &s.thread {
@@ -65,17 +70,16 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
                 .child(state_dot(status, t))
                 .child(text(status_label(status)).font(k.ty.small).color(t.text_2)),
         )
-        .child(icon_button("inspector-toggle", &PANEL_RIGHT, "显示/隐藏右栏  ⌘I", t, |s: &mut State| {
-            s.inspector_open = !s.inspector_open;
-        }))
-        .child(icon_button("theme-btn", if t.dark { &SUN } else { &MOON }, "切换深浅主题", t, |s: &mut State| {
-            let cur = s.theme_override.unwrap_or(false);
-            s.theme_override = Some(!cur);
-        }))
-        .child(icon_button("menu-btn", &DOTS, "更多", t, |s: &mut State| {
-            s.inspector_tab = InspectorTab::Overview;
-            s.toast = Some("更多菜单（Day 2）".into());
-        }));
+        .child(toggle_icon_button(
+            "inspector-toggle",
+            &PANEL_RIGHT,
+            "显示/隐藏右栏  ⌘I",
+            s.inspector_open && w >= MEDIUM,
+            t,
+            |s: &mut State| {
+                s.inspector_open = !s.inspector_open;
+            },
+        ));
     bar
 }
 

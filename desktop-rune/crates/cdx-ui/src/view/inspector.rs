@@ -5,17 +5,16 @@ use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{Kit, SegmentedControl, glyphs};
 
 use super::timeline::diff_block;
-use super::widgets::{icon_button, status_label};
+use super::widgets::{DOTS, icon_button, status_label};
 use crate::theme::{Radii, Tokens};
 use crate::{InspectorTab, Scene, State};
 
-const WIDTH: f32 = 304.0;
 const ROW_H: f32 = 26.0;
 
-pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
+pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
     let panel = col()
         .key("inspector")
-        .w(WIDTH)
+        .w(width)
         .h_full()
         .min_h(0.0)
         .fill(t.bg_base)
@@ -38,9 +37,11 @@ fn header(_s: &State, k: &Kit, t: &Tokens) -> El {
         .px(14.0)
         .gap(6.0)
         .center_y()
+        .window_drag()
         .child(text("检查器").font(k.ty.small_medium).color(t.text_3).grow(1.0))
-        .child(icon_button("inspector-close", &glyphs::CLOSE, "关闭右栏  ⌘I", t, |s: &mut State| {
-            s.inspector_open = false;
+        .child(icon_button("inspector-menu", &DOTS, "更多", t, |s: &mut State| {
+            s.inspector_tab = InspectorTab::Overview;
+            s.toast = Some("更多菜单（Day 2）".into());
         }))
 }
 

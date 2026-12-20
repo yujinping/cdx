@@ -54,7 +54,12 @@ pub struct State {
     pub scene: Scene,
     /// `None` follows the system appearance; `Some(dark)` pins it.
     pub theme_override: Option<bool>,
+    pub sidebar_open: bool,
     pub inspector_open: bool,
+    /// Left sidebar width in points (dragged via the sidebar resizer).
+    pub sidebar_width: f32,
+    /// Right inspector width in points (dragged via the inspector resizer).
+    pub inspector_width: f32,
     pub inspector_tab: InspectorTab,
     pub dialog: Option<DialogKind>,
     pub dialog_input: TextEdit,
@@ -83,7 +88,10 @@ impl State {
             composer: TextEdit::new(""),
             scene,
             theme_override: None,
+            sidebar_open: true,
             inspector_open: true,
+            sidebar_width: 264.0,
+            inspector_width: 304.0,
             inspector_tab: InspectorTab::Files,
             dialog: None,
             dialog_input: TextEdit::new("~/workspace/yujinping.top/cdx"),

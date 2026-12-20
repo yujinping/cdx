@@ -8,12 +8,11 @@ use super::widgets::{dot, hline, icon_button, state_dot, status_color, status_la
 use crate::theme::{Radii, Tokens};
 use crate::State;
 
-const SIDEBAR_W: f32 = 264.0;
-const RAIL_W: f32 = 56.0;
+pub const RAIL_W: f32 = 56.0;
 const TITLEBAR_H: f32 = 40.0;
 const ROW_H: f32 = 30.0;
 
-/// Narrow-window rail (window < 900 pt): icons only, so the transcript keeps its width.
+/// Narrow-window rail (window < `shell::WIDE`): icons only, so the transcript keeps its width.
 pub fn rail(s: &State, k: &Kit, t: &Tokens) -> El {
     let mut workspaces = col().w_full().gap(6.0).items_center().pt(8.0);
     for ws in &s.snapshot.workspaces {
@@ -42,7 +41,7 @@ pub fn rail(s: &State, k: &Kit, t: &Tokens) -> El {
         .h_full()
         .fill(t.bg_sidebar)
         .items_center()
-        .child(el().h(TITLEBAR_H))
+        .child(el().key("rail-titlebar-drag").w_full().h(TITLEBAR_H).window_drag())
         .child(icon_button("rail-add", &glyphs::PLUS, "添加工作区", t, |s: &mut State| s.dialog = Some(crate::DialogKind::AddWorkspace)))
         .child(icon_button("rail-search", &glyphs::SEARCH, "搜索会话", t, |s: &mut State| s.search.focused = true))
         .child(el().h(8.0))
@@ -56,7 +55,7 @@ fn hue_of(id: &str) -> rune::Color {
     rune::oklch(0.55, 0.10, hues[(sum as usize) % hues.len()])
 }
 
-pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
+pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32) -> El {
     let q = s.search.text.trim().to_lowercase();
     let matches = |t0: &ThreadSummary| q.is_empty() || t0.title.to_lowercase().contains(&q);
 
@@ -83,10 +82,10 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
 
     col()
         .key("sidebar")
-        .w(SIDEBAR_W)
+        .w(width)
         .h_full()
         .fill(t.bg_sidebar)
-        .child(el().h(TITLEBAR_H))
+        .child(el().key("sidebar-titlebar-drag").w_full().h(TITLEBAR_H).window_drag())
         .child(header(s, k, t))
         .child(search_box(s, k, t))
         .child(
@@ -101,7 +100,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
                 .pb(8.0)
                 .child(body),
         )
-        .child(hline(t))
+        .child(hline(t).key("sidebar-footer-line"))
         .child(footer(s, k, t))
 }
 
@@ -246,24 +245,6 @@ fn footer(s: &State, k: &Kit, t: &Tokens) -> El {
         .center_y()
         .child(dot(color, 6.0))
         .child(text(label).font(k.ty.text_small).color(t.text_2).grow(1.0))
-        .child(
-            el()
-                .key("theme-toggle")
-                .role("button")
-                .label("切换深浅主题")
-                .focusable(true)
-                .h(24.0)
-                .px(8.0)
-                .radius(Radii::PILL)
-                .center()
-                .fill(t.layer_1)
-                .hover(t.hover)
-                .on_press(|s: &mut State| {
-                    let cur = s.theme_override.unwrap_or(false);
-                    s.theme_override = Some(!cur);
-                })
-                .child(text(if t.dark { "深色" } else { "浅色" }).font(k.ty.small).color(t.text_2)),
-        )
 }
 
 fn empty_hint(k: &Kit, t: &Tokens) -> El {

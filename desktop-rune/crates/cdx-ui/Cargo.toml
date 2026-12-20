@@ -15,3 +15,11 @@ cdx-core = { workspace = true }
 
 [dev-dependencies]
 rune = { workspace = true, features = ["test-support"] }
+
+[package.metadata.rune.bundle]
+name = "cdx-ui"
+id = "top.yujinping.cdx.ui"
+icon = "assets/AppIcon.icns"
+category = "public.app-category.developer-tools"
+min_macos = "13.0"
+formats = ["app"]

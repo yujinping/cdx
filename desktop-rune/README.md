@@ -23,6 +23,17 @@ cd desktop-rune
   cargo run --profile fast-dev -p cdx-ui
   ```
 
+- **macOS 图标 / 作为 `.app` 运行**（Dock、Cmd-Tab 显示标准圆角图标；裸二进制无法显示 Dock 图标）：
+
+  ```bash
+  rune bundle -p cdx-ui --format app
+  open target/bundle/cdx-ui.app
+  ```
+
+  图标源是仓库里的 `public/icon-macos-1024.png`（Apple 标准：1024 画布、824 内容、圆角 185.4、圆角外透明），
+  打包元数据在 `crates/cdx-ui/Cargo.toml` 的 `[package.metadata.rune.bundle]`。
+  图标需要重新生成时执行 `./scripts/make-app-icon.sh`（`sips` + `iconutil` → `crates/cdx-ui/assets/AppIcon.icns`）。
+
 - macOS 12 没有可用的 Metal 后端，真窗口会自动回退到 `CpuPainter`；也可强制 CPU 渲染：
 
   ```bash
