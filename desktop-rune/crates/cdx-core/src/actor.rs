@@ -7,13 +7,13 @@ use crate::files::{self, FileReadData};
 use crate::git;
 use crate::handle::{Core, EventQueue};
 use crate::mapping::{self, ApprovalInfo, MappedItem, MappedThread, MappedTurn};
-use crate::persist::{self, Store, WorkspaceRecord, WorkspaceState};
+use crate::persist::{self, Store, WorkspaceState};
 use crate::protocol::JsonRpcId;
 use crate::transport;
 use crate::Config;
 use cdx_contract::*;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -21,13 +21,12 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CODEX_PATH_PREFIX: &str = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin";
 const FORK_TIMEOUT: Duration = Duration::from_secs(60);
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(60);
-const LIST_LIMIT: u32 = 100;
-const LIST_MAX_PAGES: usize = 5;
-const LIST_MAX_ITEMS: usize = 500;
+const LIST_LIMIT: u32 = 50;
 const OPEN_TURNS_LIMIT: u32 = 40;
+const READ_TURNS_LIMIT: u32 = 100;
+const READ_MAX_PAGES: usize = 30;
 
 // ---------------------------------------------------------------------------
 // Messages between the handle, worker threads and the actor
@@ -46,17 +45,26 @@ pub(crate) enum ListPurpose {
     Reconnect,
     Refresh { workspace_id: Option<WorkspaceId> },
     Search,
+    Page {
+        workspace_id: Option<WorkspaceId>,
+        query: String,
+        archived: bool,
+        cursor: Option<String>,
+        append: bool,
+        action_id: ActionId,
+    },
 }
 
 pub(crate) enum OpResult {
     Listed { purpose: ListPurpose, result: Result<Value, String> },
-    Opened { thread_id: ThreadId, open_gen: u64, result: Result<Value, String> },
+    Read { action_id: ActionId, thread_id: ThreadId, result: Result<Value, String> },
+    Opened { thread_id: ThreadId, open_gen: u64, focus_gen: u64, result: Result<Value, String> },
     LoadedEarlier { thread_id: ThreadId, result: Result<Value, String> },
-    Created { workspace_id: WorkspaceId, result: Result<Value, String> },
+    Created { workspace_id: WorkspaceId, action_id: ActionId, focus_gen: u64, result: Result<Value, String> },
     Renamed { thread_id: ThreadId, title: String, result: Result<(), String> },
     Archived { thread_id: ThreadId, result: Result<(), String> },
     Deleted { thread_id: ThreadId, result: Result<(), String> },
-    Forked { source: ThreadId, result: Result<Value, String> },
+    Forked { source: ThreadId, action_id: ActionId, focus_gen: u64, result: Result<Value, String> },
     Compacted { thread_id: ThreadId, result: Result<(), String> },
     TurnStarted { thread_id: ThreadId, result: Result<Option<TurnId>, String> },
     Interrupted { thread_id: ThreadId, result: Result<(), String> },
@@ -64,9 +72,9 @@ pub(crate) enum OpResult {
 
 pub(crate) enum LocalResult {
     GitStatus { workspace_id: WorkspaceId, result: Result<Option<GitStatus>, String> },
-    GitDiff { workspace_id: WorkspaceId, path: String, result: Result<FileDiff, String> },
+    GitDiff { workspace_id: WorkspaceId, path: String, action_id: ActionId, result: Result<FileDiff, String> },
     ListedFiles { workspace_id: WorkspaceId, result: Result<FileNode, String> },
-    ReadFile { result: Result<FileReadData, String> },
+    ReadFile { action_id: ActionId, result: Result<FileReadData, String> },
 }
 
 // ---------------------------------------------------------------------------
@@ -246,6 +254,7 @@ struct Actor {
     store: Store,
     workspace_state: WorkspaceState,
     workspace_names: HashMap<String, String>,
+    settings: persist::SharedSettings,
     discovered: Vec<String>,
     // connection
     app: Option<Arc<AppServer>>,
@@ -259,9 +268,11 @@ struct Actor {
     reconnect_at: Option<Instant>,
     // data
     summaries: Vec<ThreadSummary>,
+    next_cursor: Option<String>,
     active: Option<ActiveThread>,
     active_id: Option<ThreadId>,
     open_gen: u64,
+    focus_seq: u64,
     runtime: HashMap<ThreadId, ThreadRuntime>,
     pending_requests: HashMap<String, PendingRequest>,
     pending_seq: u64,
@@ -281,6 +292,7 @@ impl Actor {
             store,
             workspace_state: WorkspaceState::default(),
             workspace_names: HashMap::new(),
+            settings: persist::SharedSettings::default(),
             discovered: Vec::new(),
             app: None,
             connected: false,
@@ -292,9 +304,11 @@ impl Actor {
             reconnect_attempt: 0,
             reconnect_at: None,
             summaries: Vec::new(),
+            next_cursor: None,
             active: None,
             active_id: None,
             open_gen: 0,
+            focus_seq: 0,
             runtime: HashMap::new(),
             pending_requests: HashMap::new(),
             pending_seq: 0,
@@ -381,7 +395,11 @@ impl Actor {
     }
 
     fn emit_error(&self, message: impl Into<String>) {
-        self.emit(Event::Error { message: message.into() });
+        self.emit(Event::Error { action_id: None, message: message.into() });
+    }
+
+    fn emit_error_for(&self, action_id: ActionId, message: impl Into<String>) {
+        self.emit(Event::Error { action_id: Some(action_id), message: message.into() });
     }
 
     fn emit_workspaces(&mut self) {
@@ -398,10 +416,23 @@ impl Actor {
         match cmd {
             Command::Bootstrap => self.cmd_bootstrap(),
             Command::WorkspaceList => self.emit_workspaces(),
-            Command::WorkspaceAdd { path } => self.cmd_workspace_add(path),
+            Command::WorkspaceAdd { path, action_id } => self.cmd_workspace_add(path, action_id),
             Command::WorkspaceRemove { id } => self.cmd_workspace_remove(id),
             Command::WorkspaceRename { id, name } => self.cmd_workspace_rename(&id, name),
             Command::WorkspacePin { id, pinned } => self.cmd_workspace_pin(&id, pinned),
+            Command::WorkspacePinRequest { id, pinned, action_id } => {
+                self.cmd_workspace_pin_request(&id, pinned, action_id)
+            }
+            Command::WorkspaceReorder { paths, action_id } => {
+                self.cmd_workspace_reorder(paths, action_id)
+            }
+            Command::SettingsUpdate { pinned_max, attention_read_limit, action_id } => {
+                self.cmd_settings_update(pinned_max, attention_read_limit, action_id)
+            }
+            Command::ThreadListPage { workspace_id, query, archived, cursor, append, action_id } => {
+                self.cmd_thread_list_page(workspace_id, query, archived, cursor, append, action_id)
+            }
+            Command::ThreadRead { id, action_id } => self.cmd_thread_read(id, action_id),
             Command::ThreadList { workspace_id, query } => {
                 let cwd = workspace_id.as_ref().map(|id| id.0.clone());
                 self.spawn_list(
@@ -411,13 +442,24 @@ impl Actor {
                     true,
                 );
             }
-            Command::ThreadOpen { id } => self.open_thread(id),
+            Command::ThreadOpen { id } => {
+                self.focus_seq = self.focus_seq.saturating_add(1);
+                self.open_thread(id, self.focus_seq);
+            }
             Command::ThreadLoadEarlier { id, count } => self.cmd_load_earlier(id, count),
-            Command::ThreadCreate { workspace_id } => self.cmd_thread_create(workspace_id),
+            Command::ThreadCreate { workspace_id, action_id } => {
+                self.focus_seq = self.focus_seq.saturating_add(1);
+                let focus_gen = self.focus_seq;
+                self.cmd_thread_create(workspace_id, action_id, focus_gen);
+            }
             Command::ThreadRename { id, title } => self.cmd_thread_rename(id, title),
             Command::ThreadArchive { id } => self.cmd_thread_archive(id, false),
             Command::ThreadDelete { id } => self.cmd_thread_archive(id, true),
-            Command::ThreadFork { id } => self.cmd_thread_fork(id),
+            Command::ThreadFork { id, action_id } => {
+                self.focus_seq = self.focus_seq.saturating_add(1);
+                let focus_gen = self.focus_seq;
+                self.cmd_thread_fork(id, action_id, focus_gen);
+            }
             Command::ThreadCompact { id } => self.cmd_thread_compact(id),
             Command::SendMessage { thread_id, text, images } => {
                 self.cmd_send_message(thread_id, text, images)
@@ -444,9 +486,9 @@ impl Actor {
                 self.runtime.entry(thread_id).or_default().model = Some(model);
             }
             Command::GitStatus { workspace_id } => self.cmd_git_status(workspace_id),
-            Command::GitDiff { workspace_id, path } => self.cmd_git_diff(workspace_id, path),
+            Command::GitDiff { workspace_id, path, action_id } => self.cmd_git_diff(workspace_id, path, action_id),
             Command::ListFiles { root, dir } => self.cmd_list_files(root, dir),
-            Command::ReadFile { path } => self.cmd_read_file(path),
+            Command::ReadFile { path, action_id } => self.cmd_read_file(path, action_id),
             Command::SearchThreads { query } => {
                 self.spawn_list(ListPurpose::Search, None, Some(query), true);
             }
@@ -466,6 +508,7 @@ impl Actor {
         self.boot_started = true;
         self.workspace_state = self.store.load_workspaces();
         self.workspace_names = self.store.load_names();
+        self.settings = self.store.load_settings();
         self.emit(Event::ConnectionState { state: ConnectionState::Connecting });
         self.start_connect();
     }
@@ -610,11 +653,15 @@ impl Actor {
         let tx = self.tx.clone();
         let generation = self.generation;
         let timeout = self.config.request_timeout;
+        let (archived, cursor) = match &purpose {
+            ListPurpose::Page { archived, cursor, .. } => (*archived, cursor.clone()),
+            _ => (false, None),
+        };
         let _ = thread::Builder::new()
             .name("cdx-core-list".into())
             .spawn(move || {
-                let base = list_params(cwd.as_deref(), query.as_deref());
-                let result = fetch_threads(&app, base, timeout);
+                let base = list_params(cwd.as_deref(), query.as_deref(), archived, cursor.as_deref());
+                let result = fetch_thread_page(&app, base, timeout);
                 let _ = tx.send(CoreMsg::OpDone {
                     generation,
                     result: OpResult::Listed { purpose, result },
@@ -622,10 +669,38 @@ impl Actor {
             });
     }
 
+    fn cmd_thread_list_page(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        query: String,
+        archived: bool,
+        cursor: Option<String>,
+        append: bool,
+        action_id: ActionId,
+    ) {
+        let cwd = workspace_id.as_ref().map(|id| id.0.clone());
+        let trimmed = query.trim().to_owned();
+        let query_option = (!trimmed.is_empty()).then_some(trimmed.clone());
+        self.spawn_list(
+            ListPurpose::Page {
+                workspace_id,
+                query: trimmed,
+                archived,
+                cursor,
+                append,
+                action_id,
+            },
+            cwd,
+            query_option,
+            true,
+        );
+    }
+
     fn on_listed(&mut self, purpose: ListPurpose, result: Result<Value, String>) {
         match purpose {
             ListPurpose::Bootstrap => match result {
                 Ok(value) => {
+                    self.next_cursor = next_cursor_of(&value);
                     self.apply_thread_list(None, &value);
                     self.boot_done = true;
                     let snapshot = self.snapshot();
@@ -643,18 +718,21 @@ impl Actor {
             },
             ListPurpose::Reconnect => match result {
                 Ok(value) => {
+                    self.next_cursor = next_cursor_of(&value);
                     self.apply_thread_list(None, &value);
                     self.emit_workspaces();
                     let threads = self.summaries.clone();
                     self.emit(Event::ThreadsChanged { workspace_id: None, threads });
                     if let Some(id) = self.active_id.clone() {
-                        self.open_thread(id);
+                        let focus_gen = self.focus_seq;
+                        self.open_thread(id, focus_gen);
                     }
                 }
                 Err(message) => self.emit_error(format!("刷新会话列表失败：{message}")),
             },
             ListPurpose::Refresh { workspace_id } => match result {
                 Ok(value) => {
+                    self.next_cursor = next_cursor_of(&value);
                     self.apply_thread_list(workspace_id.as_ref(), &value);
                     self.emit_workspaces();
                     let threads = self.threads_for(workspace_id.as_ref());
@@ -664,6 +742,7 @@ impl Actor {
             },
             ListPurpose::Search => match result {
                 Ok(value) => {
+                    self.next_cursor = next_cursor_of(&value);
                     let threads = self.map_threads(&value);
                     for summary in &threads {
                         self.upsert_summary(summary.clone());
@@ -673,6 +752,54 @@ impl Actor {
                 }
                 Err(message) => self.emit_error(format!("搜索会话失败：{message}")),
             },
+            ListPurpose::Page { workspace_id, query, archived, cursor, append, action_id } => {
+                match result {
+                    Ok(value) => {
+                        let next_cursor = next_cursor_of(&value);
+                        self.next_cursor = next_cursor.clone();
+                        let incoming = self.map_threads(&value);
+                        let threads = if append {
+                            for summary in &incoming {
+                                upsert_summary_merge(&mut self.summaries, summary.clone());
+                            }
+                            incoming
+                        } else {
+                            let keep: Vec<ThreadSummary> = self
+                                .summaries
+                                .iter()
+                                .filter(|summary| {
+                                    Some(&summary.id) == self.active_id.as_ref()
+                                        || self
+                                            .runtime
+                                            .get(&summary.id)
+                                            .is_some_and(|runtime| runtime.running)
+                                })
+                                .cloned()
+                                .collect();
+                            let mut merged = keep;
+                            for summary in incoming {
+                                upsert_summary_merge(&mut merged, summary);
+                            }
+                            self.summaries = merged.clone();
+                            merged
+                        };
+                        self.emit_workspaces();
+                        self.emit(Event::ThreadsPage {
+                            action_id,
+                            workspace_id,
+                            query,
+                            archived,
+                            cursor,
+                            next_cursor,
+                            threads,
+                            replace: !append,
+                        });
+                    }
+                    Err(message) => {
+                        self.emit_error_for(action_id, format!("加载会话失败：{message}"));
+                    }
+                }
+            }
         }
     }
 
@@ -687,18 +814,28 @@ impl Actor {
             |cwd| resolve_workspace_id(cwd, &home, &configured, &discovered),
             now,
         );
-        let hidden: HashSet<String> = self.workspace_state.hidden.iter().cloned().collect();
         for summary in &threads {
             let ws = summary.workspace_id.0.clone();
             if !ws.is_empty()
-                && !configured.contains(&ws)
-                && !hidden.contains(&ws)
-                && !self.discovered.contains(&ws)
+                && !self.is_configured_workspace(&ws)
+                && !self.is_hidden_path(&ws)
+                && !self.discovered.iter().any(|d| self.store.same_workspace(d, &ws))
             {
                 self.discovered.push(ws);
             }
         }
         threads
+    }
+
+    fn is_configured_workspace(&self, path: &str) -> bool {
+        self.workspace_state
+            .workspaces
+            .iter()
+            .any(|workspace| self.store.same_workspace(&workspace.path, path))
+    }
+
+    fn is_hidden_path(&self, path: &str) -> bool {
+        self.store.is_hidden(&self.workspace_state, path)
     }
 
     fn apply_thread_list(&mut self, workspace_id: Option<&WorkspaceId>, value: &Value) {
@@ -713,11 +850,7 @@ impl Actor {
     }
 
     fn upsert_summary(&mut self, summary: ThreadSummary) {
-        if let Some(existing) = self.summaries.iter_mut().find(|s| s.id == summary.id) {
-            *existing = summary;
-        } else {
-            self.summaries.push(summary);
-        }
+        upsert_summary_merge(&mut self.summaries, summary);
     }
 
     fn threads_for(&self, workspace_id: Option<&WorkspaceId>) -> Vec<ThreadSummary> {
@@ -735,29 +868,32 @@ impl Actor {
     // -- workspaces ---------------------------------------------------------
 
     fn build_workspaces(&self) -> Vec<Workspace> {
+        let views = self.store.workspace_views(&self.workspace_state);
         let mut out = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for record in &self.workspace_state.workspaces {
-            if self.workspace_state.hidden.contains(&record.path) {
-                continue;
-            }
+        for view in &views {
             let name = self
                 .workspace_names
-                .get(&record.path)
+                .get(&view.path)
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| dir_name(&record.path));
+                .unwrap_or_else(|| dir_name(&view.path));
             out.push(Workspace {
-                id: WorkspaceId(record.path.clone()),
+                id: WorkspaceId(view.path.clone()),
                 name,
-                path: record.path.clone(),
-                pinned: record.pinned,
-                thread_count: self.count_threads(&record.path),
+                path: view.path.clone(),
+                pinned: view.pinned,
+                thread_count: self.count_threads(&view.path),
+                exists: view.exists,
+                added_at: view.added_at,
+                pinned_at: view.pinned_at,
             });
-            seen.insert(record.path.clone());
         }
         for path in &self.discovered {
-            if seen.contains(path) || self.workspace_state.hidden.contains(path) {
+            if path.is_empty()
+                || self.is_configured_workspace(path)
+                || self.is_hidden_path(path)
+                || out.iter().any(|workspace| self.store.same_workspace(&workspace.path, path))
+            {
                 continue;
             }
             out.push(Workspace {
@@ -766,6 +902,9 @@ impl Actor {
                 path: path.clone(),
                 pinned: false,
                 thread_count: self.count_threads(path),
+                exists: Path::new(path).is_dir(),
+                added_at: 0,
+                pinned_at: 0,
             });
         }
         out
@@ -774,7 +913,10 @@ impl Actor {
     fn count_threads(&self, workspace_id: &str) -> usize {
         self.summaries
             .iter()
-            .filter(|summary| summary.workspace_id.0 == workspace_id)
+            .filter(|summary| {
+                summary.workspace_id.0 == workspace_id
+                    || self.store.same_workspace(&summary.workspace_id.0, workspace_id)
+            })
             .count()
     }
 
@@ -786,10 +928,15 @@ impl Actor {
         } else {
             ConnectionState::Disconnected
         };
+        let (_, hidden) = self.store.workspace_views_and_hidden(&self.workspace_state);
         StateSnapshot {
             workspaces: self.build_workspaces(),
             threads: self.summaries.clone(),
             connection,
+            hidden,
+            pinned_max: self.settings.pinned_max.clamp(1, 9) as usize,
+            attention_read_limit: self.settings.attention_read_limit.clamp(0, 9) as usize,
+            next_cursor: self.next_cursor.clone(),
         }
     }
 
@@ -811,8 +958,8 @@ impl Actor {
         let workspace = resolve_workspace_id(cwd, &home, &configured, &self.discovered);
         let ws = workspace.0.clone();
         if !ws.is_empty()
-            && !configured.contains(&ws)
-            && !self.workspace_state.hidden.contains(&ws)
+            && !self.is_configured_workspace(&ws)
+            && !self.is_hidden_path(&ws)
             && !self.discovered.contains(&ws)
         {
             self.discovered.push(ws);
@@ -820,34 +967,38 @@ impl Actor {
         workspace
     }
 
-    fn cmd_workspace_add(&mut self, raw: String) {
-        let home = self.config.home_dir();
-        let path = persist::normalize_path(&raw, &home);
-        if path.is_empty() {
-            self.emit_error("工作区路径无效");
+    fn cmd_workspace_add(&mut self, raw: String, action_id: ActionId) {
+        let change = match self.store.add_workspace(&self.workspace_state, &raw) {
+            Ok(change) => change,
+            Err(err) => {
+                let message = if err.contains("存在的目录") {
+                    format!("工作区目录不存在：{}", raw.trim())
+                } else if err.contains("path") {
+                    "工作区路径无效".to_owned()
+                } else {
+                    format!("保存工作区失败：{err}")
+                };
+                self.emit_error_for(action_id, message);
+                return;
+            }
+        };
+        self.workspace_state = change.state;
+        let path = change.path;
+        let workspace = self
+            .build_workspaces()
+            .into_iter()
+            .find(|workspace| self.store.same_workspace(&workspace.path, &path));
+        let Some(workspace) = workspace else {
+            self.emit_error_for(action_id, "添加工作区失败");
             return;
-        }
-        if !Path::new(&path).is_dir() {
-            self.emit_error(format!("工作区目录不存在：{path}"));
-            return;
-        }
-        self.workspace_state.hidden.retain(|hidden| hidden != &path);
-        if !self.workspace_state.workspaces.iter().any(|w| w.path == path) {
-            self.workspace_state.workspaces.push(WorkspaceRecord {
-                path: path.clone(),
-                added_at: mapping::now_unix_secs(),
-                pinned: false,
-                pinned_at: 0,
-            });
-        }
-        if let Err(err) = self.store.save_workspaces(&self.workspace_state) {
-            self.emit_error(format!("保存工作区失败：{err}"));
-        }
-        let ws = WorkspaceId(path.clone());
+        };
+        let ws = workspace.id.clone();
+        let list_cwd = workspace.path.clone();
         self.emit_workspaces();
+        self.emit(Event::WorkspaceAdded { action_id, workspace });
         self.spawn_list(
             ListPurpose::Refresh { workspace_id: Some(ws) },
-            Some(path),
+            Some(list_cwd),
             None,
             false,
         );
@@ -855,35 +1006,18 @@ impl Actor {
 
     fn cmd_workspace_remove(&mut self, id: WorkspaceId) {
         let path = id.0.clone();
-        self.workspace_state.workspaces.retain(|w| w.path != path);
-        if !path.is_empty() && !self.workspace_state.hidden.contains(&path) {
-            self.workspace_state.hidden.push(path.clone());
-        }
-        self.workspace_names.remove(&path);
-        if let Err(err) = self.store.save_workspaces(&self.workspace_state) {
-            self.emit_error(format!("保存工作区失败：{err}"));
-        }
-        let _ = self.store.save_names(&self.workspace_names);
-        self.discovered.retain(|d| d != &path);
-        let removed: Vec<ThreadId> = self
-            .summaries
-            .iter()
-            .filter(|summary| summary.workspace_id == id)
-            .map(|summary| summary.id.clone())
-            .collect();
-        self.summaries.retain(|summary| summary.workspace_id != id);
-        for thread_id in &removed {
-            if self.active_id.as_ref() == Some(thread_id) {
-                self.active = None;
-                self.active_id = None;
+        let change = match self.store.remove_workspace(&self.workspace_state, &path) {
+            Ok(change) => change,
+            Err(err) => {
+                self.emit_error(format!("保存工作区失败：{err}"));
+                return;
             }
-            self.pending_requests.retain(|_, pending| pending.thread_id.as_ref() != Some(thread_id));
-            self.runtime.remove(thread_id);
-        }
-        self.emit(Event::ThreadsChanged { workspace_id: Some(id), threads: Vec::new() });
-        for thread_id in removed {
-            self.emit(Event::ThreadRemoved { id: thread_id });
-        }
+        };
+        self.workspace_state = change.state;
+        self.workspace_names.remove(&path);
+        let _ = self.store.save_names(&self.workspace_names);
+        // Removing a workspace only hides it from the sidebar: loaded summaries, runtime
+        // state and the currently open conversation stay intact (spec 3.6).
         self.emit_workspaces();
     }
 
@@ -901,26 +1035,165 @@ impl Actor {
     }
 
     fn cmd_workspace_pin(&mut self, id: &WorkspaceId, pinned: bool) {
-        if let Some(record) = self.workspace_state.workspaces.iter_mut().find(|w| w.path == id.0) {
-            record.pinned = pinned;
-            record.pinned_at = if pinned { mapping::now_unix_secs() } else { 0 };
+        let result = if pinned {
+            self.store.pin_workspace(
+                &self.workspace_state,
+                &id.0,
+                self.settings.pinned_max,
+                mapping::now_unix_millis(),
+            )
+        } else {
+            self.store.unpin_workspace(&self.workspace_state, &id.0)
+        };
+        match result {
+            Ok(change) => {
+                self.workspace_state = change.state;
+                self.emit_workspaces();
+            }
+            Err(err) => self.emit_error(format!("保存工作区失败：{err}")),
         }
-        let (pinned_list, rest): (Vec<_>, Vec<_>) = self
+    }
+
+    fn cmd_workspace_pin_request(&mut self, id: &WorkspaceId, pinned: bool, action_id: ActionId) {
+        let path = id.0.clone();
+        if path.trim().is_empty() {
+            self.emit_error_for(action_id, "工作区不存在");
+            return;
+        }
+        let was_pinned = self
             .workspace_state
             .workspaces
             .iter()
-            .cloned()
-            .partition(|record| record.pinned);
-        self.workspace_state.workspaces = pinned_list.into_iter().chain(rest).collect();
-        if let Err(err) = self.store.save_workspaces(&self.workspace_state) {
-            self.emit_error(format!("保存工作区失败：{err}"));
+            .any(|workspace| workspace.pinned && self.store.same_workspace(&workspace.path, &path));
+        let result = if pinned {
+            self.store.pin_workspace(
+                &self.workspace_state,
+                &path,
+                self.settings.pinned_max,
+                mapping::now_unix_millis(),
+            )
+        } else {
+            self.store.unpin_workspace(&self.workspace_state, &path)
+        };
+        match result {
+            Ok(change) => {
+                let unpinned = usize::from(!pinned && was_pinned);
+                self.apply_workspace_change(action_id, change.state, change.evicted, unpinned);
+            }
+            Err(err) => self.emit_error_for(action_id, format!("保存工作区失败：{err}")),
         }
-        self.emit_workspaces();
+    }
+
+    fn cmd_workspace_reorder(&mut self, paths: Vec<String>, action_id: ActionId) {
+        match self.store.reorder_workspaces(&self.workspace_state, &paths) {
+            Ok(change) => self.apply_workspace_change(action_id, change.state, 0, 0),
+            Err(err) => self.emit_error_for(action_id, format!("保存排序失败：{err}")),
+        }
+    }
+
+    fn cmd_settings_update(
+        &mut self,
+        pinned_max: Option<usize>,
+        attention_read_limit: Option<usize>,
+        action_id: ActionId,
+    ) {
+        let mut next = self.settings.clone();
+        if let Some(value) = pinned_max {
+            next.pinned_max = persist::clamp_pinned_max(value.min(i32::MAX as usize) as i32);
+        }
+        if let Some(value) = attention_read_limit {
+            next.attention_read_limit =
+                persist::clamp_attention_read_limit(value.min(i32::MAX as usize) as i32);
+        }
+        let (trimmed, unpinned) =
+            persist::trim_pinned_to_max(&self.workspace_state.workspaces, next.pinned_max);
+        let mut next_state = self.workspace_state.clone();
+        next_state.workspaces = persist::partition_pinned(&trimmed);
+        if unpinned > 0 {
+            if let Err(err) = self.store.save_workspaces(&next_state) {
+                self.emit_error_for(action_id, format!("保存工作区失败：{err}"));
+                return;
+            }
+        }
+        if let Err(err) = self.store.save_settings(&next) {
+            if unpinned > 0 {
+                let _ = self.store.save_workspaces(&self.workspace_state);
+            }
+            self.emit_error_for(action_id, format!("保存设置失败：{err}"));
+            return;
+        }
+        self.settings = next;
+        self.workspace_state = next_state;
+        self.apply_workspace_change(action_id, self.workspace_state.clone(), 0, unpinned);
+    }
+
+    fn apply_workspace_change(
+        &mut self,
+        action_id: ActionId,
+        state: WorkspaceState,
+        evicted: usize,
+        unpinned: usize,
+    ) {
+        self.workspace_state = state;
+        let workspaces = self.build_workspaces();
+        let (_, hidden) = self.store.workspace_views_and_hidden(&self.workspace_state);
+        self.emit(Event::WorkspaceOpsApplied {
+            action_id,
+            workspaces,
+            hidden,
+            pinned_max: self.settings.pinned_max.clamp(1, 9) as usize,
+            attention_read_limit: self.settings.attention_read_limit.clamp(0, 9) as usize,
+            evicted,
+            unpinned,
+        });
+    }
+
+    fn cmd_thread_read(&mut self, id: ThreadId, action_id: ActionId) {
+        let Some(app) = self.app.clone() else {
+            self.emit_error_for(action_id, "尚未连接 codex app-server");
+            return;
+        };
+        let tx = self.tx.clone();
+        let generation = self.generation;
+        let timeout = self.config.request_timeout;
+        let thread_id = id.clone();
+        let _ = thread::Builder::new()
+            .name("cdx-core-read".into())
+            .spawn(move || {
+                let result = thread_read_rpc(&app, &thread_id, timeout);
+                let _ = tx.send(CoreMsg::OpDone {
+                    generation,
+                    result: OpResult::Read { action_id, thread_id, result },
+                });
+            });
+    }
+
+    fn on_read(&mut self, action_id: ActionId, thread_id: ThreadId, result: Result<Value, String>) {
+        match result {
+            Ok(value) => {
+                let home = self.config.home_dir();
+                let configured: Vec<String> =
+                    self.workspace_state.workspaces.iter().map(|w| w.path.clone()).collect();
+                let discovered = self.discovered.clone();
+                let cwd = value
+                    .get("thread")
+                    .and_then(|thread| thread.get("cwd"))
+                    .or_else(|| value.get("cwd"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let workspace_id = resolve_workspace_id(cwd, &home, &configured, &discovered);
+                match mapping::map_thread(&value, workspace_id) {
+                    Some(thread) => self.emit(Event::ThreadReadLoaded { action_id, thread }),
+                    None => self.emit_error_for(action_id, format!("读取会话 {thread_id} 失败")),
+                }
+            }
+            Err(message) => self.emit_error_for(action_id, format!("读取会话失败：{message}")),
+        }
     }
 
     // -- thread operations --------------------------------------------------
 
-    fn open_thread(&mut self, id: ThreadId) {
+    fn open_thread(&mut self, id: ThreadId, focus_gen: u64) {
         self.open_gen += 1;
         let open_gen = self.open_gen;
         let Some(app) = self.app.clone() else {
@@ -936,13 +1209,19 @@ impl Actor {
                 let result = open_thread_rpc(&app, &id, timeout);
                 let _ = tx.send(CoreMsg::OpDone {
                     generation,
-                    result: OpResult::Opened { thread_id: id, open_gen, result },
+                    result: OpResult::Opened { thread_id: id, open_gen, focus_gen, result },
                 });
             });
     }
 
-    fn on_opened(&mut self, thread_id: ThreadId, open_gen: u64, result: Result<Value, String>) {
-        if open_gen != self.open_gen {
+    fn on_opened(
+        &mut self,
+        thread_id: ThreadId,
+        open_gen: u64,
+        focus_gen: u64,
+        result: Result<Value, String>,
+    ) {
+        if open_gen != self.open_gen || focus_gen != self.focus_seq {
             return;
         }
         let value = match result {
@@ -1085,14 +1364,14 @@ impl Actor {
         self.emit(Event::ThreadChanged { thread });
     }
 
-    fn cmd_thread_create(&mut self, workspace_id: WorkspaceId) {
+    fn cmd_thread_create(&mut self, workspace_id: WorkspaceId, action_id: ActionId, focus_gen: u64) {
         let cwd = workspace_id.0.clone();
         if cwd.trim().is_empty() {
-            self.emit_error("缺少工作区");
+            self.emit_error_for(action_id, "缺少工作区");
             return;
         }
         let Some(app) = self.app.clone() else {
-            self.emit_error("尚未连接 codex app-server，无法新建会话");
+            self.emit_error_for(action_id, "尚未连接 codex app-server，无法新建会话");
             return;
         };
         let tx = self.tx.clone();
@@ -1106,22 +1385,28 @@ impl Actor {
                     .map_err(|err| err.message);
                 let _ = tx.send(CoreMsg::OpDone {
                     generation,
-                    result: OpResult::Created { workspace_id, result },
+                    result: OpResult::Created { workspace_id, action_id, focus_gen, result },
                 });
             });
     }
 
-    fn on_created(&mut self, workspace_id: WorkspaceId, result: Result<Value, String>) {
+    fn on_created(
+        &mut self,
+        workspace_id: WorkspaceId,
+        action_id: ActionId,
+        focus_gen: u64,
+        result: Result<Value, String>,
+    ) {
         let value = match result {
             Ok(value) => value,
             Err(message) => {
-                self.emit_error(format!("新建会话失败：{message}"));
+                self.emit_error_for(action_id, format!("新建会话失败：{message}"));
                 return;
             }
         };
         let thread_value = value.get("thread").cloned().unwrap_or_else(|| value.clone());
         let Some(mut thread) = mapping::map_thread(&thread_value, workspace_id.clone()) else {
-            self.emit_error("新建会话失败：无法解析会话数据");
+            self.emit_error_for(action_id, "新建会话失败：无法解析会话数据");
             return;
         };
         if thread.title.trim().is_empty() {
@@ -1137,6 +1422,7 @@ impl Actor {
                 updated_at: "刚刚".to_owned(),
                 unread: false,
                 branch: None,
+                activity_at_ms: 0,
             });
         summary.title = thread.title.clone();
         self.upsert_summary(summary);
@@ -1147,9 +1433,12 @@ impl Actor {
             threads: self.threads_for(Some(&workspace_id)),
         });
         self.emit_workspaces();
-        self.active_id = Some(thread.id.clone());
-        self.active = Some(ActiveThread::from_thread(thread.clone()));
-        self.emit(Event::ThreadChanged { thread });
+        self.emit(Event::ThreadCreated { action_id, thread: thread.clone() });
+        if focus_gen == self.focus_seq {
+            self.active_id = Some(thread.id.clone());
+            self.active = Some(ActiveThread::from_thread(thread.clone()));
+            self.emit(Event::ThreadChanged { thread });
+        }
     }
 
     fn cmd_thread_rename(&mut self, id: ThreadId, title: String) {
@@ -1262,9 +1551,9 @@ impl Actor {
         }
     }
 
-    fn cmd_thread_fork(&mut self, id: ThreadId) {
+    fn cmd_thread_fork(&mut self, id: ThreadId, action_id: ActionId, focus_gen: u64) {
         let Some(app) = self.app.clone() else {
-            self.emit_error("尚未连接 codex app-server");
+            self.emit_error_for(action_id, "尚未连接 codex app-server");
             return;
         };
         let tx = self.tx.clone();
@@ -1275,15 +1564,24 @@ impl Actor {
             .name("cdx-core-fork".into())
             .spawn(move || {
                 let result = fork_rpc(&app, &source, timeout);
-                let _ = tx.send(CoreMsg::OpDone { generation, result: OpResult::Forked { source, result } });
+                let _ = tx.send(CoreMsg::OpDone {
+                    generation,
+                    result: OpResult::Forked { source, action_id, focus_gen, result },
+                });
             });
     }
 
-    fn on_forked(&mut self, source: ThreadId, result: Result<Value, String>) {
+    fn on_forked(
+        &mut self,
+        source: ThreadId,
+        action_id: ActionId,
+        focus_gen: u64,
+        result: Result<Value, String>,
+    ) {
         let value = match result {
             Ok(value) => value,
             Err(message) => {
-                self.emit_error(format!("分叉会话失败：{message}"));
+                self.emit_error_for(action_id, format!("分叉会话失败：{message}"));
                 return;
             }
         };
@@ -1296,26 +1594,35 @@ impl Actor {
             .to_owned();
         let ws = self.workspace_for_cwd(&cwd, &source);
         let Some(mapped) = mapping::map_thread_page(&meta, &page, ws.clone()) else {
-            self.emit_error("分叉会话失败：无法解析会话数据");
+            self.emit_error_for(action_id, "分叉会话失败：无法解析会话数据");
             return;
         };
-        if let Some(thread_meta) = meta.get("thread") {
-            let now = mapping::now_unix_secs();
-            if let Some(summary) = mapping::map_thread_meta_at(thread_meta, ws.clone(), now) {
-                self.upsert_summary(summary);
-            }
-        }
+        let active = ActiveThread::from_mapped(mapped);
+        let thread = active.thread.clone();
+        let now = mapping::now_unix_secs();
+        let summary = meta
+            .get("thread")
+            .and_then(|thread_meta| mapping::map_thread_meta_at(thread_meta, ws.clone(), now))
+            .unwrap_or(ThreadSummary {
+                id: thread.id.clone(),
+                workspace_id: ws.clone(),
+                title: thread.title.clone(),
+                status: thread.status,
+                updated_at: "刚刚".to_owned(),
+                unread: false,
+                branch: None,
+                activity_at_ms: 0,
+            });
+        self.upsert_summary(summary);
         self.emit(Event::ThreadsChanged {
             workspace_id: Some(ws.clone()),
             threads: self.threads_for(Some(&ws)),
         });
         self.emit_workspaces();
-        let thread_id = mapped.thread.id.clone();
-        let active = ActiveThread::from_mapped(mapped);
-        self.active_id = Some(thread_id);
-        self.active = Some(active);
-        let thread = self.active.as_ref().map(|a| a.thread.clone());
-        if let Some(thread) = thread {
+        self.emit(Event::ThreadCreated { action_id, thread: thread.clone() });
+        if focus_gen == self.focus_seq {
+            self.active_id = Some(thread.id.clone());
+            self.active = Some(active);
             self.emit(Event::ThreadChanged { thread });
         }
     }
@@ -2287,19 +2594,26 @@ impl Actor {
     fn handle_op_done(&mut self, result: OpResult) {
         match result {
             OpResult::Listed { purpose, result } => self.on_listed(purpose, result),
-            OpResult::Opened { thread_id, open_gen, result } => {
-                self.on_opened(thread_id, open_gen, result)
+            OpResult::Read { action_id, thread_id, result } => {
+                self.on_read(action_id, thread_id, result)
+            }
+            OpResult::Opened { thread_id, open_gen, focus_gen, result } => {
+                self.on_opened(thread_id, open_gen, focus_gen, result)
             }
             OpResult::LoadedEarlier { thread_id, result } => {
                 self.on_loaded_earlier(thread_id, result)
             }
-            OpResult::Created { workspace_id, result } => self.on_created(workspace_id, result),
+            OpResult::Created { workspace_id, action_id, focus_gen, result } => {
+                self.on_created(workspace_id, action_id, focus_gen, result)
+            }
             OpResult::Renamed { thread_id, title, result } => {
                 self.on_renamed(thread_id, title, result)
             }
             OpResult::Archived { thread_id, result } => self.on_archived(thread_id, result, false),
             OpResult::Deleted { thread_id, result } => self.on_archived(thread_id, result, true),
-            OpResult::Forked { source, result } => self.on_forked(source, result),
+            OpResult::Forked { source, action_id, focus_gen, result } => {
+                self.on_forked(source, action_id, focus_gen, result)
+            }
             OpResult::Compacted { thread_id, result } => self.on_compacted(thread_id, result),
             OpResult::TurnStarted { thread_id, result } => {
                 self.on_turn_started_op(thread_id, result)
@@ -2327,25 +2641,30 @@ impl Actor {
                 }
                 Err(message) => self.emit_error(format!("读取 Git 状态失败：{message}")),
             },
-            LocalResult::GitDiff { workspace_id, path, result } => match result {
+            LocalResult::GitDiff { workspace_id, path, action_id, result } => match result {
                 Ok(diff) => {
                     let path = if diff.path.is_empty() { path } else { diff.path.clone() };
-                    self.emit(Event::GitDiffLoaded { workspace_id, path, diff });
+                    self.emit(Event::GitDiffLoaded { action_id, workspace_id, path, diff });
                 }
-                Err(message) => self.emit_error(format!("读取文件改动失败：{message}")),
+                Err(message) => {
+                    self.emit_error_for(action_id, format!("读取文件改动失败：{message}"));
+                }
             },
             LocalResult::ListedFiles { workspace_id, result } => match result {
                 Ok(root) => self.emit(Event::FilesChanged { workspace_id, root }),
                 Err(message) => self.emit_error(format!("列出目录失败：{message}")),
             },
-            LocalResult::ReadFile { result } => match result {
+            LocalResult::ReadFile { action_id, result } => match result {
                 Ok(data) => self.emit(Event::FileRead {
+                    action_id,
                     path: data.path,
                     content: data.content,
                     binary: data.binary,
                     size: data.size,
                 }),
-                Err(message) => self.emit_error(format!("读取文件失败：{message}")),
+                Err(message) => {
+                    self.emit_error_for(action_id, format!("读取文件失败：{message}"));
+                }
             },
         }
     }
@@ -2367,10 +2686,10 @@ impl Actor {
             });
     }
 
-    fn cmd_git_diff(&mut self, workspace_id: WorkspaceId, path: String) {
+    fn cmd_git_diff(&mut self, workspace_id: WorkspaceId, path: String, action_id: ActionId) {
         let root = workspace_id.0.clone();
         if root.is_empty() {
-            self.emit_error("缺少工作区");
+            self.emit_error_for(action_id, "缺少工作区");
             return;
         }
         let tx = self.tx.clone();
@@ -2378,7 +2697,12 @@ impl Actor {
             .name("cdx-core-git".into())
             .spawn(move || {
                 let result = git::git_diff(&root, &path);
-                let _ = tx.send(CoreMsg::Local(LocalResult::GitDiff { workspace_id, path, result }));
+                let _ = tx.send(CoreMsg::Local(LocalResult::GitDiff {
+                    workspace_id,
+                    path,
+                    action_id,
+                    result,
+                }));
             });
     }
 
@@ -2396,9 +2720,9 @@ impl Actor {
             });
     }
 
-    fn cmd_read_file(&mut self, path: String) {
+    fn cmd_read_file(&mut self, path: String, action_id: ActionId) {
         let Some(root) = self.workspace_root_containing(&path) else {
-            self.emit_error("只能查看工作区内的文件");
+            self.emit_error_for(action_id, "只能查看工作区内的文件");
             return;
         };
         let tx = self.tx.clone();
@@ -2406,7 +2730,7 @@ impl Actor {
             .name("cdx-core-read".into())
             .spawn(move || {
                 let result = files::read_file(&root, &path);
-                let _ = tx.send(CoreMsg::Local(LocalResult::ReadFile { result }));
+                let _ = tx.send(CoreMsg::Local(LocalResult::ReadFile { action_id, result }));
             });
     }
 
@@ -2499,24 +2823,28 @@ fn connect_and_handshake(
 }
 
 fn default_transport(config: &Config) -> Result<transport::TransportPair, String> {
-    let binary = config.codex_bin_path();
     let codex_home = config.codex_home_dir();
     let _ = fs::create_dir_all(&codex_home);
+    let explicit = config.codex_bin.clone().or_else(|| {
+        std::env::var_os("CDX_CODEX_BIN")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    });
+    let launch = crate::codex_locator::resolve_codex_launch(
+        explicit.as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        &config.home_dir(),
+        crate::codex_locator::login_shell_path,
+    )?;
     let mut env: Vec<(String, String)> = Vec::new();
     env.push(("CODEX_HOME".into(), codex_home.to_string_lossy().into_owned()));
-    let current_path = std::env::var("PATH").unwrap_or_default();
-    let path = if current_path.is_empty() {
-        CODEX_PATH_PREFIX.to_owned()
-    } else {
-        format!("{CODEX_PATH_PREFIX}:{current_path}")
-    };
-    env.push(("PATH".into(), path));
+    env.push(("PATH".into(), launch.path.to_string_lossy().into_owned()));
     if std::env::var_os("CODEX_API_KEY").is_none() {
         if let Some(key) = read_zshrc_api_key(&config.home_dir()) {
             env.push(("CODEX_API_KEY".into(), key));
         }
     }
-    transport::stdio_pair(&binary.to_string_lossy(), &env)
+    transport::stdio_pair(&launch.binary.to_string_lossy(), &env)
 }
 
 fn read_zshrc_api_key(home: &Path) -> Option<String> {
@@ -2534,12 +2862,16 @@ fn read_zshrc_api_key(home: &Path) -> Option<String> {
     None
 }
 
-fn list_params(cwd: Option<&str>, query: Option<&str>) -> Value {
+fn list_params(cwd: Option<&str>, query: Option<&str>, archived: bool, cursor: Option<&str>) -> Value {
     let mut params = Map::new();
     params.insert("limit".into(), json!(LIST_LIMIT));
     params.insert("sortKey".into(), json!("updated_at"));
     params.insert("sortDirection".into(), json!("desc"));
-    params.insert("archived".into(), json!(false));
+    params.insert("archived".into(), json!(archived));
+    params.insert(
+        "cursor".into(),
+        cursor.filter(|c| !c.is_empty()).map(|c| json!(c)).unwrap_or(Value::Null),
+    );
     params.insert(
         "searchTerm".into(),
         query.filter(|q| !q.is_empty()).map(|q| json!(q)).unwrap_or(Value::Null),
@@ -2550,37 +2882,93 @@ fn list_params(cwd: Option<&str>, query: Option<&str>) -> Value {
     Value::Object(params)
 }
 
-fn fetch_threads(app: &AppServer, base: Value, timeout: Duration) -> Result<Value, String> {
-    let mut all: Vec<Value> = Vec::new();
-    let mut read_states = Map::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..LIST_MAX_PAGES {
-        let mut params = base.clone();
-        params["cursor"] = cursor.clone().map(Value::String).unwrap_or(Value::Null);
-        let response = app
-            .call_blocking("thread/list", params, timeout)
-            .map_err(|err| err.message)?;
-        if let Some(data) = response.get("data").and_then(Value::as_array) {
-            all.extend(data.iter().cloned());
+fn next_cursor_of(value: &Value) -> Option<String> {
+    value
+        .get("nextCursor")
+        .or_else(|| value.get("next_cursor"))
+        .and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_owned)
+}
+
+/// One `thread/list` page (up to `LIST_LIMIT` entries). Pagination belongs to the caller: the
+/// core never pre-fetches further pages on its own (spec 3.7).
+fn fetch_thread_page(app: &AppServer, base: Value, timeout: Duration) -> Result<Value, String> {
+    app.call_blocking("thread/list", base, timeout).map_err(|err| err.message)
+}
+
+fn upsert_summary_merge(list: &mut Vec<ThreadSummary>, incoming: ThreadSummary) {
+    if let Some(existing) = list.iter_mut().find(|summary| summary.id == incoming.id) {
+        let newer = incoming.activity_at_ms >= existing.activity_at_ms;
+        if !incoming.title.trim().is_empty() {
+            existing.title = incoming.title;
         }
-        if let Some(states) = response.get("readStates").and_then(Value::as_object) {
-            for (key, value) in states {
-                read_states.insert(key.clone(), value.clone());
+        if newer {
+            existing.status = incoming.status;
+            if !incoming.updated_at.is_empty() {
+                existing.updated_at = incoming.updated_at;
             }
+            existing.unread = incoming.unread;
+            existing.activity_at_ms = incoming.activity_at_ms;
         }
-        if all.len() >= LIST_MAX_ITEMS {
-            break;
+        if incoming.branch.is_some() {
+            existing.branch = incoming.branch;
         }
-        cursor = response
-            .get("nextCursor")
-            .and_then(Value::as_str)
-            .filter(|cursor| !cursor.is_empty())
-            .map(str::to_owned);
+        if !incoming.workspace_id.0.is_empty() {
+            existing.workspace_id = incoming.workspace_id;
+        }
+    } else {
+        list.push(incoming);
+    }
+}
+
+/// Read one complete thread (metadata plus every turn) for export/preview without disturbing the
+/// currently open conversation. Mirrors the web export path: `thread/read` for metadata and
+/// `thread/turns/list` pages (ascending, full items) for content.
+fn thread_read_rpc(app: &AppServer, id: &ThreadId, timeout: Duration) -> Result<Value, String> {
+    let meta = app
+        .call_blocking("thread/read", json!({ "threadId": id.as_str() }), timeout)
+        .map_err(|err| err.message)?;
+    let mut turns: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..READ_MAX_PAGES {
+        let page = match app.call_blocking(
+            "thread/turns/list",
+            json!({
+                "threadId": id.as_str(),
+                "limit": READ_TURNS_LIMIT,
+                "sortDirection": "asc",
+                "itemsView": "full",
+                "cursor": cursor,
+            }),
+            timeout,
+        ) {
+            Ok(page) => page,
+            Err(_) => break,
+        };
+        if let Some(data) = page.get("data").and_then(Value::as_array) {
+            turns.extend(data.iter().cloned());
+        }
+        cursor = next_cursor_of(&page);
         if cursor.is_none() {
             break;
         }
     }
-    Ok(json!({ "data": all, "readStates": Value::Object(read_states) }))
+    let mut thread = meta
+        .get("thread")
+        .cloned()
+        .or_else(|| meta.get("data").cloned())
+        .unwrap_or(meta);
+    if let Some(map) = thread.as_object_mut() {
+        if map
+            .get("turns")
+            .and_then(Value::as_array)
+            .is_none_or(|existing| existing.is_empty())
+        {
+            map.insert("turns".into(), Value::Array(turns));
+        }
+    }
+    Ok(json!({ "thread": thread }))
 }
 
 fn open_thread_rpc(app: &AppServer, id: &ThreadId, timeout: Duration) -> Result<Value, String> {
@@ -2673,19 +3061,25 @@ fn resolve_workspace_id(
     if path.is_empty() {
         return WorkspaceId::default();
     }
-    let mut best: Option<&str> = None;
+    // Match candidates by canonical equivalence (e.g. macOS `/tmp` vs `/private/tmp`) but keep
+    // the candidate's stored spelling as the workspace id so it stays equal to the saved path.
+    let mut best: Option<(String, String)> = None;
     for candidate in configured.iter().chain(discovered.iter()) {
         if candidate.is_empty() {
             continue;
         }
-        if path == *candidate || path.starts_with(&format!("{candidate}/")) {
-            if best.map_or(true, |current| candidate.len() > current.len()) {
-                best = Some(candidate.as_str());
+        let normalized = persist::normalize_path(candidate, home);
+        if normalized.is_empty() {
+            continue;
+        }
+        if path == normalized || path.starts_with(&format!("{normalized}/")) {
+            if best.as_ref().is_none_or(|(current, _)| normalized.len() > current.len()) {
+                best = Some((normalized, candidate.clone()));
             }
         }
     }
     match best {
-        Some(path) => WorkspaceId(path.to_owned()),
+        Some((_, candidate)) => WorkspaceId(candidate),
         None => WorkspaceId(path),
     }
 }

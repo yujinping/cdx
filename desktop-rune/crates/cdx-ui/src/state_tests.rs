@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cdx_contract::{
-    ApprovalDecision, Command, ConnectionState, CoreHandle, Event, FileNode, Item, ItemId,
-    StateSnapshot, Thread, ThreadId, ThreadStatus, ThreadSummary, Turn, TurnId, TurnStatus,
-    Workspace, WorkspaceId,
+    ActionId, ApprovalDecision, Command, ConnectionState, CoreHandle, Event, FileDiff, FileNode,
+    Item, ItemId, StateSnapshot, Thread, ThreadId, ThreadStatus, ThreadSummary, Turn, TurnId,
+    TurnStatus, Workspace, WorkspaceId,
 };
 use rune::{TextEdit, Waker};
 
-use crate::state::{InspectorTab, Scene, State, WakeSlot};
+use crate::state::{FilePreview, InspectorTab, Scene, State, WakeSlot, FILE_PREVIEW_LIMIT};
 
 #[derive(Default)]
 struct ScriptedInner {
@@ -64,6 +64,7 @@ fn summary(id: &str, workspace_id: &str) -> ThreadSummary {
         updated_at: "刚刚".into(),
         unread: false,
         branch: None,
+        activity_at_ms: 0,
     }
 }
 
@@ -83,17 +84,44 @@ fn thread(id: &str, workspace_id: &str) -> Thread {
     }
 }
 
+fn command_action(command: &Command) -> ActionId {
+    match command {
+        Command::WorkspaceAdd { action_id, .. }
+        | Command::ThreadCreate { action_id, .. }
+        | Command::ThreadFork { action_id, .. }
+        | Command::ReadFile { action_id, .. }
+        | Command::GitDiff { action_id, .. }
+        | Command::WorkspacePinRequest { action_id, .. }
+        | Command::WorkspaceReorder { action_id, .. }
+        | Command::SettingsUpdate { action_id, .. }
+        | Command::ThreadListPage { action_id, .. }
+        | Command::ThreadRead { action_id, .. } => action_id.clone(),
+        other => panic!("command has no action id: {other:?}"),
+    }
+}
+
 fn ready_snapshot() -> StateSnapshot {
     StateSnapshot {
         workspaces: vec![ws()],
         threads: vec![summary("t1", "ws-one"), summary("t2", "ws-one")],
         connection: ConnectionState::Connected,
+        ..StateSnapshot::default()
     }
 }
 
 fn opened_state(core: &Arc<ScriptedCore>) -> State {
     let mut state = State::new(core.clone(), Scene::Main);
     core.push(Event::Ready(ready_snapshot()));
+    assert!(state.poll_core());
+    core.push(Event::ThreadChanged { thread: thread("t1", "ws-one") });
+    assert!(state.poll_core());
+    core.clear_sent();
+    state
+}
+
+fn opened_two_workspace_state(core: &Arc<ScriptedCore>) -> State {
+    let mut state = State::new(core.clone(), Scene::Main);
+    core.push(Event::Ready(ready_snapshot_two()));
     assert!(state.poll_core());
     core.push(Event::ThreadChanged { thread: thread("t1", "ws-one") });
     assert!(state.poll_core());
@@ -317,6 +345,7 @@ fn ready_snapshot_two() -> StateSnapshot {
             summary("t2", "ws-two"),
         ],
         connection: ConnectionState::Connected,
+        ..StateSnapshot::default()
     }
 }
 
@@ -344,16 +373,28 @@ fn workspace_rows_toggle_without_switching_and_open_thread_expands_ancestors() {
 }
 
 #[test]
-fn create_thread_in_chooses_and_expands_the_workspace() {
+fn create_thread_in_expands_without_switching_until_the_matching_created_event() {
     let core = ScriptedCore::new();
-    let mut state = opened_state(&core);
+    let mut state = State::new(core.clone(), Scene::Main);
+    core.push(Event::Ready(ready_snapshot_two()));
+    state.poll_core();
+    core.push(Event::ThreadChanged { thread: thread("t1", "ws-one") });
+    state.poll_core();
+    core.clear_sent();
+
     state.create_thread_in(WorkspaceId::new("ws-two"));
+    let action_id = command_action(&core.sent().last().expect("ThreadCreate sent"));
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-one")));
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")));
+    assert!(state.is_workspace_expanded("/tmp/ws-two"));
+
+    let created = thread("t-new", "ws-two");
+    core.push(Event::ThreadCreated { action_id, thread: created.clone() });
+    assert!(state.poll_core());
     assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
-    assert!(state.is_workspace_expanded("/tmp/ws-two") || state.active_ws.is_some());
-    assert!(core
-        .sent()
-        .iter()
-        .any(|cmd| matches!(cmd, Command::ThreadCreate { workspace_id } if workspace_id.0 == "ws-two")));
+    assert_eq!(state.active_thread, Some(created.id.clone()));
+    assert_eq!(state.thread, Some(created));
+    assert_eq!(state.files_workspace, Some(WorkspaceId::new("ws-two")));
 }
 
 #[test]
@@ -405,7 +446,7 @@ fn workspace_and_thread_actions_dispatch_only_after_confirmation() {
 
     core.clear_sent();
     state.fork_thread(ThreadId::new("t1"));
-    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadFork { id } if id.0 == "t1")));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadFork { id, .. } if id.0 == "t1")));
 
     core.clear_sent();
     state.request_compact_thread(ThreadId::new("t1"));
@@ -441,26 +482,167 @@ fn opening_unread_threads_and_finishing_the_current_turn_feed_the_read_queue() {
 }
 
 #[test]
-fn stale_file_and_diff_results_are_ignored() {
-    use cdx_contract::FileDiff;
+fn file_and_diff_results_require_the_current_action_even_for_the_same_path() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+
+    state.select_file("/tmp/ws-one/a.rs".into());
+    let old_a = command_action(&core.sent().last().unwrap());
+    state.select_file("/tmp/ws-one/b.rs".into());
+    let _old_b = command_action(&core.sent().last().unwrap());
+    state.select_file("/tmp/ws-one/a.rs".into());
+    let fresh_a = command_action(&core.sent().last().unwrap());
+
+    core.push(Event::FileRead {
+        action_id: old_a,
+        path: "/tmp/ws-one/a.rs".into(),
+        content: Some("stale A".into()),
+        binary: false,
+        size: 7,
+    });
+    state.poll_core();
+    assert!(state.file_preview.is_none());
+
+    core.push(Event::FileRead {
+        action_id: fresh_a,
+        path: "/tmp/ws-one/a.rs".into(),
+        content: Some("fresh A".into()),
+        binary: false,
+        size: 7,
+    });
+    state.poll_core();
+    assert_eq!(
+        state.file_preview.as_ref().and_then(|preview| preview.content.as_deref()),
+        Some("fresh A")
+    );
+
+    state.select_changed_file("a.rs".into());
+    let old_diff = command_action(&core.sent().last().unwrap());
+    state.select_changed_file("b.rs".into());
+    let _newer_diff = command_action(&core.sent().last().unwrap());
+    state.select_changed_file("a.rs".into());
+    let fresh_diff = command_action(&core.sent().last().unwrap());
+    let diff = FileDiff { path: "a.rs".into(), added: 1, removed: 0, binary: false, hunks: Vec::new() };
+    core.push(Event::GitDiffLoaded {
+        action_id: old_diff,
+        workspace_id: WorkspaceId::new("ws-one"),
+        path: "a.rs".into(),
+        diff: diff.clone(),
+    });
+    state.poll_core();
+    assert!(state.git_diff_preview.is_none());
+    core.push(Event::GitDiffLoaded {
+        action_id: fresh_diff,
+        workspace_id: WorkspaceId::new("ws-one"),
+        path: "a.rs".into(),
+        diff,
+    });
+    state.poll_core();
+    assert!(state.git_diff_preview.is_some());
+}
+
+#[test]
+fn selecting_across_inspector_tabs_drops_the_other_tabs_preview_and_pending_request() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+
+    state.select_file("/tmp/ws-one/lib.rs".into());
+    let old_file = command_action(&core.sent().last().unwrap());
+    state.select_changed_file("lib.rs".into());
+    let current_diff = command_action(&core.sent().last().unwrap());
+    assert!(state.file_request.is_none());
+    assert!(state.file_preview.is_none());
+
+    core.push(Event::FileRead {
+        action_id: old_file,
+        path: "/tmp/ws-one/lib.rs".into(),
+        content: Some("stale file".into()),
+        binary: false,
+        size: 10,
+    });
+    core.push(Event::GitDiffLoaded {
+        action_id: current_diff,
+        workspace_id: WorkspaceId::new("ws-one"),
+        path: "lib.rs".into(),
+        diff: FileDiff { path: "lib.rs".into(), added: 1, removed: 0, binary: false, hunks: Vec::new() },
+    });
+    state.poll_core();
+    assert!(state.file_preview.is_none());
+    assert!(state.git_diff_preview.is_some());
+
+    state.select_file("/tmp/ws-one/lib.rs".into());
+    assert!(state.git_diff_request.is_none());
+    assert!(state.git_diff_preview.is_none());
+    assert!(state.git_diff_preview_error.is_none());
+}
+
+#[test]
+fn matching_read_errors_show_inline_failure_and_unrelated_errors_do_not_clear_requests() {
     let core = ScriptedCore::new();
     let mut state = opened_state(&core);
     state.select_file("/tmp/ws-one/a.rs".into());
-    core.push(Event::FileRead { path: "/tmp/ws-one/b.rs".into(), content: Some("wrong".into()), binary: false, size: 5 });
-    state.poll_core();
-    assert!(state.file_preview.is_none());
-    core.push(Event::FileRead { path: "/tmp/ws-one/a.rs".into(), content: Some("ok".into()), binary: false, size: 2 });
-    state.poll_core();
-    assert_eq!(state.file_preview.as_ref().unwrap().content.as_deref(), Some("ok"));
+    let action = command_action(&core.sent().last().unwrap());
 
-    state.select_changed_file("a.rs".into());
-    let diff = FileDiff { path: "a.rs".into(), added: 1, removed: 0, binary: false, hunks: Vec::new() };
-    core.push(Event::GitDiffLoaded { workspace_id: WorkspaceId::new("ws-one"), path: "other.rs".into(), diff: diff.clone() });
+    core.push(Event::Error { action_id: None, message: "unrelated".into() });
     state.poll_core();
-    assert!(state.git_diff_preview.is_none());
-    core.push(Event::GitDiffLoaded { workspace_id: WorkspaceId::new("ws-one"), path: "a.rs".into(), diff });
+    assert_eq!(state.file_request.as_ref(), Some(&action));
+    assert!(state.file_preview_error.is_none());
+
+    core.push(Event::Error { action_id: Some(action), message: "permission denied".into() });
     state.poll_core();
-    assert!(state.git_diff_preview.is_some());
+    assert!(state.file_request.is_none());
+    assert!(state.file_preview.is_none());
+    assert_eq!(state.file_preview_error.as_deref(), Some("permission denied"));
+}
+
+#[test]
+fn large_text_preview_is_utf8_safe_and_retains_only_the_prefix() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.select_file("/tmp/ws-one/large.txt".into());
+    let action = command_action(&core.sent().last().unwrap());
+
+    let mut content = "a".repeat(FILE_PREVIEW_LIMIT - 1);
+    content.push('你');
+    content.push_str(&"b".repeat(128));
+    let original_size = content.len();
+    core.push(Event::FileRead {
+        action_id: action,
+        path: "/tmp/ws-one/large.txt".into(),
+        content: Some(content),
+        binary: false,
+        size: original_size as u64,
+    });
+    state.poll_core();
+
+    let preview = state.file_preview.as_ref().expect("preview");
+    assert!(preview.truncated);
+    assert_eq!(preview.size, original_size as u64);
+    let kept = preview.content.as_deref().unwrap();
+    assert_eq!(kept.len(), FILE_PREVIEW_LIMIT - 1);
+    assert!(kept.bytes().all(|byte| byte == b'a'));
+}
+
+#[test]
+fn binary_preview_drops_payload_and_does_not_share_the_read_error_state() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.select_file("/tmp/ws-one/blob.bin".into());
+    let action = command_action(&core.sent().last().unwrap());
+    core.push(Event::FileRead {
+        action_id: action,
+        path: "/tmp/ws-one/blob.bin".into(),
+        content: Some("must not be retained".into()),
+        binary: true,
+        size: 64,
+    });
+    state.poll_core();
+
+    let preview = state.file_preview.as_ref().unwrap();
+    assert!(preview.binary);
+    assert!(preview.content.is_none());
+    assert!(!preview.truncated);
+    assert!(state.file_preview_error.is_none());
 }
 
 #[test]
@@ -486,11 +668,11 @@ fn archive_pin_refresh_and_rename_follow_the_contract_without_empty_writes() {
 
     core.clear_sent();
     state.toggle_workspace_pin(WorkspaceId::new("ws-one"));
-    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::WorkspacePin { id, pinned: true } if id.0 == "ws-one")));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::WorkspacePinRequest { id, pinned: true, .. } if id.0 == "ws-one")));
 
     core.clear_sent();
     state.refresh_threads();
-    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadList { workspace_id: None, query } if query.is_empty())));
+    assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::ThreadListPage { workspace_id: None, query, cursor: None, append: false, .. } if query.is_empty())));
 
     state.refresh_git_status();
     assert!(core.sent().iter().any(|cmd| matches!(cmd, Command::GitStatus { workspace_id } if workspace_id.0 == "ws-one")));
@@ -540,20 +722,500 @@ fn startup_auto_open_does_not_override_a_persisted_collapse() {
 }
 
 #[test]
-fn added_workspace_expands_the_path_returned_by_core() {
+fn added_workspace_expands_only_after_the_matching_workspace_added_event() {
     let core = ScriptedCore::new();
     let mut state = opened_state(&core);
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = crate::preferences::prefs_path(prefs_dir.path());
+    state.install_preferences_path(prefs_path.clone());
     state.dialog = Some(crate::DialogKind::AddWorkspace);
     state.dialog_input = TextEdit::new("~/work/link");
     state.confirm_add_workspace();
+    let action = command_action(&core.sent().last().unwrap());
+
+    assert!(!state.is_workspace_expanded("/real/work/link"));
+    assert!(!state.is_workspace_expanded("~/work/link"));
+    assert!(!prefs_path.exists(), "confirmation alone must not persist expansion");
 
     let mut workspaces = ready_snapshot().workspaces;
-    workspaces.push(Workspace::new("ws-new", "link", "/real/work/link"));
+    let added = Workspace::new("ws-new", "link", "/real/work/link");
+    workspaces.push(added.clone());
     core.push(Event::WorkspacesChanged { workspaces });
-    assert!(state.poll_core());
+    state.poll_core();
     assert!(
-        state.is_workspace_expanded("/real/work/link"),
-        "the core may resolve a symlink or ~ before returning the workspace path"
+        !state.is_workspace_expanded("/real/work/link"),
+        "a generic list refresh cannot satisfy the pending add"
     );
+
+    core.push(Event::WorkspaceAdded { action_id: action, workspace: added });
+    state.poll_core();
+    assert!(state.is_workspace_expanded("/real/work/link"));
     assert!(state.is_workspace_expanded("/real/work"));
+    assert!(prefs_path.exists(), "matching success persists the core-returned path");
+}
+
+#[test]
+fn failed_workspace_add_clears_its_pending_action_without_writing_expansion() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = crate::preferences::prefs_path(prefs_dir.path());
+    state.install_preferences_path(prefs_path.clone());
+    state.dialog = Some(crate::DialogKind::AddWorkspace);
+    state.dialog_input = TextEdit::new("/no/such/workspace");
+    state.confirm_add_workspace();
+    let action = command_action(&core.sent().last().unwrap());
+
+    core.push(Event::Error { action_id: None, message: "unrelated".into() });
+    state.poll_core();
+    assert!(!prefs_path.exists(), "unrelated errors do not change the pending add");
+
+    core.push(Event::Error { action_id: Some(action.clone()), message: "目录不存在".into() });
+    state.poll_core();
+    assert!(state.toast.as_deref().is_some_and(|message| message.contains("不存在")));
+    assert!(!prefs_path.exists());
+    assert!(!state.is_workspace_expanded("/no/such/workspace"));
+
+    // Even a late success with the failed action must not resurrect the cancelled preference.
+    core.push(Event::WorkspaceAdded {
+        action_id: action,
+        workspace: Workspace::new("ws-bad", "workspace", "/no/such/workspace"),
+    });
+    state.poll_core();
+    assert!(!state.is_workspace_expanded("/no/such/workspace"));
+}
+
+
+#[test]
+fn cross_workspace_fork_activates_the_returned_workspace_and_clears_foreign_preview() {
+    let core = ScriptedCore::new();
+    let mut state = opened_two_workspace_state(&core);
+    state.files_root = Some(FileNode::dir("one", "/tmp/ws-one", Vec::new()));
+    state.files_workspace = Some(WorkspaceId::new("ws-one"));
+    state.selected_file = Some("/tmp/ws-one/old.rs".into());
+    state.file_preview = Some(FilePreview {
+        path: "/tmp/ws-one/old.rs".into(),
+        content: Some("old".into()),
+        binary: false,
+        size: 3,
+        truncated: false,
+    });
+
+    state.fork_thread(ThreadId::new("t2"));
+    let action = command_action(&core.sent().last().unwrap());
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-one")));
+    assert!(state.file_preview.is_some(), "nothing switches before ThreadCreated");
+
+    let forked = thread("t-fork", "ws-two");
+    core.push(Event::ThreadCreated { action_id: action, thread: forked.clone() });
+    assert!(state.poll_core());
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
+    assert_eq!(state.active_thread, Some(forked.id));
+    assert_eq!(state.files_workspace, Some(WorkspaceId::new("ws-two")));
+    assert!(state.files_root.is_none());
+    assert!(state.selected_file.is_none());
+    assert!(state.file_preview.is_none());
+    assert!(state.git_diff_preview.is_none());
+    assert!(state.is_workspace_expanded("/tmp/ws-two"));
+}
+
+#[test]
+fn ordinary_thread_changed_events_never_activate_a_new_thread_or_consume_pending() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-one"));
+    let action = command_action(&core.sent().last().unwrap());
+
+    let mut current = thread("t1", "ws-one");
+    current.title = "streamed".into();
+    core.push(Event::ThreadChanged { thread: current });
+    core.push(Event::ThreadChanged { thread: thread("t-existing", "ws-one") });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")));
+    assert_eq!(state.thread.as_ref().unwrap().id, ThreadId::new("t1"));
+
+    let created = thread("t-new", "ws-one");
+    core.push(Event::ThreadCreated { action_id: action, thread: created.clone() });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(created.id.clone()));
+    assert_eq!(state.thread, Some(created));
+}
+
+#[test]
+fn explicit_open_cancels_a_pending_create_and_the_late_create_only_updates_the_list() {
+    let core = ScriptedCore::new();
+    let mut state = opened_two_workspace_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-one"));
+    let create_action = command_action(&core.sent().last().unwrap());
+
+    state.open_thread(ThreadId::new("t2"));
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
+    assert_eq!(state.active_thread, Some(ThreadId::new("t2")));
+    assert!(state.thread.is_none(), "explicit open waits for its ThreadChanged");
+
+    let late_created = thread("t-late", "ws-one");
+    core.push(Event::ThreadCreated {
+        action_id: create_action,
+        thread: late_created.clone(),
+    });
+    state.poll_core();
+    assert_eq!(state.active_ws, Some(WorkspaceId::new("ws-two")));
+    assert_eq!(state.active_thread, Some(ThreadId::new("t2")));
+    assert!(state.snapshot.threads.iter().any(|summary| summary.id == late_created.id));
+
+    let opened = thread("t2", "ws-two");
+    core.push(Event::ThreadChanged { thread: opened.clone() });
+    state.poll_core();
+    assert_eq!(state.thread, Some(opened));
+}
+
+#[test]
+fn matching_thread_errors_clear_pending_while_unrelated_errors_do_not() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-one"));
+    let action = command_action(&core.sent().last().unwrap());
+
+    core.push(Event::Error { action_id: None, message: "unrelated".into() });
+    state.poll_core();
+    let created = thread("t-new", "ws-one");
+    core.push(Event::ThreadCreated { action_id: action, thread: created.clone() });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(created.id));
+
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-one"));
+    let action = command_action(&core.sent().last().unwrap());
+    core.push(Event::Error {
+        action_id: Some(action.clone()),
+        message: "cannot create".into(),
+    });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")));
+
+    let late = thread("t-late", "ws-one");
+    core.push(Event::ThreadCreated { action_id: action, thread: late });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")), "failed action stays cancelled");
+}
+
+#[test]
+fn disconnecting_clears_thread_and_workspace_waits() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.create_thread_in(WorkspaceId::new("ws-one"));
+    let create_action = command_action(&core.sent().last().unwrap());
+
+    core.push(Event::ConnectionState { state: ConnectionState::Disconnected });
+    state.poll_core();
+    let late = thread("t-late", "ws-one");
+    core.push(Event::ThreadCreated { action_id: create_action, thread: late });
+    state.poll_core();
+    assert_eq!(state.active_thread, Some(ThreadId::new("t1")));
+}
+
+
+#[test]
+fn search_debounces_280ms_and_clears_immediately() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.search = TextEdit::new("rune");
+
+    let tick = state.poll_search(10.0);
+    assert!(!tick.dispatched, "first observation only arms the debounce");
+    assert_eq!(tick.wake_after, Some(10.28));
+    assert!(!state.poll_search(10.27).dispatched);
+    assert!(state.poll_search(10.28).dispatched);
+
+    let commands = core.sent();
+    assert!(matches!(
+        commands.last(),
+        Some(Command::ThreadListPage { query, archived: false, cursor: None, append: false, .. })
+            if query == "rune"
+    ));
+
+    core.clear_sent();
+    state.search = TextEdit::new("");
+    let tick = state.poll_search(10.29);
+    assert!(tick.dispatched, "clearing search resets without waiting for another debounce");
+    assert!(matches!(
+        core.sent().last(),
+        Some(Command::ThreadListPage { query, cursor: None, append: false, .. }) if query.is_empty()
+    ));
+}
+
+#[test]
+fn thread_pages_append_dedupe_and_failure_keeps_the_cursor() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    let mut snap = ready_snapshot();
+    snap.next_cursor = Some("c1".into());
+    core.push(Event::Ready(snap));
+    state.poll_core();
+    core.push(Event::ThreadChanged { thread: thread("t1", "ws-one") });
+    state.poll_core();
+    core.clear_sent();
+
+    assert!(state.load_more_threads());
+    let action1 = command_action(core.sent().last().unwrap());
+    assert!(matches!(
+        core.sent().last(),
+        Some(Command::ThreadListPage { cursor: Some(c1), append: true, .. }) if c1 == "c1"
+    ));
+    assert!(!state.load_more_threads(), "one page request is in flight at a time");
+
+    let mut newer = summary("t3", "ws-one");
+    newer.activity_at_ms = 50;
+    let mut duplicate = summary("t1", "ws-one");
+    duplicate.activity_at_ms = 100;
+    duplicate.title = "Fresh title".into();
+    core.push(cdx_contract::Event::ThreadsPage {
+        action_id: action1,
+        workspace_id: None,
+        query: String::new(),
+        archived: false,
+        cursor: Some("c1".into()),
+        next_cursor: Some("c2".into()),
+        threads: vec![duplicate, newer],
+        replace: false,
+    });
+    state.poll_core();
+    assert_eq!(state.snapshot.next_cursor.as_deref(), Some("c2"));
+    assert_eq!(state.snapshot.threads.iter().filter(|t| t.id.0 == "t1").count(), 1);
+    assert_eq!(state.snapshot.threads.iter().find(|t| t.id.0 == "t1").unwrap().title, "Fresh title");
+
+    assert!(state.load_more_threads());
+    let action2 = command_action(core.sent().last().unwrap());
+    core.push(cdx_contract::Event::Error { action_id: Some(action2), message: "boom".into() });
+    state.poll_core();
+    assert_eq!(state.snapshot.next_cursor.as_deref(), Some("c2"), "a failed page preserves the cursor");
+    assert!(!state.threads_loading);
+    assert_eq!(state.toast.as_deref(), Some("加载会话失败"));
+
+    assert!(state.load_more_threads());
+    let action3 = command_action(core.sent().last().unwrap());
+    core.push(cdx_contract::Event::ThreadsPage {
+        action_id: action3,
+        workspace_id: None,
+        query: String::new(),
+        archived: false,
+        cursor: Some("c2".into()),
+        next_cursor: Some("c2".into()),
+        threads: Vec::new(),
+        replace: false,
+    });
+    state.poll_core();
+    assert_eq!(state.snapshot.next_cursor, None, "an unchanged cursor never loops forever");
+}
+
+#[test]
+fn workspace_ops_settings_optimism_and_rollback_follow_acknowledgements() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.attention_read_queue = vec![ThreadId::new("t1")];
+    state.set_attention_read_limit(0);
+    assert_eq!(state.attention_read_limit, 0);
+    assert!(state.attention_read_queue.is_empty());
+    let action = command_action(core.sent().last().unwrap());
+    core.push(Event::Error { action_id: Some(action), message: "disk full".into() });
+    state.poll_core();
+    assert_eq!(state.attention_read_limit, 3, "a failed settings write rolls back");
+    assert_eq!(state.attention_read_queue, vec![ThreadId::new("t1")]);
+    assert_eq!(state.toast.as_deref(), Some("保存设置失败"));
+
+    core.clear_sent();
+    state.toggle_workspace_pin(WorkspaceId::new("ws-one"));
+    let pin_action = command_action(core.sent().last().unwrap());
+    let mut pinned = ws();
+    pinned.pinned = true;
+    pinned.pinned_at = 9;
+    let mut hidden = vec!["/tmp/hidden".to_owned()];
+    core.push(cdx_contract::Event::WorkspaceOpsApplied {
+        action_id: pin_action,
+        workspaces: vec![pinned],
+        hidden: hidden.clone(),
+        pinned_max: 2,
+        attention_read_limit: 4,
+        evicted: 1,
+        unpinned: 0,
+    });
+    state.poll_core();
+    assert!(state.snapshot.workspaces[0].pinned);
+    assert_eq!(state.snapshot.hidden, hidden);
+    assert_eq!(state.pinned_max, 2);
+    assert_eq!(state.attention_read_limit, 4);
+    assert_eq!(state.toast.as_deref(), Some("已置顶，自动取消 1 个较早的置顶"));
+    hidden.clear();
+
+    core.clear_sent();
+    state.reorder_workspaces(vec!["/tmp/ws-two".into(), "/tmp/ws-one".into()]);
+    let reorder_action = command_action(core.sent().last().unwrap());
+    assert_eq!(state.reorder_snapshot.as_ref().unwrap()[0].id.0, "ws-one");
+    core.push(Event::Error { action_id: Some(reorder_action), message: "write failed".into() });
+    state.poll_core();
+    assert_eq!(state.snapshot.workspaces[0].id.0, "ws-one", "failed reorder restores the snapshot");
+    assert!(state.reorder_snapshot.is_none());
+    assert_eq!(state.toast.as_deref(), Some("排序保存失败"));
+}
+
+#[test]
+fn archive_filter_removes_the_current_thread_and_returns_to_a_new_conversation() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.set_archived_view(true);
+    assert!(matches!(
+        core.sent().last(),
+        Some(Command::ThreadListPage { archived: true, cursor: None, .. })
+    ));
+    state.archive_thread(ThreadId::new("t1"));
+    core.push(Event::ThreadRemoved { id: ThreadId::new("t1") });
+    state.poll_core();
+    assert!(state.active_thread.is_none());
+    assert!(state.thread.is_none());
+    assert!(state.snapshot.threads.iter().all(|t| t.id.0 != "t1"));
+    assert_eq!(state.toast.as_deref(), Some("已归档"));
+}
+
+#[test]
+fn export_reads_on_demand_and_platform_actions_are_queued_not_executed() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.export_thread(ThreadId::new("t2"), crate::state::ExportFormat::Markdown);
+    let action = command_action(core.sent().last().unwrap());
+    assert!(matches!(core.sent().last(), Some(Command::ThreadRead { id, .. }) if id.0 == "t2"));
+    let mut full = thread("t2", "ws-one");
+    full.title = "Exported title".into();
+    full.turns[0].items.push(Item::AgentMessage { text: "hello export".into() });
+    core.push(Event::ThreadReadLoaded { action_id: action, thread: full });
+    state.poll_core();
+
+    let req = state.pending_platform.front().expect("save dialog request queued");
+    match req {
+        crate::state::PlatformRequest::SaveFile { filename, content } => {
+            assert!(filename.ends_with(".md"));
+            assert!(content.contains("# Exported title"));
+            assert!(content.contains("hello export"));
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+
+    state.copy_resume_command(ThreadId::new("t2"));
+    assert!(matches!(
+        state.pending_platform.back(),
+        Some(crate::state::PlatformRequest::Copy(text)) if text == "codex resume t2"
+    ));
+    assert_eq!(state.toast.as_deref(), Some("已复制：codex resume t2"));
+}
+
+#[test]
+fn scroll_paging_needs_an_expanded_workspace_and_keeps_filling_at_the_bottom() {
+    let core = ScriptedCore::new();
+    let mut state = State::new(core.clone(), Scene::Main);
+    let mut snap = ready_snapshot();
+    snap.workspaces = vec![
+        Workspace::new("ws-a", "a", "/tmp/group/a"),
+        Workspace::new("ws-b", "b", "/tmp/group/b"),
+    ];
+    snap.threads = vec![summary("t1", "ws-a")];
+    snap.next_cursor = Some("c1".into());
+    core.push(Event::Ready(snap));
+    state.poll_core();
+    core.clear_sent();
+
+    // Collapse the active workspace and its synthetic parent: nothing is expanded, so a scroll
+    // to the bottom must not request another page.
+    state.workspace_expanded.insert("/tmp/group".into(), false);
+    state.workspace_expanded.insert("/tmp/group/a".into(), false);
+    assert!(!state.load_more_threads(), "all-collapsed tree does not page");
+    assert!(core.sent().is_empty());
+
+    // Expanding the synthetic folder alone still exposes no sessions.
+    state.workspace_expanded.insert("/tmp/group".into(), true);
+    assert!(!state.load_more_threads(), "an expanded empty synthetic folder does not page");
+    assert!(core.sent().is_empty());
+
+    state.workspace_expanded.insert("/tmp/group/a".into(), true);
+    assert!(state.load_more_threads(), "an expanded real workspace pages");
+    let first = command_action(core.sent().last().unwrap());
+    assert!(matches!(
+        core.sent().last(),
+        Some(Command::ThreadListPage { cursor: Some(c), append: true, .. }) if c == "c1"
+    ));
+
+    // Still within 120 pt of the bottom after an append: the next frame keeps filling.
+    state.scroll_near_bottom = true;
+    core.push(Event::ThreadsPage {
+        action_id: first,
+        workspace_id: None,
+        query: String::new(),
+        archived: false,
+        cursor: Some("c1".into()),
+        next_cursor: Some("c2".into()),
+        threads: vec![summary("t2", "ws-a")],
+        replace: false,
+    });
+    state.poll_core();
+    assert_eq!(state.snapshot.next_cursor.as_deref(), Some("c2"));
+    assert!(
+        matches!(
+            core.sent().last(),
+            Some(Command::ThreadListPage { cursor: Some(c), append: true, .. }) if c == "c2"
+        ),
+        "the bottom-following append is queued automatically"
+    );
+    assert!(state.threads_loading, "the chained request is in flight");
+
+    // Leaving the bottom stops the chain once the in-flight page lands.
+    state.scroll_near_bottom = false;
+    let chained = command_action(core.sent().last().unwrap());
+    core.push(Event::ThreadsPage {
+        action_id: chained,
+        workspace_id: None,
+        query: String::new(),
+        archived: false,
+        cursor: Some("c2".into()),
+        next_cursor: Some("c3".into()),
+        threads: vec![summary("t3", "ws-a")],
+        replace: false,
+    });
+    state.poll_core();
+    let sent_len = core.sent().len();
+    assert_eq!(state.snapshot.next_cursor.as_deref(), Some("c3"));
+    assert!(matches!(
+        core.sent().last(),
+        Some(Command::ThreadListPage { cursor: Some(c), append: true, .. }) if c == "c2"
+    ), "no further page is dispatched after leaving the bottom");
+    assert_eq!(core.sent().len(), sent_len);
+}
+
+#[test]
+fn settings_ack_reports_evictions_and_lowering_the_read_cap_trims_immediately() {
+    let core = ScriptedCore::new();
+    let mut state = opened_state(&core);
+    state.attention_read_queue = vec![ThreadId::new("t1"), ThreadId::new("t2")];
+    state.set_attention_read_limit(1);
+    assert_eq!(state.attention_read_limit, 1);
+    assert_eq!(
+        state.attention_read_queue,
+        vec![ThreadId::new("t2")],
+        "lowering the cap immediately trims the read queue to the most recent entry"
+    );
+    let action = command_action(core.sent().last().unwrap());
+    core.push(Event::WorkspaceOpsApplied {
+        action_id: action,
+        workspaces: vec![ws()],
+        hidden: Vec::new(),
+        pinned_max: 3,
+        attention_read_limit: 1,
+        evicted: 0,
+        unpinned: 2,
+    });
+    state.poll_core();
+    assert_eq!(state.attention_read_limit, 1);
+    assert_eq!(
+        state.toast.as_deref(),
+        Some("已取消 2 个较早的置顶"),
+        "the server-reported evictions are toasted"
+    );
 }

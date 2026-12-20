@@ -122,7 +122,7 @@ fn real_app_server_thread_lifecycle_and_shutdown() {
         .map(|ws| ws.id.clone())
         .expect("workspace loaded from workspaces.json");
 
-    core.send(Command::ThreadCreate { workspace_id: ws_id.clone() });
+    core.send(Command::ThreadCreate { workspace_id: ws_id.clone(), action_id: "ui-create".into() });
     let created = events.wait_for(Duration::from_secs(30), "created thread", |event| {
         matches!(event, Event::ThreadChanged { thread } if thread.workspace_id == ws_id)
     });
@@ -144,7 +144,7 @@ fn real_app_server_thread_lifecycle_and_shutdown() {
         matches!(event, Event::ThreadRemoved { id } if id == &first_id)
     });
 
-    core.send(Command::ThreadCreate { workspace_id: ws_id.clone() });
+    core.send(Command::ThreadCreate { workspace_id: ws_id.clone(), action_id: "ui-create".into() });
     let created = events.wait_for(Duration::from_secs(30), "second created thread", |event| {
         matches!(event, Event::ThreadChanged { thread } if thread.workspace_id == ws_id && thread.id != first_id)
     });

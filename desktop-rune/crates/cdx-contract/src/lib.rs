@@ -52,6 +52,7 @@ id_type!(WorkspaceId, "Identifier of a workspace (a folder on disk).");
 id_type!(ThreadId, "Identifier of a conversation thread.");
 id_type!(TurnId, "Identifier of one user→agent turn inside a thread.");
 id_type!(ItemId, "Identifier of one timeline item inside a turn.");
+id_type!(ActionId, "UI-generated identifier correlating a command with its completion or error.");
 
 // ---------------------------------------------------------------------------
 // Domain types
@@ -65,11 +66,31 @@ pub struct Workspace {
     pub path: String,
     pub pinned: bool,
     pub thread_count: usize,
+    /// Whether the directory currently exists on disk.
+    #[serde(default = "default_true")]
+    pub exists: bool,
+    /// Creation time in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub added_at: i64,
+    /// Pin time in milliseconds since the Unix epoch; zero when unpinned.
+    #[serde(default)]
+    pub pinned_at: i64,
 }
+
+fn default_true() -> bool { true }
 
 impl Workspace {
     pub fn new(id: impl Into<WorkspaceId>, name: impl Into<String>, path: impl Into<String>) -> Self {
-        Self { id: id.into(), name: name.into(), path: path.into(), pinned: false, thread_count: 0 }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            pinned: false,
+            thread_count: 0,
+            exists: true,
+            added_at: 0,
+            pinned_at: 0,
+        }
     }
 }
 
@@ -100,6 +121,9 @@ pub struct ThreadSummary {
     pub updated_at: String,
     pub unread: bool,
     pub branch: Option<String>,
+    /// Greatest of updated/created/first-message timestamps, in milliseconds.
+    #[serde(default)]
+    pub activity_at_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,12 +280,37 @@ impl FileNode {
 // Snapshot, connection, decisions
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StateSnapshot {
     pub workspaces: Vec<Workspace>,
     pub threads: Vec<ThreadSummary>,
     pub connection: ConnectionState,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default = "default_pinned_max")]
+    pub pinned_max: usize,
+    #[serde(default = "default_attention_read_limit")]
+    pub attention_read_limit: usize,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
 }
+
+impl Default for StateSnapshot {
+    fn default() -> Self {
+        Self {
+            workspaces: Vec::new(),
+            threads: Vec::new(),
+            connection: ConnectionState::default(),
+            hidden: Vec::new(),
+            pinned_max: default_pinned_max(),
+            attention_read_limit: default_attention_read_limit(),
+            next_cursor: None,
+        }
+    }
+}
+
+fn default_pinned_max() -> usize { 3 }
+fn default_attention_read_limit() -> usize { 3 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -326,18 +375,46 @@ impl PermissionMode {
 pub enum Command {
     Bootstrap,
     WorkspaceList,
-    WorkspaceAdd { path: String },
+    WorkspaceAdd { path: String, action_id: ActionId },
     WorkspaceRemove { id: WorkspaceId },
     WorkspaceRename { id: WorkspaceId, name: String },
     WorkspacePin { id: WorkspaceId, pinned: bool },
+    /// Correlated pin/unpin used by the desktop UI so failures can roll back optimistically.
+    WorkspacePinRequest { id: WorkspaceId, pinned: bool, action_id: ActionId },
+    /// Persist a full manual workspace order. The actor replies with `WorkspaceOpsApplied`.
+    WorkspaceReorder { paths: Vec<String>, action_id: ActionId },
+    /// Update the shared settings fields consumed by the sidebar.
+    SettingsUpdate {
+        #[serde(default)]
+        pinned_max: Option<usize>,
+        #[serde(default)]
+        attention_read_limit: Option<usize>,
+        action_id: ActionId,
+    },
     ThreadList { workspace_id: Option<WorkspaceId>, query: String },
+    /// Cursor-based server-side thread list with search and archive filtering.
+    ThreadListPage {
+        #[serde(default)]
+        workspace_id: Option<WorkspaceId>,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        archived: bool,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        append: bool,
+        action_id: ActionId,
+    },
+    /// Read the complete thread without changing the currently visible thread.
+    ThreadRead { id: ThreadId, action_id: ActionId },
     ThreadOpen { id: ThreadId },
     ThreadLoadEarlier { id: ThreadId, count: u32 },
-    ThreadCreate { workspace_id: WorkspaceId },
+    ThreadCreate { workspace_id: WorkspaceId, action_id: ActionId },
     ThreadRename { id: ThreadId, title: String },
     ThreadArchive { id: ThreadId },
     ThreadDelete { id: ThreadId },
-    ThreadFork { id: ThreadId },
+    ThreadFork { id: ThreadId, action_id: ActionId },
     ThreadCompact { id: ThreadId },
     SendMessage { thread_id: ThreadId, text: String, #[serde(default)] images: Vec<ImageRef> },
     Interrupt { thread_id: ThreadId },
@@ -347,9 +424,9 @@ pub enum Command {
     SetPermissionMode { thread_id: ThreadId, mode: PermissionMode },
     SetModel { thread_id: ThreadId, model: String },
     GitStatus { workspace_id: WorkspaceId },
-    GitDiff { workspace_id: WorkspaceId, path: String },
+    GitDiff { workspace_id: WorkspaceId, path: String, action_id: ActionId },
     ListFiles { root: String, dir: String },
-    ReadFile { path: String },
+    ReadFile { path: String, action_id: ActionId },
     SearchThreads { query: String },
     Shutdown,
 }
@@ -364,8 +441,38 @@ pub enum Command {
 pub enum Event {
     Ready(StateSnapshot),
     WorkspacesChanged { workspaces: Vec<Workspace> },
+    WorkspaceAdded { action_id: ActionId, workspace: Workspace },
+    /// Full authoritative result of a reorder, pin or settings update.
+    WorkspaceOpsApplied {
+        action_id: ActionId,
+        workspaces: Vec<Workspace>,
+        hidden: Vec<String>,
+        pinned_max: usize,
+        attention_read_limit: usize,
+        #[serde(default)]
+        evicted: usize,
+        #[serde(default)]
+        unpinned: usize,
+    },
     ThreadsChanged { workspace_id: Option<WorkspaceId>, threads: Vec<ThreadSummary> },
+    ThreadsPage {
+        action_id: ActionId,
+        #[serde(default)]
+        workspace_id: Option<WorkspaceId>,
+        #[serde(default)]
+        query: String,
+        #[serde(default)]
+        archived: bool,
+        #[serde(default)]
+        cursor: Option<String>,
+        #[serde(default)]
+        next_cursor: Option<String>,
+        threads: Vec<ThreadSummary>,
+        replace: bool,
+    },
+    ThreadReadLoaded { action_id: ActionId, thread: Thread },
     ThreadChanged { thread: Thread },
+    ThreadCreated { action_id: ActionId, thread: Thread },
     TurnStarted { thread_id: ThreadId, turn_id: TurnId },
     ItemDelta { thread_id: ThreadId, item_id: ItemId, delta: String },
     ItemUpdated { thread_id: ThreadId, item: Item },
@@ -373,9 +480,9 @@ pub enum Event {
     ItemUpserted { thread_id: ThreadId, turn_id: TurnId, item_id: ItemId, item: Item },
     ItemRemoved { thread_id: ThreadId, turn_id: TurnId, item_id: ItemId },
     RequestResolved { request_id: String },
-    FileRead { path: String, content: Option<String>, binary: bool, size: u64 },
+    FileRead { action_id: ActionId, path: String, content: Option<String>, binary: bool, size: u64 },
     GitStatusLoaded { workspace_id: WorkspaceId, status: Option<GitStatus> },
-    GitDiffLoaded { workspace_id: WorkspaceId, path: String, diff: FileDiff },
+    GitDiffLoaded { action_id: ActionId, workspace_id: WorkspaceId, path: String, diff: FileDiff },
     ThreadRemoved { id: ThreadId },
     TurnEnded { thread_id: ThreadId, turn_id: TurnId, status: TurnStatus },
     ApprovalRequested { thread_id: ThreadId, request_id: String, command: String },
@@ -383,7 +490,7 @@ pub enum Event {
     ThreadStatusChanged { thread_id: ThreadId, status: ThreadStatus },
     ConnectionState { state: ConnectionState },
     FilesChanged { workspace_id: WorkspaceId, root: FileNode },
-    Error { message: String },
+    Error { #[serde(default)] action_id: Option<ActionId>, message: String },
 }
 
 // ---------------------------------------------------------------------------

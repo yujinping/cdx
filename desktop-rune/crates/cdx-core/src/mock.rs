@@ -100,6 +100,160 @@ impl Default for MockCore {
     }
 }
 
+fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+impl Inner {
+    fn workspace_ops_event(&self, action_id: ActionId, evicted: usize, unpinned: usize) -> Event {
+        Event::WorkspaceOpsApplied {
+            action_id,
+            workspaces: self.snapshot.workspaces.clone(),
+            hidden: self.snapshot.hidden.clone(),
+            pinned_max: self.snapshot.pinned_max,
+            attention_read_limit: self.snapshot.attention_read_limit,
+            evicted,
+            unpinned,
+        }
+    }
+
+    /// Mirror the core pin/unpin semantics for UI tests: pinned block first, oldest pin evicted
+    /// when the cap is reached, unpinned rows land right after the remaining pinned block.
+    fn pin_request(&mut self, id: &WorkspaceId, pinned: bool) -> (usize, usize) {
+        let Some(index) = self.snapshot.workspaces.iter().position(|ws| &ws.id == id) else {
+            return (0, 0);
+        };
+        if pinned {
+            if self.snapshot.workspaces[index].pinned {
+                return (0, 0);
+            }
+            let max = self.snapshot.pinned_max.max(1);
+            let mut row = self.snapshot.workspaces.remove(index);
+            row.pinned = true;
+            row.pinned_at = now_ms();
+            let pinned_count = self.snapshot.workspaces.iter().filter(|ws| ws.pinned).count();
+            let mut evicted_row = None;
+            if pinned_count >= max {
+                let victim = self
+                    .snapshot
+                    .workspaces
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ws)| ws.pinned)
+                    .min_by_key(|(_, ws)| ws.pinned_at)
+                    .map(|(index, _)| index);
+                if let Some(victim) = victim {
+                    let mut evicted = self.snapshot.workspaces.remove(victim);
+                    evicted.pinned = false;
+                    evicted.pinned_at = 0;
+                    evicted_row = Some(evicted);
+                }
+            }
+            let pinned_len = self
+                .snapshot
+                .workspaces
+                .iter()
+                .take_while(|ws| ws.pinned)
+                .count();
+            self.snapshot.workspaces.insert(0, row);
+            let _ = pinned_len;
+            if let Some(evicted) = evicted_row {
+                let pinned_len = self
+                    .snapshot
+                    .workspaces
+                    .iter()
+                    .take_while(|ws| ws.pinned)
+                    .count();
+                self.snapshot.workspaces.insert(pinned_len, evicted);
+                (1, 0)
+            } else {
+                (0, 0)
+            }
+        } else {
+            if !self.snapshot.workspaces[index].pinned {
+                return (0, 0);
+            }
+            let mut row = self.snapshot.workspaces.remove(index);
+            row.pinned = false;
+            row.pinned_at = 0;
+            let pinned_len = self
+                .snapshot
+                .workspaces
+                .iter()
+                .take_while(|ws| ws.pinned)
+                .count();
+            self.snapshot.workspaces.insert(pinned_len, row);
+            (0, 1)
+        }
+    }
+
+    fn reorder(&mut self, paths: &[String]) {
+        let mut remaining = self.snapshot.workspaces.clone();
+        let mut ordered = Vec::with_capacity(remaining.len());
+        for path in paths {
+            if let Some(index) = remaining.iter().position(|ws| &ws.path == path) {
+                ordered.push(remaining.remove(index));
+            }
+        }
+        ordered.extend(remaining);
+        let mut pinned: Vec<Workspace> = ordered.iter().filter(|ws| ws.pinned).cloned().collect();
+        let unpinned: Vec<Workspace> = ordered.into_iter().filter(|ws| !ws.pinned).collect();
+        pinned.extend(unpinned);
+        self.snapshot.workspaces = pinned;
+    }
+
+    fn trim_pins(&mut self) -> usize {
+        let max = self.snapshot.pinned_max.max(1);
+        let mut pinned_indices: Vec<usize> = self
+            .snapshot
+            .workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(index, ws)| ws.pinned.then_some(index))
+            .collect();
+        if pinned_indices.len() <= max {
+            return 0;
+        }
+        pinned_indices.sort_by(|a, b| {
+            self.snapshot.workspaces[*b]
+                .pinned_at
+                .cmp(&self.snapshot.workspaces[*a].pinned_at)
+        });
+        let keep: std::collections::HashSet<usize> = pinned_indices.into_iter().take(max).collect();
+        let removed = self
+            .snapshot
+            .workspaces
+            .iter()
+            .filter(|ws| ws.pinned)
+            .count()
+            - max;
+        // Keep the pinned winners in their existing order, then the unpinned remainder.
+        let mut out = Vec::with_capacity(self.snapshot.workspaces.len());
+        for (index, ws) in self.snapshot.workspaces.iter().enumerate() {
+            if ws.pinned && keep.contains(&index) {
+                out.push(ws.clone());
+            }
+        }
+        for (index, ws) in self.snapshot.workspaces.iter().enumerate() {
+            if ws.pinned && keep.contains(&index) {
+                continue;
+            }
+            let mut next = ws.clone();
+            if next.pinned {
+                next.pinned = false;
+                next.pinned_at = 0;
+            }
+            out.push(next);
+        }
+        self.snapshot.workspaces = out;
+        removed
+    }
+}
+
 impl CoreHandle for MockCore {
     fn send(&self, cmd: Command) {
         let mut inner = self.lock();
@@ -110,7 +264,7 @@ impl CoreHandle for MockCore {
             }
             Command::ThreadOpen { id } => match inner.threads.get(&id).cloned() {
                 Some(thread) => inner.events.push_back(Event::ThreadChanged { thread }),
-                None => inner.events.push_back(Event::Error { message: format!("未找到会话 {id}") }),
+                None => inner.events.push_back(Event::Error { action_id: None, message: format!("未找到会话 {id}") }),
             },
             Command::SendMessage { thread_id, text, images } => {
                 let turn_no = inner.next_turn;
@@ -127,10 +281,10 @@ impl CoreHandle for MockCore {
                     inner.events.push_back(Event::ThreadStatusChanged { thread_id: thread.id.clone(), status: thread.status });
                     inner.events.push_back(Event::ThreadChanged { thread });
                 } else {
-                    inner.events.push_back(Event::Error { message: format!("未找到会话 {thread_id}") });
+                    inner.events.push_back(Event::Error { action_id: None, message: format!("未找到会话 {thread_id}") });
                 }
             }
-            Command::ThreadCreate { workspace_id } => {
+            Command::ThreadCreate { workspace_id, action_id } => {
                 let id = ThreadId::new(format!("th-new-{}", inner.threads.len() + 1));
                 let thread = Thread {
                     id: id.clone(),
@@ -142,24 +296,72 @@ impl CoreHandle for MockCore {
                 };
                 let summary = ThreadSummary {
                     id: id.clone(),
-                    workspace_id,
+                    workspace_id: workspace_id.clone(),
                     title: thread.title.clone(),
                     status: ThreadStatus::Idle,
                     updated_at: "刚刚".into(),
                     unread: false,
                     branch: None,
+                    activity_at_ms: 0,
                 };
-                inner.threads.insert(id, thread);
+                inner.threads.insert(id, thread.clone());
                 inner.snapshot.threads.push(summary);
-                let threads = inner.snapshot.threads.clone();
-                inner.events.push_back(Event::ThreadsChanged { workspace_id: None, threads });
+                let threads = inner
+                    .snapshot
+                    .threads
+                    .iter()
+                    .filter(|summary| summary.workspace_id == workspace_id)
+                    .cloned()
+                    .collect();
+                inner.events.push_back(Event::ThreadsChanged {
+                    workspace_id: Some(workspace_id),
+                    threads,
+                });
+                inner.events.push_back(Event::ThreadCreated { action_id, thread: thread.clone() });
+                inner.events.push_back(Event::ThreadChanged { thread });
             }
-            Command::WorkspaceAdd { path } => {
-                let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-                let id = WorkspaceId::new(format!("ws-new-{}", inner.snapshot.workspaces.len() + 1));
-                inner.snapshot.workspaces.push(Workspace { id, name, path, pinned: false, thread_count: 0 });
+            Command::ThreadFork { id, action_id } => {
+                if let Some(source) = inner.threads.get(&id).cloned() {
+                    let new_id = ThreadId::new(format!("th-fork-{}", inner.threads.len() + 1));
+                    let thread = Thread { id: new_id.clone(), title: format!("{}（副本）", source.title), ..source };
+                    let summary = ThreadSummary {
+                        id: new_id.clone(),
+                        workspace_id: thread.workspace_id.clone(),
+                        title: thread.title.clone(),
+                        status: thread.status,
+                        updated_at: "刚刚".into(),
+                        unread: false,
+                        branch: None,
+                        activity_at_ms: 0,
+                    };
+                    inner.threads.insert(new_id, thread.clone());
+                    inner.snapshot.threads.push(summary);
+                    let threads = inner.snapshot.threads.clone();
+                    inner.events.push_back(Event::ThreadsChanged { workspace_id: None, threads });
+                    inner.events.push_back(Event::ThreadCreated { action_id, thread: thread.clone() });
+                    inner.events.push_back(Event::ThreadChanged { thread });
+                } else {
+                    inner.events.push_back(Event::Error {
+                        action_id: Some(action_id),
+                        message: format!("未找到会话 {id}"),
+                    });
+                }
+            }
+            Command::WorkspaceAdd { path, action_id } => {
+                let workspace = if let Some(existing) =
+                    inner.snapshot.workspaces.iter().find(|workspace| workspace.path == path).cloned()
+                {
+                    existing
+                } else {
+                    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                    let id = WorkspaceId::new(format!("ws-new-{}", inner.snapshot.workspaces.len() + 1));
+                    let workspace = Workspace { id, name, path, pinned: false, thread_count: 0, exists: true, added_at: 0, pinned_at: 0 };
+                    inner.snapshot.workspaces.push(workspace.clone());
+                    workspace
+                };
                 let workspaces = inner.snapshot.workspaces.clone();
                 inner.events.push_back(Event::WorkspacesChanged { workspaces });
+                inner.events.push_back(Event::WorkspaceAdded { action_id, workspace });
             }
             Command::RespondApproval { request_id, decision } => {
                 // Resolve the pending approval in any thread and report those threads back.
@@ -186,7 +388,7 @@ impl CoreHandle for MockCore {
                     }
                 }
                 if changed.is_empty() {
-                    inner.events.push_back(Event::Error { message: format!("审批请求 {request_id} 不存在") });
+                    inner.events.push_back(Event::Error { action_id: None, message: format!("审批请求 {request_id} 不存在") });
                 } else {
                     for id in changed {
                         let thread = inner.threads.get(&id).cloned();
@@ -200,9 +402,79 @@ impl CoreHandle for MockCore {
             Command::WorkspacePin { id, pinned } => {
                 if let Some(ws) = inner.snapshot.workspaces.iter_mut().find(|w| w.id == id) {
                     ws.pinned = pinned;
+                    ws.pinned_at = if pinned { now_ms() } else { 0 };
                     let workspaces = inner.snapshot.workspaces.clone();
                     inner.events.push_back(Event::WorkspacesChanged { workspaces });
                 }
+            }
+            Command::WorkspacePinRequest { id, pinned, action_id } => {
+                let (evicted, unpinned) = inner.pin_request(&id, pinned);
+                let event = inner.workspace_ops_event(action_id, evicted, unpinned);
+                inner.events.push_back(event);
+            }
+            Command::WorkspaceReorder { paths, action_id } => {
+                inner.reorder(&paths);
+                let event = inner.workspace_ops_event(action_id, 0, 0);
+                inner.events.push_back(event);
+            }
+            Command::SettingsUpdate { pinned_max, attention_read_limit, action_id } => {
+                if let Some(value) = pinned_max {
+                    inner.snapshot.pinned_max = value.clamp(1, 9);
+                }
+                if let Some(value) = attention_read_limit {
+                    inner.snapshot.attention_read_limit = value.clamp(0, 9);
+                }
+                let unpinned = inner.trim_pins();
+                let event = inner.workspace_ops_event(action_id, 0, unpinned);
+                inner.events.push_back(event);
+            }
+            Command::ThreadListPage { workspace_id, query, archived, cursor, append, action_id } => {
+                let q = query.trim().to_lowercase();
+                let threads: Vec<ThreadSummary> = inner
+                    .snapshot
+                    .threads
+                    .iter()
+                    .filter(|thread| {
+                        workspace_id.as_ref().is_none_or(|ws| &thread.workspace_id == ws)
+                    })
+                    .filter(|thread| {
+                        q.is_empty() || thread.title.to_lowercase().contains(&q)
+                    })
+                    .cloned()
+                    .collect();
+                inner.events.push_back(Event::ThreadsPage {
+                    action_id,
+                    workspace_id,
+                    query,
+                    archived,
+                    cursor,
+                    next_cursor: None,
+                    threads,
+                    replace: !append,
+                });
+            }
+            Command::ThreadRead { id, action_id } => {
+                match inner.threads.get(&id).cloned() {
+                    Some(thread) => inner.events.push_back(Event::ThreadReadLoaded { action_id, thread }),
+                    None => inner.events.push_back(Event::Error {
+                        action_id: Some(action_id),
+                        message: format!("未找到会话 {id}"),
+                    }),
+                }
+            }
+            Command::ThreadList { workspace_id, query } => {
+                let q = query.trim().to_lowercase();
+                let threads: Vec<ThreadSummary> = inner
+                    .snapshot
+                    .threads
+                    .iter()
+                    .filter(|thread| {
+                        workspace_id.as_ref().is_none_or(|ws| &thread.workspace_id == ws)
+                    })
+                    .filter(|thread| q.is_empty() || thread.title.to_lowercase().contains(&q))
+                    .cloned()
+                    .collect();
+                inner.events.push_back(Event::ThreadsChanged { workspace_id, threads });
             }
             Command::SearchThreads { query } => {
                 let q = query.to_lowercase();
@@ -295,9 +567,35 @@ mod tests {
     }
 
     #[test]
+    fn thread_create_emits_a_workspace_scoped_summary_page_and_correlated_result() {
+        let core = MockCore::standard();
+        core.send(Command::ThreadCreate {
+            workspace_id: "ws-cdx".into(),
+            action_id: "ui-create".into(),
+        });
+        let events = drain_into(&core);
+        let changed = events
+            .iter()
+            .find_map(|event| match event {
+                Event::ThreadsChanged { workspace_id, threads } => {
+                    Some((workspace_id.clone(), threads.clone()))
+                }
+                _ => None,
+            })
+            .expect("ThreadsChanged");
+        assert_eq!(changed.0, Some(WorkspaceId::new("ws-cdx")));
+        assert!(!changed.1.is_empty());
+        assert!(changed.1.iter().all(|thread| thread.workspace_id.as_str() == "ws-cdx"));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::ThreadCreated { action_id, .. } if action_id.as_str() == "ui-create"
+        )));
+    }
+
+    #[test]
     fn workspace_add_emits_the_new_workspace_list() {
         let core = MockCore::standard();
-        core.send(Command::WorkspaceAdd { path: "/tmp/demo-repo".into() });
+        core.send(Command::WorkspaceAdd { path: "/tmp/demo-repo".into(), action_id: "ui-1".into() });
         let events = drain_into(&core);
         match &events[0] {
             Event::WorkspacesChanged { workspaces } => {
@@ -345,7 +643,7 @@ mod tests {
     fn scripted_events_are_drained_in_order() {
         let core = MockCore::standard();
         core.emit(Event::ConnectionState { state: ConnectionState::Connecting });
-        core.emit(Event::Error { message: "later".into() });
+        core.emit(Event::Error { action_id: None, message: "later".into() });
         let events = drain_into(&core);
         assert!(matches!(events[0], Event::ConnectionState { state: ConnectionState::Connecting }));
         assert!(matches!(events[1], Event::Error { .. }));

@@ -13,14 +13,19 @@ mod preferences;
 mod state;
 mod theme;
 mod view;
+mod workspace_order;
 mod workspace_tree;
 
 pub use state::{DialogKind, InspectorTab, MenuKind, Scene, State};
 
 use cdx_contract::{ConnectionState, ThreadId, ThreadStatus};
 use cdx_core::mock::MockCore;
-use rune::{AppSpec, Chrome, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker};
+use rune::{
+    AppSpec, Chrome, Cx, El, FileDialogOptions, Key, KeyEvent, OpenWithRequest, TextEdit, Tx,
+    Waker,
+};
 
+use crate::state::PlatformRequest;
 use crate::workspace_tree::WorkspaceViewMode;
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -34,6 +39,12 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.poll_core();
+    flush_platform_requests(s, tx);
+    let search = s.poll_search(now);
+    changed |= search.dispatched;
+    if let Some(due) = search.wake_after {
+        tx.wake_at(due);
+    }
     if s.has_pending_events() {
         tx.wake_after(std::time::Duration::ZERO);
     }
@@ -53,6 +64,70 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+fn flush_platform_requests(s: &mut State, tx: &mut Tx) {
+    while let Some(request) = s.pending_platform.pop_front() {
+        match request {
+            PlatformRequest::Copy(text) => tx.copy(text),
+            PlatformRequest::OpenTerminal(path) => {
+                #[cfg(target_os = "macos")]
+                {
+                    let request = OpenWithRequest::new("/usr/bin/open", [path])
+                        .arg_before("-a")
+                        .arg_before("Terminal");
+                    let _ = tx.open_with(request, |s: &mut State, result, _| {
+                        if let Err(error) = result {
+                            s.toast = Some(format!("打开终端失败：{error}"));
+                        }
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = tx.open_paths_with("x-terminal-emulator", [path]);
+                }
+            }
+            PlatformRequest::Reveal(path) => {
+                if let Err(error) = tx.reveal_path(path) {
+                    s.toast = Some(format!("无法在文件管理器中显示：{error}"));
+                }
+            }
+            PlatformRequest::SaveFile { filename, content } => {
+                let is_json = filename.ends_with(".json");
+                let mut options = FileDialogOptions::new()
+                    .filter(if is_json { "JSON" } else { "Markdown" }, &[if is_json { "json" } else { "md" }])
+                    .confirm_label("保存");
+                options.title = "导出会话".into();
+                options.file_name = Some(filename);
+                let label = if is_json { "已导出 JSON" } else { "已导出 Markdown" };
+                tx.save_file(options, move |s: &mut State, result, _| match result {
+                    Ok(Some(path)) => match std::fs::write(&path, content.as_bytes()) {
+                        Ok(()) => s.toast = Some(label.into()),
+                        Err(error) => s.toast = Some(format!("导出失败：{error}")),
+                    },
+                    Ok(None) => {}
+                    Err(error) => s.toast = Some(format!("导出失败：{error}")),
+                });
+            }
+        }
+    }
+}
+
+/// Window-wide capture hook. Go/Web menus close on Tab; Rune's modal focus trap would otherwise
+/// keep Tab cycling inside the open menu, so the key is consumed before focus traversal runs.
+fn on_key_capture(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.key == Key::Tab && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && s.menu.is_some() {
+        s.dismiss_menu();
+        return true;
+    }
+    false
+}
+
+/// Close transient menus when the window loses focus, matching Go/Web.
+fn on_focus(s: &mut State, focused: bool, _tx: &mut Tx) {
+    if !focused {
+        s.dismiss_menu();
+    }
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('k') {
         s.set_sidebar_open(true);
@@ -70,9 +145,33 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.menu.is_some() {
-            s.menu = None;
-            s.limit_submenu_open = false;
+            s.dismiss_menu();
             return true;
+        }
+        if s.search.focused || tx.focused() == Some("sidebar-search") {
+            s.close_search();
+            tx.focus("toolbar-search", true);
+            return true;
+        }
+    }
+    if ev.mods.alt
+        && !ev.mods.cmd
+        && !ev.mods.ctrl
+        && s.sidebar_open
+        && s.dialog.is_none()
+        && s.confirm_dialog.is_none()
+        && s.menu.is_none()
+        && !tx.text_focused()
+    {
+        let delta = match ev.key {
+            Key::Up => Some(-1),
+            Key::Down => Some(1),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            if s.switch_adjacent_thread(delta) {
+                return true;
+            }
         }
     }
     false
@@ -173,6 +272,7 @@ fn scene_file_preview(s: &mut State) {
         content: Some("pub fn kit(dark: bool) -> Kit {\n    Kit::neutral(dark)\n}\n".into()),
         binary: false,
         size: 58,
+        truncated: false,
     });
 }
 
@@ -214,6 +314,8 @@ fn main() {
         ..AppSpec::new("CDX", (1280.0, 800.0), state::main_state, view)
     })
     .chrome(chrome())
+    .on_key_capture(on_key_capture)
+    .on_focus(on_focus)
     .on_close(|s: &mut State, _| s.shutdown())
     .run();
 }

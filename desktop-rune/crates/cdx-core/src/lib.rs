@@ -15,6 +15,7 @@ pub mod mapping;
 pub mod mock;
 pub mod persist;
 pub mod protocol;
+pub mod codex_locator;
 pub mod transport;
 
 pub use handle::{Core, Notifier};

@@ -166,6 +166,32 @@ pub fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Current Unix time in milliseconds.
+pub fn now_unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn timestamp_ms(value: i64) -> i64 {
+    if value > 0 && value < 1_000_000_000_000 {
+        value.saturating_mul(1000)
+    } else {
+        value.max(0)
+    }
+}
+
+/// Greatest of updated/created/first-message timestamps, normalized to milliseconds.
+pub fn thread_activity_ms(thread: &Value) -> i64 {
+    ["updatedAt", "updated_at", "createdAt", "created_at", "firstMessageAt", "first_message_at"]
+        .iter()
+        .filter_map(|name| i64_field(thread, &[name]))
+        .map(timestamp_ms)
+        .max()
+        .unwrap_or(0)
+}
+
 /// Chinese relative label: `刚刚` / `N 分钟前` / `N 小时前` / `N 天前`.
 ///
 /// Both arguments are Unix timestamps; values that look like milliseconds (`> 10^12`) are
@@ -300,6 +326,7 @@ pub fn map_thread_meta_at(value: &Value, workspace_id: WorkspaceId, now: i64) ->
         updated_at,
         unread,
         branch,
+        activity_at_ms: thread_activity_ms(thread),
     })
 }
 

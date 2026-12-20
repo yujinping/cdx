@@ -85,6 +85,13 @@ impl Harness {
         );
     }
 
+    fn respond_error(&self, req: &Value, message: &str) {
+        self.bus().push_incoming(
+            &json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32000,"message":message}})
+                .to_string(),
+        );
+    }
+
     fn handshake(&self) {
         let init = self.request(1000).expect("initialize request");
         assert_eq!(init["method"], "initialize");
@@ -287,7 +294,10 @@ fn workspace_commands_add_rename_pin_and_remove() {
     let h = Harness::start(None);
     h.bootstrap_ready(json!([]));
 
-    h.core.send(Command::WorkspaceAdd { path: ws.clone() });
+    h.core.send(Command::WorkspaceAdd { path: ws.clone(), action_id: "ui-add".into() });
+    let events = h.drain_until("WorkspaceAdded");
+    assert!(events.iter().any(|e| matches!(e, Event::WorkspaceAdded { action_id, workspace }
+        if action_id.as_str() == "ui-add" && workspace.path == ws)));
     let refresh = h.request(1000).expect("thread/list refresh for added workspace");
     assert_eq!(refresh["method"], "thread/list");
     assert_eq!(refresh["params"]["cwd"], ws);
@@ -300,9 +310,19 @@ fn workspace_commands_add_rename_pin_and_remove() {
     assert_eq!(saved["workspaces"][0]["path"], ws);
 
     // non-existent directory is rejected
-    h.core.send(Command::WorkspaceAdd { path: "/definitely/not/here-cdx".into() });
+    h.core.send(Command::WorkspaceAdd { path: "/definitely/not/here-cdx".into(), action_id: "ui-add-bad".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("不存在"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { action_id: Some(action_id), message }
+        if action_id.as_str() == "ui-add-bad" && message.contains("不存在"))));
+
+    // Re-adding an existing path is still a successful, correlated operation.
+    h.core.send(Command::WorkspaceAdd { path: ws.clone(), action_id: "ui-add-duplicate".into() });
+    let events = h.drain_until("WorkspaceAdded");
+    assert!(events.iter().any(|e| matches!(e, Event::WorkspaceAdded { action_id, workspace }
+        if action_id.as_str() == "ui-add-duplicate" && workspace.path == ws)));
+    let refresh = h.request(1000).expect("duplicate add still refreshes threads");
+    h.respond(&refresh, json!({"data": [], "nextCursor": null}));
+    let _ = h.drain_for(Duration::from_millis(20));
 
     let id = WorkspaceId::new(ws.clone());
     h.core.send(Command::WorkspaceRename { id: id.clone(), name: "我的项目".into() });
@@ -374,7 +394,7 @@ fn thread_create_and_fork() {
     let h = Harness::start(Some(&ws));
     h.bootstrap_ready(json!([]));
 
-    h.core.send(Command::ThreadCreate { workspace_id: WorkspaceId::new(ws.clone()) });
+    h.core.send(Command::ThreadCreate { workspace_id: WorkspaceId::new(ws.clone()), action_id: "ui-create".into() });
     let req = h.request(1000).expect("thread/start");
     assert_eq!(req["method"], "thread/start");
     assert_eq!(req["params"]["cwd"], ws);
@@ -384,10 +404,12 @@ fn thread_create_and_fork() {
     );
     let events = h.drain_until("ThreadChanged");
     assert!(events.iter().any(|e| matches!(e, Event::ThreadChanged { thread } if thread.id.as_str() == "th-new")));
+    assert!(events.iter().any(|e| matches!(e, Event::ThreadCreated { action_id, thread }
+        if action_id.as_str() == "ui-create" && thread.id.as_str() == "th-new")));
     assert!(events.iter().any(|e| matches!(e, Event::ThreadsChanged { threads, .. }
         if threads.iter().any(|t| t.id.as_str() == "th-new"))));
 
-    h.core.send(Command::ThreadFork { id: "th-new".into() });
+    h.core.send(Command::ThreadFork { id: "th-new".into(), action_id: "ui-fork".into() });
     let req = h.request(1000).expect("thread/fork");
     assert_eq!(req["method"], "thread/fork");
     assert_eq!(req["params"]["threadId"], "th-new");
@@ -401,8 +423,45 @@ fn thread_create_and_fork() {
     h.respond(&req, json!({"data": [], "nextCursor": null}));
     let events = h.drain_until("ThreadChanged");
     assert!(events.iter().any(|e| matches!(e, Event::ThreadChanged { thread } if thread.id.as_str() == "th-fork")));
+    assert!(events.iter().any(|e| matches!(e, Event::ThreadCreated { action_id, thread }
+        if action_id.as_str() == "ui-fork" && thread.id.as_str() == "th-fork")));
     assert!(events.iter().any(|e| matches!(e, Event::ThreadsChanged { threads, .. }
         if threads.iter().any(|t| t.id.as_str() == "th-fork"))));
+}
+
+#[test]
+fn failed_create_and_fork_keep_their_action_ids() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([]));
+
+    h.core.send(Command::ThreadCreate {
+        workspace_id: WorkspaceId::new(ws.clone()),
+        action_id: "ui-create-failed".into(),
+    });
+    let create = h.request(1000).expect("thread/start");
+    assert_eq!(create["method"], "thread/start");
+    h.respond_error(&create, "create rejected");
+    let events = h.drain_until("Error");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Error { action_id: Some(action_id), message }
+            if action_id.as_str() == "ui-create-failed" && message.contains("create rejected")
+    )));
+
+    h.core.send(Command::ThreadFork {
+        id: "th-source".into(),
+        action_id: "ui-fork-failed".into(),
+    });
+    let fork = h.request(1000).expect("thread/fork");
+    assert_eq!(fork["method"], "thread/fork");
+    h.respond_error(&fork, "fork rejected");
+    let events = h.drain_until("Error");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Error { action_id: Some(action_id), message }
+            if action_id.as_str() == "ui-fork-failed" && message.contains("fork rejected")
+    )));
 }
 
 #[test]
@@ -420,7 +479,7 @@ fn compact_and_interrupt() {
 
     h.core.send(Command::Interrupt { thread_id: "th-1".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("没有正在运行"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { message, .. } if message.contains("没有正在运行"))));
 
     h.core.send(Command::SendMessage { thread_id: "th-1".into(), text: "hi".into(), images: vec![] });
     let req = h.request(1000).expect("turn/start");
@@ -465,7 +524,7 @@ fn user_input_requires_answers_command_for_multiple_questions() {
 
     h.core.send(Command::RespondUserInput { request_id: request_id.clone(), answer: "A".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("多个问题"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { message, .. } if message.contains("多个问题"))));
     assert!(h.request(120).is_none(), "refused single answer must not write a response");
 
     h.core.send(Command::RespondUserInputAnswers {
@@ -598,21 +657,33 @@ fn list_files_and_read_file_events() {
     assert!(root.children.iter().any(|child| child.name == "hello.txt" && !child.is_dir));
     assert!(root.children.iter().any(|child| child.name == "src" && child.is_dir));
 
-    h.core.send(Command::ReadFile { path: format!("{ws}/hello.txt") });
+    h.core.send(Command::ReadFile { path: format!("{ws}/hello.txt"), action_id: "ui-read".into() });
     let events = h.drain_until("FileRead");
-    assert!(events.iter().any(|e| matches!(e, Event::FileRead { content: Some(content), binary: false, .. } if content == "你好")));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::FileRead { action_id, content: Some(content), binary: false, .. }
+            if action_id.as_str() == "ui-read" && content == "你好"
+    )));
 
-    h.core.send(Command::ReadFile { path: "/etc/hosts".into() });
+    h.core.send(Command::ReadFile { path: "/etc/hosts".into(), action_id: "ui-read-bad".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("工作区"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { action_id: Some(action_id), message }
+        if action_id.as_str() == "ui-read-bad" && message.contains("工作区"))));
 
     h.core.send(Command::GitStatus { workspace_id: WorkspaceId::new(ws.clone()) });
     let events = h.drain_until("GitStatusLoaded");
     assert!(events.iter().any(|e| matches!(e, Event::GitStatusLoaded { status: None, .. })));
 
-    h.core.send(Command::GitDiff { workspace_id: WorkspaceId::new(ws.clone()), path: "hello.txt".into() });
+    h.core.send(Command::GitDiff { workspace_id: WorkspaceId::new(ws.clone()), path: "hello.txt".into(), action_id: "ui-diff".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("Git"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { action_id: Some(action_id), message }
+        if action_id.as_str() == "ui-diff" && message.contains("Git"))));
+
+    // A worker-side read failure keeps the same ActionId instead of becoming a generic error.
+    h.core.send(Command::ReadFile { path: format!("{ws}/missing.txt"), action_id: "ui-read-missing".into() });
+    let events = h.drain_until("Error");
+    assert!(events.iter().any(|e| matches!(e, Event::Error { action_id: Some(action_id), .. }
+        if action_id.as_str() == "ui-read-missing")));
 }
 
 #[test]
@@ -645,6 +716,58 @@ fn open_generation_discards_stale_thread_open() {
     h.respond(&fresh_turns, json!({"data": [], "nextCursor": null}));
     let events = h.drain_until("ThreadChanged");
     assert!(events.iter().any(|e| matches!(e, Event::ThreadChanged { thread } if thread.id.as_str() == "th-2")));
+}
+
+#[test]
+fn a_late_fork_stays_in_the_list_without_stealing_focus_from_a_newer_open() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([summary("th-1", &ws, "源"), summary("th-2", &ws, "新打开")]));
+
+    h.core.send(Command::ThreadFork { id: "th-1".into(), action_id: "ui-fork".into() });
+    let fork = h.request(1000).expect("thread/fork");
+    assert_eq!(fork["method"], "thread/fork");
+
+    // A newer explicit open wins while the fork is still in flight.
+    h.core.send(Command::ThreadOpen { id: "th-2".into() });
+    let resume = h.request(1000).expect("resume th-2");
+    assert_eq!(resume["method"], "thread/resume");
+    h.respond(&resume, json!({"thread": summary("th-2", &ws, "新打开")}));
+    let turns = h.request(1000).expect("turns/list th-2");
+    assert_eq!(turns["params"]["threadId"], "th-2");
+    h.respond(&turns, json!({"data": [], "nextCursor": null}));
+    let opened = h.drain_until("ThreadChanged");
+    assert!(opened.iter().any(|event| matches!(
+        event,
+        Event::ThreadChanged { thread } if thread.id.as_str() == "th-2"
+    )));
+
+    // The older fork may still finish and be listed, but it cannot switch the active thread.
+    h.respond(
+        &fork,
+        json!({"thread": {"id": "th-late-fork", "cwd": ws, "name": "迟到分叉", "status": {"type": "idle"}}}),
+    );
+    let fork_turns = h.request(1000).expect("turns/list th-late-fork");
+    assert_eq!(fork_turns["params"]["threadId"], "th-late-fork");
+    h.respond(&fork_turns, json!({"data": [], "nextCursor": null}));
+    let events = h.drain_until("ThreadCreated");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::ThreadCreated { action_id, thread }
+            if action_id.as_str() == "ui-fork" && thread.id.as_str() == "th-late-fork"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::ThreadsChanged { threads, .. }
+            if threads.iter().any(|thread| thread.id.as_str() == "th-late-fork")
+    )));
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Event::ThreadChanged { thread } if thread.id.as_str() == "th-late-fork"
+        )),
+        "the stale fork must not request a transcript switch: {events:?}"
+    );
 }
 
 #[test]
@@ -708,7 +831,7 @@ fn model_and_permission_settings_apply_to_next_turn_start() {
 
     h.core.send(Command::SetModel { thread_id: "th-1".into(), model: "   ".into() });
     let events = h.drain_until("Error");
-    assert!(events.iter().any(|e| matches!(e, Event::Error { message } if message.contains("模型"))));
+    assert!(events.iter().any(|e| matches!(e, Event::Error { message, .. } if message.contains("模型"))));
 }
 
 #[test]
@@ -787,4 +910,451 @@ fn shutdown_disconnects_and_stops_reconnect() {
 
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(h.bus_count(), 1, "shutdown must not reconnect");
+}
+
+// ---------------------------------------------------------------------------
+// Workspace tree / pagination parity (spec 2026-12-20-rune-workspace-tree-go-parity)
+// ---------------------------------------------------------------------------
+
+fn make_workspace_dirs(count: usize) -> (TempDir, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for index in 0..count {
+        let path = dir.path().join(format!("proj-{index}"));
+        fs::create_dir_all(&path).unwrap();
+        paths.push(fs::canonicalize(&path).unwrap().to_string_lossy().to_string());
+    }
+    (dir, paths)
+}
+
+#[test]
+fn bootstrap_fetches_one_page_and_reports_the_next_cursor() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.core.send(Command::Bootstrap);
+    h.handshake();
+    let list = h.request(1000).expect("thread/list");
+    assert_eq!(list["method"], "thread/list");
+    assert_eq!(list["params"]["limit"], 50);
+    assert_eq!(list["params"]["archived"], false);
+    assert_eq!(list["params"]["cursor"], Value::Null);
+    assert_eq!(list["params"]["searchTerm"], Value::Null);
+    h.respond(
+        &list,
+        json!({"data": [summary("th-1", &ws, "第一页")], "nextCursor": "cur-2"}),
+    );
+    assert!(
+        h.request(200).is_none(),
+        "bootstrap must not pre-fetch more pages (spec 3.7)"
+    );
+    let events = h.drain_until("Ready");
+    let snapshot = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Ready(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(snapshot.next_cursor.as_deref(), Some("cur-2"));
+    assert_eq!(snapshot.pinned_max, 3);
+    assert_eq!(snapshot.attention_read_limit, 3);
+}
+
+#[test]
+fn thread_list_page_carries_query_archived_and_cursor() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([]));
+
+    h.core.send(Command::ThreadListPage {
+        workspace_id: None,
+        query: "  登录  ".into(),
+        archived: true,
+        cursor: Some("cur-1".into()),
+        append: true,
+        action_id: "ui-page".into(),
+    });
+    let req = h.request(1000).expect("thread/list page");
+    assert_eq!(req["method"], "thread/list");
+    assert_eq!(req["params"]["limit"], 50);
+    assert_eq!(req["params"]["searchTerm"], "登录");
+    assert_eq!(req["params"]["archived"], true);
+    assert_eq!(req["params"]["cursor"], "cur-1");
+    h.respond(
+        &req,
+        json!({"data": [summary("th-2", &ws, "登录会话")], "nextCursor": "cur-2"}),
+    );
+    let events = h.drain_until("ThreadsPage");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::ThreadsPage {
+            action_id,
+            replace: false,
+            archived: true,
+            cursor,
+            next_cursor,
+            threads,
+            ..
+        } if action_id.as_str() == "ui-page"
+            && cursor.as_deref() == Some("cur-1")
+            && next_cursor.as_deref() == Some("cur-2")
+            && threads.iter().any(|thread| thread.id.as_str() == "th-2")
+    )));
+}
+
+#[test]
+fn reset_page_keeps_the_current_thread_and_running_threads() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([
+        summary("th-1", &ws, "当前"),
+        summary("th-run", &ws, "运行中"),
+        summary("th-old", &ws, "旧会话")
+    ]));
+    h.open_thread("th-1", &ws, "当前");
+    h.core.send(Command::SendMessage {
+        thread_id: "th-run".into(),
+        text: "后台任务".into(),
+        images: vec![],
+    });
+    let turn_start = h.request(1000).expect("turn/start");
+    assert_eq!(turn_start["method"], "turn/start");
+    h.respond(&turn_start, json!({"turn": {"id": "turn-run"}}));
+    let _ = h.drain_for(Duration::from_millis(30));
+
+    h.core.send(Command::ThreadListPage {
+        workspace_id: None,
+        query: "旧".into(),
+        archived: false,
+        cursor: None,
+        append: false,
+        action_id: "ui-reset".into(),
+    });
+    let req = h.request(1000).expect("reset page");
+    assert_eq!(req["params"]["searchTerm"], "旧");
+    assert_eq!(req["params"]["cursor"], Value::Null);
+    // The server's search result only contains unrelated threads.
+    h.respond(
+        &req,
+        json!({"data": [summary("th-match", &ws, "旧会话")], "nextCursor": null}),
+    );
+    let events = h.drain_until("ThreadsPage");
+    let page = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ThreadsPage { replace, threads, .. } => Some((*replace, threads.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert!(page.0, "reset replaces the list");
+    let ids: Vec<String> = page.1.iter().map(|t| t.id.0.clone()).collect();
+    assert!(ids.contains(&"th-1".to_owned()), "current thread survives a reset");
+    assert!(ids.contains(&"th-run".to_owned()), "running thread survives a reset");
+    assert!(ids.contains(&"th-match".to_owned()));
+    assert!(!ids.contains(&"th-old".to_owned()), "stale threads are dropped");
+}
+
+#[test]
+fn page_failure_reports_the_action_id_without_a_page_event() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([]));
+    h.core.send(Command::ThreadListPage {
+        workspace_id: None,
+        query: String::new(),
+        archived: false,
+        cursor: Some("cur-1".into()),
+        append: true,
+        action_id: "ui-fail".into(),
+    });
+    let req = h.request(1000).expect("page request");
+    h.respond_error(&req, "boom");
+    let events = h.drain_until("Error");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Error { action_id: Some(action_id), message }
+            if action_id.as_str() == "ui-fail" && message.contains("加载会话失败")
+    )));
+    assert!(!events.iter().any(|event| matches!(event, Event::ThreadsPage { .. })));
+}
+
+#[test]
+fn pinned_max_evicts_the_oldest_pin_and_reports_it() {
+    let (_guard, paths) = make_workspace_dirs(4);
+    let h = Harness::start(None);
+    let state = json!({
+        "version": 2,
+        "workspaces": paths.iter().map(|p| json!({"path": p, "addedAt": 1})).collect::<Vec<_>>(),
+        "hidden": []
+    });
+    fs::write(h.state_dir().join("workspaces.json"), state.to_string()).unwrap();
+    h.bootstrap_ready(json!([]));
+
+    for (index, path) in paths.iter().enumerate() {
+        let action = format!("ui-pin-{index}");
+        h.core.send(Command::WorkspacePinRequest {
+            id: WorkspaceId::new(path.clone()),
+            pinned: true,
+            action_id: action.clone().into(),
+        });
+        let events = h.drain_until("WorkspaceOpsApplied");
+        let applied = events
+            .iter()
+            .find_map(|event| match event {
+                Event::WorkspaceOpsApplied { action_id, evicted, workspaces, .. }
+                    if action_id.as_str() == action =>
+                {
+                    Some((*evicted, workspaces.clone()))
+                }
+                _ => None,
+            })
+            .unwrap();
+        if index < 3 {
+            assert_eq!(applied.0, 0);
+        } else {
+            assert_eq!(applied.0, 1, "the fourth pin evicts the oldest pin");
+        }
+        assert_eq!(applied.1.iter().filter(|w| w.pinned).count(), 3.min(index + 1));
+        assert_eq!(applied.1[0].path, *path, "the newest pin sits at the top");
+    }
+
+    // Unpin puts the row right after the remaining pinned block.
+    h.core.send(Command::WorkspacePinRequest {
+        id: WorkspaceId::new(paths[3].clone()),
+        pinned: false,
+        action_id: "ui-unpin".into(),
+    });
+    let events = h.drain_until("WorkspaceOpsApplied");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::WorkspaceOpsApplied { action_id, unpinned: 1, workspaces, .. }
+            if action_id.as_str() == "ui-unpin"
+                && workspaces[2].path == paths[3]
+                && !workspaces[2].pinned
+    )));
+}
+
+#[test]
+fn reorder_persists_the_submitted_order_and_replies_with_a_ack() {
+    let (_guard, paths) = make_workspace_dirs(3);
+    let h = Harness::start(None);
+    fs::write(
+        h.state_dir().join("workspaces.json"),
+        json!({
+            "version": 2,
+            "workspaces": paths.iter().map(|p| json!({"path": p, "addedAt": 1})).collect::<Vec<_>>(),
+            "hidden": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    h.bootstrap_ready(json!([]));
+
+    let reordered = vec![paths[2].clone(), paths[0].clone(), paths[1].clone()];
+    h.core.send(Command::WorkspaceReorder {
+        paths: reordered.clone(),
+        action_id: "ui-order".into(),
+    });
+    let events = h.drain_until("WorkspaceOpsApplied");
+    let applied = events
+        .iter()
+        .find_map(|event| match event {
+            Event::WorkspaceOpsApplied { action_id, workspaces, .. }
+                if action_id.as_str() == "ui-order" =>
+            {
+                Some(workspaces.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let actual: Vec<String> = applied.iter().map(|w| w.path.clone()).collect();
+    assert_eq!(actual, reordered);
+}
+
+#[test]
+fn settings_update_persists_and_trims_pins_while_keeping_unknown_fields() {
+    let (_guard, paths) = make_workspace_dirs(3);
+    let h = Harness::start(None);
+    fs::write(
+        h.state_dir().join("workspaces.json"),
+        json!({
+            "version": 2,
+            "workspaces": [
+                {"path": paths[0], "addedAt": 1, "pinned": true, "pinnedAt": 100},
+                {"path": paths[1], "addedAt": 2, "pinned": true, "pinnedAt": 200},
+                {"path": paths[2], "addedAt": 3, "pinned": true, "pinnedAt": 300}
+            ],
+            "hidden": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        h.state_dir().join("settings.json"),
+        json!({"version": 1, "pinnedMax": 3, "attentionReadLimit": 3, "theme": "dark", "future": {"x": 1}})
+            .to_string(),
+    )
+    .unwrap();
+    h.bootstrap_ready(json!([]));
+
+    h.core.send(Command::SettingsUpdate {
+        pinned_max: Some(1),
+        attention_read_limit: Some(0),
+        action_id: "ui-settings".into(),
+    });
+    let events = h.drain_until("WorkspaceOpsApplied");
+    let applied = events
+        .iter()
+        .find_map(|event| match event {
+            Event::WorkspaceOpsApplied {
+                action_id,
+                pinned_max,
+                attention_read_limit,
+                unpinned,
+                workspaces,
+                ..
+            } if action_id.as_str() == "ui-settings" => {
+                Some((*pinned_max, *attention_read_limit, *unpinned, workspaces.clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(applied.0, 1);
+    assert_eq!(applied.1, 0);
+    assert_eq!(applied.2, 2, "two older pins are trimmed");
+    assert_eq!(applied.3.iter().filter(|w| w.pinned).count(), 1);
+    assert_eq!(applied.3.iter().find(|w| w.pinned).unwrap().path, paths[2]);
+
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(h.state_dir().join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(settings["pinnedMax"], 1);
+    assert_eq!(settings["attentionReadLimit"], 0);
+    assert_eq!(settings["theme"], "dark", "unknown Go fields survive");
+    assert_eq!(settings["future"]["x"], 1);
+
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(h.state_dir().join("workspaces.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["pinned"] == true)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn snapshot_reads_pinned_max_and_read_limit_from_shared_settings() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    fs::write(
+        h.state_dir().join("settings.json"),
+        json!({"version": 1, "pinnedMax": 7, "attentionReadLimit": 5}).to_string(),
+    )
+    .unwrap();
+    h.core.send(Command::Bootstrap);
+    h.handshake();
+    let list = h.request(1000).expect("thread/list");
+    h.respond(&list, json!({"data": [], "nextCursor": null}));
+    let events = h.drain_until("Ready");
+    let snapshot = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Ready(snapshot) => Some(snapshot),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(snapshot.pinned_max, 7);
+    assert_eq!(snapshot.attention_read_limit, 5);
+}
+
+#[test]
+fn removing_a_workspace_keeps_loaded_threads_and_the_open_conversation() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([summary("th-1", &ws, "还在")]));
+    h.open_thread("th-1", &ws, "还在");
+
+    h.core.send(Command::WorkspaceRemove { id: WorkspaceId::new(ws.clone()) });
+    let events = h.drain_until("WorkspacesChanged");
+    assert!(events.iter().any(|event| matches!(event, Event::WorkspacesChanged { .. })));
+    assert!(
+        !events.iter().any(|event| matches!(event, Event::ThreadRemoved { .. })),
+        "removing a workspace must not delete loaded conversations"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            Event::ThreadsChanged { threads, .. } if threads.is_empty()
+        )),
+        "removing a workspace must not clear thread summaries"
+    );
+
+    // The same conversation can still be listed (e.g. during search/archived view).
+    h.core.send(Command::ThreadListPage {
+        workspace_id: None,
+        query: "还".into(),
+        archived: false,
+        cursor: None,
+        append: false,
+        action_id: "ui-after-remove".into(),
+    });
+    let req = h.request(1000).expect("page after removal");
+    h.respond(&req, json!({"data": [summary("th-1", &ws, "还在")], "nextCursor": null}));
+    let events = h.drain_until("ThreadsPage");
+    let threads = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ThreadsPage { threads, .. } => Some(threads.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(threads.iter().any(|thread| thread.id.as_str() == "th-1"));
+}
+
+#[test]
+fn thread_read_loads_every_turn_page_without_switching_the_active_thread() {
+    let (_guard, ws) = workspace_fixture();
+    let h = Harness::start(Some(&ws));
+    h.bootstrap_ready(json!([summary("th-1", &ws, "当前")]));
+    h.open_thread("th-1", &ws, "当前");
+
+    h.core.send(Command::ThreadRead { id: "th-9".into(), action_id: "ui-read".into() });
+    let read = h.request(1000).expect("thread/read");
+    assert_eq!(read["method"], "thread/read");
+    assert_eq!(read["params"]["threadId"], "th-9");
+    h.respond(&read, json!({"thread": summary("th-9", &ws, "导出用")}));
+
+    let first = h.request(1000).expect("thread/turns/list");
+    assert_eq!(first["method"], "thread/turns/list");
+    assert_eq!(first["params"]["threadId"], "th-9");
+    assert_eq!(first["params"]["sortDirection"], "asc");
+    assert_eq!(first["params"]["limit"], 100);
+    assert_eq!(first["params"]["itemsView"], "full");
+    h.respond(&first, json!({"data": [turn_json("turn-1", "第一页")], "nextCursor": "turns-2"}));
+
+    let second = h.request(1000).expect("second turns page");
+    assert_eq!(second["params"]["cursor"], "turns-2");
+    h.respond(&second, json!({"data": [turn_json("turn-2", "第二页")], "nextCursor": null}));
+
+    let events = h.drain_until("ThreadReadLoaded");
+    let loaded = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ThreadReadLoaded { action_id, thread }
+                if action_id.as_str() == "ui-read" =>
+            {
+                Some(thread.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(loaded.id.as_str(), "th-9");
+    assert_eq!(loaded.title, "导出用");
+    assert_eq!(loaded.turns.len(), 2);
+    assert!(!events.iter().any(|event| matches!(event, Event::ThreadChanged { .. })));
 }

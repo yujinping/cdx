@@ -15,7 +15,10 @@ mod persist;
 use cdx_contract::WorkspaceId;
 use files::{list_dir, parse_unified_diff, read_file};
 use git::{git_diff, git_status};
-use persist::{Store, WorkspaceRecord, WorkspaceState, normalize_path, workspace_id_for_path};
+use persist::{
+    SharedSettings, Store, WorkspaceRecord, WorkspaceState, move_records, normalize_path,
+    partition_pinned, pin_records, trim_pinned_to_max, unpin_records, workspace_id_for_path,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs;
@@ -120,7 +123,7 @@ fn normalize_path_expands_home_resolves_symlinks_and_cleans() {
 }
 
 #[test]
-fn loads_v2_workspaces_dedups_symlinks_filters_hidden_and_partitions_pinned() {
+fn loads_v2_workspaces_preserves_aliases_partitions_and_views_dedup_canonically() {
     let tmp = tempdir();
     let state_dir = tmp.path().join("state");
     let home = tmp.path().join("home");
@@ -164,30 +167,52 @@ fn loads_v2_workspaces_dedups_symlinks_filters_hidden_and_partitions_pinned() {
     assert_eq!(loaded.version, 2);
     assert_eq!(
         loaded.workspaces.len(),
-        2,
-        "symlink duplicate should collapse"
+        3,
+        "load preserves every non-empty record"
     );
-    assert_eq!(loaded.workspaces[0].path, canonical(&two));
+    assert_eq!(
+        loaded.workspaces[0].path,
+        path_str(&two),
+        "pinned block is first"
+    );
     assert!(loaded.workspaces[0].pinned);
     assert_eq!(loaded.workspaces[0].pinned_at, 250);
-    assert_eq!(loaded.workspaces[1].path, canonical(&one));
-    assert!(!loaded.workspaces[1].pinned);
-    assert_eq!(loaded.workspaces[1].added_at, 100);
+    assert_eq!(loaded.workspaces[1].path, path_str(&one));
+    assert_eq!(loaded.workspaces[2].path, alias_path);
     assert_eq!(
         loaded.hidden,
-        vec![canonical(&one), canonical(&two)],
-        "hidden entries should be normalized, de-duplicated and blank-free"
+        vec![path_str(&one), alias_path.clone(), path_str(&two)],
+        "hidden keeps aliases, removes blanks and exact duplicates"
     );
+    assert!(store.is_hidden(&loaded, &alias_path));
+
+    let views = store.workspace_views(&loaded);
+    assert_eq!(
+        views.len(),
+        2,
+        "output views collapse canonical-equivalent rows"
+    );
+    assert_eq!(views[0].path, path_str(&two));
+    assert!(views[0].exists);
+    assert_eq!(views[0].added_at, 200);
+    assert!(views[0].pinned);
+    assert_eq!(views[0].pinned_at, 250);
+    assert_eq!(views[1].path, path_str(&one));
+    assert!(views[1].exists);
+    assert_eq!(views[1].added_at, 100);
 
     store.save_workspaces(&loaded).expect("save workspaces");
     let saved: Value =
         serde_json::from_slice(&fs::read(state_dir.join("workspaces.json")).unwrap()).unwrap();
     assert_eq!(saved["version"], 2);
-    assert_eq!(saved["workspaces"].as_array().unwrap().len(), 2);
-    assert_eq!(saved["workspaces"][0]["path"], canonical(&two));
+    assert_eq!(saved["workspaces"].as_array().unwrap().len(), 3);
+    assert_eq!(saved["workspaces"][0]["path"], path_str(&two));
     assert_eq!(saved["workspaces"][0]["pinned"], true);
     assert_eq!(saved["workspaces"][0]["pinnedAt"], 250);
-    assert_eq!(saved["hidden"], json!([canonical(&one), canonical(&two)]));
+    assert_eq!(
+        saved["hidden"],
+        json!([path_str(&one), alias_path, path_str(&two)])
+    );
     assert_eq!(store.load_workspaces(), loaded);
 }
 
@@ -335,6 +360,473 @@ fn save_is_atomic_private_and_leaves_no_temp_files() {
         .filter(|name| name.ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+}
+
+#[test]
+fn workspace_add_validates_directory_is_idempotent_and_clears_equivalent_hidden() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let one = home.join("one");
+    let two = home.join("two");
+    fs::create_dir_all(&one).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&one, &alias);
+    let alias_path = {
+        #[cfg(unix)]
+        {
+            path_str(&alias)
+        }
+        #[cfg(not(unix))]
+        {
+            path_str(&one)
+        }
+    };
+    let store = Store::new(&state_dir, &home);
+    let state = WorkspaceState {
+        version: 2,
+        workspaces: vec![WorkspaceRecord::new(path_str(&two), 10)],
+        hidden: vec![canonical(&one), alias_path.clone()],
+    };
+    store.save_workspaces(&state).unwrap();
+
+    let added = store.add_workspace(&state, &alias_path).unwrap();
+    assert_eq!(added.path, canonical(&one));
+    assert_eq!(added.state.workspaces.len(), 2);
+    assert_eq!(added.state.workspaces[0].path, path_str(&two));
+    assert_eq!(added.state.workspaces[1].path, canonical(&one));
+    assert!(
+        added.state.hidden.is_empty(),
+        "canonical-equivalent hidden entries are removed"
+    );
+
+    let again = store.add_workspace(&added.state, &alias_path).unwrap();
+    assert_eq!(
+        again.state.workspaces, added.state.workspaces,
+        "adding twice does not reorder"
+    );
+
+    let file = tmp.path().join("not-a-dir.txt");
+    write_text(&file, "x");
+    let before = fs::read(store.workspaces_path()).unwrap();
+    assert!(store.add_workspace(&added.state, &path_str(&file)).is_err());
+    assert_eq!(
+        fs::read(store.workspaces_path()).unwrap(),
+        before,
+        "failed add does not write"
+    );
+}
+
+#[test]
+fn workspace_remove_hides_canonical_and_ui_alias_without_touching_other_rows() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let one = home.join("one");
+    let two = home.join("two");
+    fs::create_dir_all(&one).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&one, &alias);
+    let alias_path = {
+        #[cfg(unix)]
+        {
+            path_str(&alias)
+        }
+        #[cfg(not(unix))]
+        {
+            path_str(&one)
+        }
+    };
+    let store = Store::new(&state_dir, &home);
+    let state = WorkspaceState {
+        version: 2,
+        workspaces: vec![
+            WorkspaceRecord::new(canonical(&one), 10),
+            WorkspaceRecord::new(canonical(&two), 20),
+        ],
+        hidden: Vec::new(),
+    };
+
+    let removed = store.remove_workspace(&state, &alias_path).unwrap();
+    assert_eq!(removed.path, canonical(&one));
+    assert_eq!(removed.state.workspaces.len(), 1);
+    assert_eq!(removed.state.workspaces[0].path, canonical(&two));
+    assert!(removed.state.hidden.contains(&canonical(&one)));
+    assert!(
+        removed.state.hidden.contains(&alias_path),
+        "original symlink alias is retained"
+    );
+    assert_eq!(store.load_workspaces().workspaces, removed.state.workspaces);
+}
+
+#[test]
+fn pin_unpin_and_trim_follow_the_go_ordering_invariants() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    for name in ["p1", "p2", "p3", "u"] {
+        fs::create_dir_all(home.join(name)).unwrap();
+    }
+    let p1 = canonical(&home.join("p1"));
+    let p2 = canonical(&home.join("p2"));
+    let p3 = canonical(&home.join("p3"));
+    let u = canonical(&home.join("u"));
+    let store = Store::new(&state_dir, &home);
+    let state = WorkspaceState {
+        version: 2,
+        workspaces: vec![
+            WorkspaceRecord {
+                path: p1.clone(),
+                added_at: 1,
+                pinned: true,
+                pinned_at: 3000,
+            },
+            WorkspaceRecord {
+                path: p2.clone(),
+                added_at: 2,
+                pinned: true,
+                pinned_at: 2000,
+            },
+            WorkspaceRecord {
+                path: p3.clone(),
+                added_at: 3,
+                pinned: true,
+                pinned_at: 1000,
+            },
+            WorkspaceRecord::new(u.clone(), 4),
+        ],
+        hidden: Vec::new(),
+    };
+
+    let trimmed = trim_pinned_to_max(&state.workspaces, 2);
+    assert_eq!(trimmed.1, 1);
+    assert_eq!(trimmed.0[0].path, p1);
+    assert_eq!(trimmed.0[1].path, p2);
+    assert!(!trimmed.0[2].pinned, "oldest pinned entry is unpinned");
+    assert_eq!(trimmed.0[2].path, p3);
+
+    let pinned = store.pin_workspace(&state, &u, 2, 4000).unwrap();
+    assert_eq!(pinned.evicted, 1);
+    let paths: Vec<&str> = pinned
+        .state
+        .workspaces
+        .iter()
+        .map(|w| w.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![u.as_str(), p1.as_str(), p2.as_str(), p3.as_str()]
+    );
+    assert_eq!(pinned.state.workspaces[0].pinned_at, 4000);
+    assert!(!pinned.state.workspaces[3].pinned);
+    assert_eq!(pinned.state.workspaces[3].pinned_at, 0);
+
+    let unpinned = store.unpin_workspace(&pinned.state, &p1).unwrap();
+    let paths: Vec<&str> = unpinned
+        .state
+        .workspaces
+        .iter()
+        .map(|w| w.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![u.as_str(), p2.as_str(), p1.as_str(), p3.as_str()]
+    );
+    assert!(!unpinned.state.workspaces[2].pinned);
+    assert_eq!(unpinned.state.workspaces[2].pinned_at, 0);
+
+    let again = store.pin_workspace(&pinned.state, &p1, 2, 5000).unwrap();
+    assert_eq!(
+        again.state, pinned.state,
+        "pinning an already pinned row is idempotent"
+    );
+}
+
+#[test]
+fn pin_collapses_canonical_aliases_and_clamps_the_limit() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let one = home.join("one");
+    let two = home.join("two");
+    fs::create_dir_all(&one).unwrap();
+    fs::create_dir_all(&two).unwrap();
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&one, &alias);
+    let alias_path = {
+        #[cfg(unix)]
+        {
+            path_str(&alias)
+        }
+        #[cfg(not(unix))]
+        {
+            path_str(&one)
+        }
+    };
+    let store = Store::new(&state_dir, &home);
+    let state = WorkspaceState {
+        version: 2,
+        workspaces: vec![
+            WorkspaceRecord::new(alias_path.clone(), 10),
+            WorkspaceRecord::new(canonical(&one), 20),
+            WorkspaceRecord::new(canonical(&two), 30),
+        ],
+        hidden: vec!["".into(), alias_path.clone(), alias_path.clone()],
+    };
+
+    let (_, hidden) = store.workspace_views_and_hidden(&state);
+    assert_eq!(hidden, vec![alias_path.clone()]);
+
+    let pinned = store.pin_workspace(&state, &alias_path, 2, 1000).unwrap();
+    assert_eq!(pinned.evicted, 0);
+    assert_eq!(pinned.state.workspaces.len(), 2);
+    assert_eq!(pinned.state.workspaces[0].path, canonical(&one));
+    assert!(pinned.state.workspaces[0].pinned);
+    assert_eq!(pinned.state.workspaces[0].pinned_at, 1000);
+    assert_eq!(
+        pinned.state.workspaces[0].added_at, 10,
+        "the first matching spelling keeps its addedAt"
+    );
+    assert_eq!(pinned.state.workspaces[1].path, canonical(&two));
+    assert!(!pinned.state.workspaces[1].pinned);
+
+    let clamped = store
+        .pin_workspace(&pinned.state, &canonical(&two), 0, 2000)
+        .unwrap();
+    assert_eq!(
+        clamped.evicted, 1,
+        "max=0 clamps to 1 and evicts the oldest pin"
+    );
+    assert_eq!(clamped.state.workspaces.len(), 2);
+    assert_eq!(clamped.state.workspaces[0].path, canonical(&two));
+    assert!(clamped.state.workspaces[0].pinned);
+    assert_eq!(clamped.state.workspaces[1].path, canonical(&one));
+    assert!(!clamped.state.workspaces[1].pinned);
+    assert_eq!(clamped.state.workspaces[1].pinned_at, 0);
+
+    let three = home.join("three");
+    fs::create_dir_all(&three).unwrap();
+    let fresh = store
+        .pin_workspace(&clamped.state, &canonical(&three), 3, 3000)
+        .unwrap();
+    assert_eq!(fresh.evicted, 0);
+    assert_eq!(fresh.state.workspaces.len(), 3);
+    assert_eq!(fresh.state.workspaces[0].path, canonical(&three));
+    assert!(fresh.state.workspaces[0].pinned);
+    assert_eq!(fresh.state.workspaces[0].added_at, 3000);
+    assert_eq!(fresh.state.workspaces[0].pinned_at, 3000);
+    assert_eq!(fresh.state.workspaces[1].path, canonical(&two));
+    assert!(fresh.state.workspaces[1].pinned);
+
+    let before = fs::read(store.workspaces_path()).unwrap();
+    assert!(
+        store
+            .pin_workspace(&fresh.state, &path_str(&home.join("missing")), 3, 4000)
+            .is_err(),
+        "a missing directory cannot be pinned"
+    );
+    assert_eq!(
+        fs::read(store.workspaces_path()).unwrap(),
+        before,
+        "a failed pin leaves the persisted file untouched"
+    );
+}
+
+#[test]
+fn reorder_uses_canonical_names_appends_missing_and_partitions_pinned() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    let home = tmp.path().join("home");
+    let a = home.join("a");
+    let b = home.join("b");
+    let c = home.join("c");
+    for dir in [&a, &b, &c] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    let alias = home.join("alias");
+    #[cfg(unix)]
+    symlink(&a, &alias);
+    let alias_path = {
+        #[cfg(unix)]
+        {
+            path_str(&alias)
+        }
+        #[cfg(not(unix))]
+        {
+            path_str(&a)
+        }
+    };
+    let store = Store::new(&state_dir, &home);
+    let state = WorkspaceState {
+        version: 2,
+        workspaces: vec![
+            WorkspaceRecord::new(canonical(&a), 1),
+            WorkspaceRecord {
+                path: canonical(&b),
+                added_at: 2,
+                pinned: true,
+                pinned_at: 10,
+            },
+            WorkspaceRecord::new(canonical(&c), 3),
+        ],
+        hidden: Vec::new(),
+    };
+
+    let reordered = store
+        .reorder_workspaces(
+            &state,
+            &[
+                canonical(&c),
+                alias_path.clone(),
+                canonical(&c),
+                "/missing".into(),
+            ],
+        )
+        .unwrap();
+    let paths: Vec<&str> = reordered
+        .state
+        .workspaces
+        .iter()
+        .map(|w| w.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            canonical(&b).as_str(),
+            canonical(&c).as_str(),
+            canonical(&a).as_str()
+        ],
+        "unknown/duplicate submissions are ignored, leftovers appended, pinned block restored"
+    );
+
+    let empty = store.reorder_workspaces(&reordered.state, &[]).unwrap();
+    assert_eq!(empty.state.workspaces, reordered.state.workspaces);
+}
+
+#[test]
+fn move_records_only_moves_within_one_pinned_block() {
+    let list = vec![
+        WorkspaceRecord {
+            path: "/p1".into(),
+            added_at: 1,
+            pinned: true,
+            pinned_at: 20,
+        },
+        WorkspaceRecord {
+            path: "/p2".into(),
+            added_at: 2,
+            pinned: true,
+            pinned_at: 10,
+        },
+        WorkspaceRecord::new("/a", 3),
+        WorkspaceRecord::new("/b", 4),
+        WorkspaceRecord::new("/c", 5),
+    ];
+    let moved = move_records(&list, 2, 4, true).unwrap();
+    let paths: Vec<&str> = moved.iter().map(|w| w.path.as_str()).collect();
+    assert_eq!(paths, vec!["/p1", "/p2", "/b", "/c", "/a"]);
+    assert!(
+        move_records(&list, 0, 2, true).is_err(),
+        "cross-block moves are rejected"
+    );
+    assert!(move_records(&list, 1, 9, true).is_err());
+    let partitioned = partition_pinned(&list);
+    assert_eq!(partitioned, list);
+    let _ = (pin_records(&list, "/d", 2, 30), unpin_records(&list, "/p1"));
+}
+
+#[test]
+fn shared_settings_merge_preserves_other_and_unknown_fields_and_clamps_values() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(&state_dir).unwrap();
+    let store = Store::new(&state_dir, tmp.path());
+    assert_eq!(store.load_settings(), SharedSettings::default());
+
+    write_text(
+        &state_dir.join("settings.json"),
+        &serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "gitIgnoreFilter": false,
+            "changesTab": true,
+            "defaultPermission": "full-access",
+            "pinnedMax": 99,
+            "attentionReadLimit": -4,
+            "futureField": {"keep": [1, 2, 3]}
+        }))
+        .unwrap(),
+    );
+    assert_eq!(
+        store.load_settings(),
+        SharedSettings {
+            pinned_max: 9,
+            attention_read_limit: 0
+        }
+    );
+
+    store
+        .save_settings(&SharedSettings {
+            pinned_max: 0,
+            attention_read_limit: 99,
+        })
+        .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(state_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["version"], 1);
+    assert_eq!(saved["gitIgnoreFilter"], false);
+    assert_eq!(saved["changesTab"], true);
+    assert_eq!(saved["defaultPermission"], "full-access");
+    assert_eq!(saved["futureField"], json!({"keep": [1, 2, 3]}));
+    assert_eq!(saved["pinnedMax"], 1);
+    assert_eq!(saved["attentionReadLimit"], 9);
+
+    write_text(&state_dir.join("settings.json"), "not json");
+    assert_eq!(store.load_settings(), SharedSettings::default());
+    store
+        .save_settings(&SharedSettings {
+            pinned_max: 4,
+            attention_read_limit: 2,
+        })
+        .unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(state_dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["pinnedMax"], 4);
+    assert_eq!(saved["attentionReadLimit"], 2);
+}
+
+#[test]
+fn shared_settings_write_failure_leaves_no_partial_file() {
+    let tmp = tempdir();
+    let state_dir = tmp.path().join("state");
+    fs::create_dir_all(state_dir.join("settings.json")).unwrap();
+    let store = Store::new(&state_dir, tmp.path());
+    assert!(
+        store
+            .save_settings(&SharedSettings {
+                pinned_max: 4,
+                attention_read_limit: 2
+            })
+            .is_err()
+    );
+    assert!(state_dir.join("settings.json").is_dir());
+    let leftovers: Vec<String> = fs::read_dir(&state_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "failed write left temp files: {leftovers:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

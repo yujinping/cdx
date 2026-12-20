@@ -5,13 +5,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cdx_contract::{
-    ApprovalDecision, Command, ConnectionState, CoreHandle, Event, FileDiff, FileNode,
+    ActionId, ApprovalDecision, Command, ConnectionState, CoreHandle, Event, FileDiff, FileNode,
     Item, ItemId, PermissionMode, StateSnapshot, Thread, ThreadId, ThreadSummary,
-    Turn, TurnId, TurnStatus, WorkspaceId,
+    Turn, TurnId, TurnStatus, Workspace, WorkspaceId,
 };
 
 use crate::preferences::UiPreferences;
-use crate::workspace_tree::{SessionLimit, WorkspaceSort, WorkspaceViewMode};
+use crate::workspace_tree::{
+    build_workspace_nodes, build_workspace_nodes_visible, has_expanded_workspace, tree_parent_path,
+    SessionLimit, TreeParent, WorkspaceSort, WorkspaceViewMode, WorkspaceVisibility,
+};
+use crate::workspace_order;
 use cdx_core::fixtures;
 use cdx_core::mock::MockCore;
 use rune::{TextEdit, Waker};
@@ -19,6 +23,9 @@ use rune::{TextEdit, Waker};
 /// The most events one frame may apply. Remaining events stay in this state and wake the next
 /// frame, keeping a fast token stream from blocking input, layout or painting for unbounded time.
 pub const EVENT_BUDGET: usize = 512;
+
+/// The UI retains and renders at most this many bytes of one text file preview.
+pub const FILE_PREVIEW_LIMIT: usize = 256 * 1024;
 
 /// Top-level scene of the main column (drives whole-transcript states and `--scene` snapshots).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +60,7 @@ pub enum MenuKind {
     Model,
     WorkspaceView,
     Workspace(WorkspaceId),
+    WorkspacePath(String),
     Thread(ThreadId),
     Inspector,
 }
@@ -96,6 +104,81 @@ pub struct FilePreview {
     pub content: Option<String>,
     pub binary: bool,
     pub size: u64,
+    /// The retained text is a safe UTF-8 prefix of a larger file.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingThreadActivation {
+    action_id: ActionId,
+    workspace_id: WorkspaceId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingWorkspaceAdd {
+    action_id: ActionId,
+}
+
+/// A local side effect that must go through Rune's transaction, never a direct platform call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformRequest {
+    Copy(String),
+    OpenTerminal(String),
+    Reveal(String),
+    SaveFile { filename: String, content: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Markdown,
+    Json,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingExport {
+    action_id: ActionId,
+    format: ExportFormat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemovalKind {
+    Archive,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingRemoval {
+    id: ThreadId,
+    kind: RemovalKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingSettings {
+    action_id: ActionId,
+    previous_pinned_max: usize,
+    previous_attention_read_limit: usize,
+    previous_read_queue: Vec<ThreadId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DragWorkspace {
+    pub path: String,
+    pub parent: Option<String>,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDropState {
+    pub target: String,
+    pub after: bool,
+    pub allowed: bool,
+}
+
+/// Result of the search debounce timer for this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SearchTick {
+    pub dispatched: bool,
+    pub wake_after: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -134,16 +217,35 @@ pub struct State {
     pub selected_file: Option<String>,
     pub file_preview: Option<FilePreview>,
     pub git_diff_preview: Option<GitDiffPreview>,
+    pub(crate) file_request: Option<ActionId>,
+    pub file_preview_error: Option<String>,
+    pub(crate) git_diff_request: Option<ActionId>,
+    pub git_diff_preview_error: Option<String>,
     pub permission: PermissionMode,
     pub model: String,
     pub menu: Option<MenuKind>,
+    /// Window point for a context menu opened by a secondary press.
+    pub menu_point: Option<(f32, f32)>,
     pub limit_submenu_open: bool,
+    /// Open state of the two sidebar settings dropdowns in the inspector overview.
+    pub pinned_max_select: rune_kit::SelectState,
+    pub attention_read_limit_select: rune_kit::SelectState,
     pub workspace_view: WorkspaceViewMode,
     pub workspace_sort: WorkspaceSort,
     pub session_limit: SessionLimit,
     pub workspace_expanded: HashMap<String, bool>,
     /// Most recently opened/completed threads shown in the attention view (newest last).
     pub attention_read_queue: Vec<ThreadId>,
+    pub pinned_max: usize,
+    pub attention_read_limit: usize,
+    pub archived_view: bool,
+    pub switching_thread: Option<ThreadId>,
+    pub threads_loading: bool,
+    /// Whether the sidebar list viewport was within 120 pt of its bottom on the last report.
+    pub scroll_near_bottom: bool,
+    pub drag: Option<DragWorkspace>,
+    pub workspace_drop: Option<WorkspaceDropState>,
+    pub pending_platform: VecDeque<PlatformRequest>,
     /// `None` keeps test and snapshot modes from touching the user's state directory.
     pub prefs_path: Option<PathBuf>,
     prefs_warning_shown: bool,
@@ -156,8 +258,20 @@ pub struct State {
     submitted_requests: HashSet<String>,
     pending_events: VecDeque<Event>,
     active_item_index: HashMap<ItemId, (usize, usize)>,
-    awaiting_new_thread: bool,
-    awaiting_new_workspace: bool,
+    pending_thread_activation: Option<PendingThreadActivation>,
+    pending_workspace_add: Option<PendingWorkspaceAdd>,
+    pending_workspace_remove: Option<WorkspaceId>,
+    pending_pin: Option<(ActionId, bool)>,
+    pending_reorder: Option<ActionId>,
+    pub(crate) reorder_snapshot: Option<Vec<Workspace>>,
+    pending_settings: Option<PendingSettings>,
+    pending_export: Option<PendingExport>,
+    pending_removal: Option<PendingRemoval>,
+    thread_page_action: Option<ActionId>,
+    search_applied: String,
+    search_pending: String,
+    search_due: Option<f64>,
+    action_seq: u64,
     /// Mock/snapshot modes use the bundled demo fixtures and simulated reply timer.
     demo_fixtures: bool,
     wake: Arc<WakeSlot>,
@@ -200,15 +314,31 @@ impl State {
             selected_file: None,
             file_preview: None,
             git_diff_preview: None,
+            file_request: None,
+            file_preview_error: None,
+            git_diff_request: None,
+            git_diff_preview_error: None,
             permission: PermissionMode::WorkspaceWrite,
             model: "gpt-5-codex".to_owned(),
             menu: None,
+            menu_point: None,
             limit_submenu_open: false,
+            pinned_max_select: rune_kit::SelectState::default(),
+            attention_read_limit_select: rune_kit::SelectState::default(),
             workspace_view: WorkspaceViewMode::default(),
             workspace_sort: WorkspaceSort::default(),
             session_limit: SessionLimit::default(),
             workspace_expanded: HashMap::new(),
             attention_read_queue: Vec::new(),
+            pinned_max: 3,
+            attention_read_limit: 3,
+            archived_view: false,
+            switching_thread: None,
+            threads_loading: false,
+            scroll_near_bottom: false,
+            drag: None,
+            workspace_drop: None,
+            pending_platform: VecDeque::new(),
             prefs_path: None,
             prefs_warning_shown: false,
             rename_input: TextEdit::new(""),
@@ -218,8 +348,20 @@ impl State {
             submitted_requests: HashSet::new(),
             pending_events: VecDeque::new(),
             active_item_index: HashMap::new(),
-            awaiting_new_thread: false,
-            awaiting_new_workspace: false,
+            pending_thread_activation: None,
+            pending_workspace_add: None,
+            pending_workspace_remove: None,
+            pending_pin: None,
+            pending_reorder: None,
+            reorder_snapshot: None,
+            pending_settings: None,
+            pending_export: None,
+            pending_removal: None,
+            thread_page_action: None,
+            search_applied: String::new(),
+            search_pending: String::new(),
+            search_due: None,
+            action_seq: 0,
             demo_fixtures: false,
             wake,
             mock_core: None,
@@ -334,6 +476,15 @@ impl State {
         self.limit_submenu_open = false;
     }
 
+    /// Close any open menu overlay (including its limit submenu and context-menu point) without
+    /// touching dialogs. Rune's modal focus machine returns focus to the trigger when the menu
+    /// element unmounts on the next commit.
+    pub fn dismiss_menu(&mut self) {
+        self.menu = None;
+        self.limit_submenu_open = false;
+        self.menu_point = None;
+    }
+
     pub fn set_sidebar_open(&mut self, open: bool) {
         if self.sidebar_open != open {
             self.sidebar_open = open;
@@ -395,13 +546,22 @@ impl State {
         }
     }
 
+    fn next_action_id(&mut self) -> ActionId {
+        self.action_seq = self.action_seq.saturating_add(1);
+        ActionId::new(format!("ui-{}", self.action_seq))
+    }
+
     fn clear_file_selection_state(&mut self) {
         self.files_root = None;
         self.files_workspace = None;
         self.expanded.clear();
         self.selected_file = None;
         self.file_preview = None;
+        self.file_preview_error = None;
+        self.file_request = None;
         self.git_diff_preview = None;
+        self.git_diff_preview_error = None;
+        self.git_diff_request = None;
     }
 
     /// Select a workspace and load its root directory lazily.
@@ -470,26 +630,42 @@ impl State {
         self.dispatch(Command::ListFiles { root, dir });
     }
 
-    /// Select a file and ask the core for its content. The text is bounded by the core's 2 MiB
-    /// read limit and only the most recently selected preview is retained in memory.
-    pub fn select_file(&mut self, path: String) {
-        self.selected_file = Some(path.clone());
+    /// Replace both file and diff selection state. The inspector uses one selected path across
+    /// both tabs, so a new selection must not retain the other tab's payload or in-flight request.
+    fn reset_preview_selection(&mut self, path: String) {
+        self.selected_file = Some(path);
         self.file_preview = None;
-        if !self.demo_fixtures {
-            self.dispatch(Command::ReadFile { path });
+        self.file_preview_error = None;
+        self.file_request = None;
+        self.git_diff_preview = None;
+        self.git_diff_preview_error = None;
+        self.git_diff_request = None;
+    }
+
+    /// Select a file and ask the core for its content. Each selection has a fresh action id, and
+    /// only the matching response can populate the preview.
+    pub fn select_file(&mut self, path: String) {
+        self.reset_preview_selection(path.clone());
+        if self.demo_fixtures {
+            return;
         }
+        let action_id = self.next_action_id();
+        self.file_request = Some(action_id.clone());
+        self.dispatch(Command::ReadFile { path, action_id });
     }
 
     /// Select a changed file and request its diff from Git.
     pub fn select_changed_file(&mut self, path: String) {
-        self.selected_file = Some(path.clone());
-        self.git_diff_preview = None;
+        self.reset_preview_selection(path.clone());
         let Some(ws) = self.active_ws.clone() else {
             return;
         };
-        if !self.demo_fixtures {
-            self.dispatch(Command::GitDiff { workspace_id: ws, path });
+        if self.demo_fixtures {
+            return;
         }
+        let action_id = self.next_action_id();
+        self.git_diff_request = Some(action_id.clone());
+        self.dispatch(Command::GitDiff { workspace_id: ws, path, action_id });
     }
 
     fn workspace_root_for_active_files(&self) -> Option<String> {
@@ -498,16 +674,16 @@ impl State {
     }
 
     fn record_read(&mut self, id: ThreadId) {
-        self.attention_read_queue.retain(|seen| seen != &id);
-        self.attention_read_queue.push(id);
-        if self.attention_read_queue.len() > 3 {
-            let overflow = self.attention_read_queue.len() - 3;
-            self.attention_read_queue.drain(0..overflow);
-        }
+        self.attention_read_queue = crate::workspace_tree::enqueue_read(
+            &self.attention_read_queue,
+            &id,
+            self.attention_read_limit,
+        );
     }
 
-    /// Open a conversation: it becomes the active thread and the core sends the full thread.
+    /// Open a conversation explicitly. This cancels any older create/fork waiting to focus.
     pub fn open_thread(&mut self, id: ThreadId) {
+        self.pending_thread_activation = None;
         self.open_thread_impl(id, true);
     }
 
@@ -546,11 +722,45 @@ impl State {
                 self.expand_workspace_path(&path);
             }
         }
+        let changed = self.active_thread.as_ref() != Some(&id) || self.thread.is_none();
         self.active_thread = Some(id.clone());
+        if changed {
+            self.switching_thread = Some(id.clone());
+        }
         self.thread = None;
         self.active_item_index.clear();
         self.scene = Scene::Main;
         self.dispatch(Command::ThreadOpen { id });
+    }
+
+    /// Apply a complete thread snapshot atomically. The returned thread workspace is
+    /// authoritative, so a fork from another workspace always brings the file tree with it.
+    fn activate_thread(&mut self, thread: &Thread, expand_workspace: bool) {
+        let workspace_changed = self.active_ws.as_ref() != Some(&thread.workspace_id);
+        self.active_ws = Some(thread.workspace_id.clone());
+        if workspace_changed {
+            self.clear_file_selection_state();
+            self.load_files();
+        }
+        if expand_workspace {
+            if let Some(path) = self
+                .snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == thread.workspace_id)
+                .map(|workspace| workspace.path.clone())
+            {
+                self.expand_workspace_path(&path);
+            }
+        }
+        self.active_thread = Some(thread.id.clone());
+        if self.switching_thread.as_ref() == Some(&thread.id) {
+            self.switching_thread = None;
+        }
+        self.active_item_index.clear();
+        self.remember_pending(thread);
+        self.thread = Some(thread.clone());
+        self.scene = Scene::Main;
     }
 
     /// Create a thread in the selected workspace (or the first one). A completely empty install
@@ -567,17 +777,16 @@ impl State {
         }
     }
 
-    /// Create a thread in a specific workspace, making that workspace active and expanded first.
+    /// Create a thread in a specific workspace. The old transcript and active workspace remain
+    /// untouched until the matching `ThreadCreated` activates the new thread.
     pub fn create_thread_in(&mut self, workspace_id: WorkspaceId) {
-        let workspace_changed = self.active_ws.as_ref() != Some(&workspace_id);
-        self.active_ws = Some(workspace_id.clone());
-        if workspace_changed {
-            self.clear_file_selection_state();
-            self.load_files();
-        }
         self.expand_workspace(&workspace_id);
-        self.awaiting_new_thread = true;
-        self.dispatch(Command::ThreadCreate { workspace_id });
+        let action_id = self.next_action_id();
+        self.pending_thread_activation = Some(PendingThreadActivation {
+            action_id: action_id.clone(),
+            workspace_id: workspace_id.clone(),
+        });
+        self.dispatch(Command::ThreadCreate { workspace_id, action_id });
     }
 
     /// Ask for a thread rename; the dialog is prefilled with the current title.
@@ -662,9 +871,14 @@ impl State {
         self.dialog = None;
         match action {
             ConfirmAction::RemoveWorkspace(id) => {
+                self.pending_workspace_remove = Some(id.clone());
                 self.dispatch(Command::WorkspaceRemove { id });
             }
             ConfirmAction::DeleteThread(id) => {
+                self.pending_removal = Some(PendingRemoval {
+                    id: id.clone(),
+                    kind: RemovalKind::Delete,
+                });
                 self.dispatch(Command::ThreadDelete { id });
             }
             ConfirmAction::CompactThread(id) => {
@@ -676,12 +890,31 @@ impl State {
 
     pub fn fork_thread(&mut self, id: ThreadId) {
         self.menu = None;
-        self.awaiting_new_thread = true;
-        self.dispatch(Command::ThreadFork { id });
+        let workspace_id = self
+            .snapshot
+            .threads
+            .iter()
+            .find(|thread| thread.id == id)
+            .map(|thread| thread.workspace_id.clone())
+            .or_else(|| {
+                self.thread
+                    .as_ref()
+                    .filter(|thread| thread.id == id)
+                    .map(|thread| thread.workspace_id.clone())
+            })
+            .unwrap_or_default();
+        self.expand_workspace(&workspace_id);
+        let action_id = self.next_action_id();
+        self.pending_thread_activation = Some(PendingThreadActivation {
+            action_id: action_id.clone(),
+            workspace_id,
+        });
+        self.dispatch(Command::ThreadFork { id, action_id });
     }
 
     pub fn archive_thread(&mut self, id: ThreadId) {
         self.menu = None;
+        self.pending_removal = Some(PendingRemoval { id: id.clone(), kind: RemovalKind::Archive });
         self.dispatch(Command::ThreadArchive { id });
     }
 
@@ -694,13 +927,430 @@ impl State {
             .map(|workspace| workspace.pinned)
             .unwrap_or(false);
         self.menu = None;
-        self.dispatch(Command::WorkspacePin { id, pinned: !pinned });
+        let action_id = self.next_action_id();
+        self.pending_pin = Some((action_id.clone(), !pinned));
+        self.dispatch(Command::WorkspacePinRequest { id, pinned: !pinned, action_id });
+    }
+
+    pub fn workspace_path(&self, id: &WorkspaceId) -> Option<String> {
+        self.snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| &workspace.id == id)
+            .map(|workspace| workspace.path.clone())
+    }
+
+    /// Absolute path of the workspace that currently owns the active conversation.
+    pub fn active_workspace_path(&self) -> Option<&str> {
+        crate::workspace_tree::active_workspace_path(
+            &self.snapshot.workspaces,
+            self.active_ws.as_ref(),
+        )
+    }
+
+    /// Query that the server-side thread list is currently filtered by.
+    pub fn applied_search_query(&self) -> &str {
+        &self.search_applied
+    }
+
+    /// Enable the per-workspace session limit (keeping the view menu open) and switch the menu
+    /// to its second-level count panel.
+    pub fn open_session_limit_panel(&mut self) {
+        if !self.session_limit.enabled {
+            let next = SessionLimit::new(true, self.session_limit.count);
+            if self.session_limit != next {
+                self.session_limit = next;
+                self.save_preferences();
+            }
+        }
+        self.limit_submenu_open = true;
+    }
+
+    /// Derive the payload for a saved workspace row drag. Synthetic and unsaved nodes return
+    /// `None` and are therefore not draggable.
+    pub fn drag_payload_for(&self, path: &str) -> Option<DragWorkspace> {
+        let workspace = self.snapshot.workspaces.iter().find(|w| w.path == path)?;
+        Some(DragWorkspace {
+            path: path.to_owned(),
+            parent: self.tree_parent_of(path),
+            pinned: workspace.pinned,
+        })
+    }
+
+    fn tree_parent_of(&self, path: &str) -> Option<String> {
+        let roots = build_workspace_nodes(
+            &self.snapshot.workspaces,
+            &[],
+            WorkspaceViewMode::Tree,
+            self.workspace_sort,
+            self.session_limit,
+            "",
+            None,
+        );
+        match tree_parent_path(&roots, path) {
+            TreeParent::Child(parent) => Some(parent),
+            _ => None,
+        }
+    }
+
+    fn same_parent_as_drag(&self, target: &str) -> bool {
+        let Some(drag) = &self.drag else { return false };
+        if target == drag.path {
+            return true;
+        }
+        self.snapshot.workspaces.iter().any(|w| w.path == target)
+            && self.tree_parent_of(target) == drag.parent
+    }
+
+    /// Whether a workspace row can accept the active drag at this insertion side.
+    pub fn workspace_drop_allowed(&self, target: &str, after: bool) -> bool {
+        let _ = after;
+        let Some(drag) = &self.drag else { return false };
+        let Some(source) = self.snapshot.workspaces.iter().find(|w| w.path == drag.path) else {
+            return false;
+        };
+        let Some(candidate) = self.snapshot.workspaces.iter().find(|w| w.path == target) else {
+            return false;
+        };
+        source.pinned == candidate.pinned && self.same_parent_as_drag(target)
+    }
+
+    /// Record the hovered drop target for the active drag.
+    pub fn hover_workspace_drop(&mut self, target: &str, after: bool) {
+        if self.drag.is_none() {
+            return;
+        }
+        let allowed = self.workspace_drop_allowed(target, after);
+        let next = WorkspaceDropState { target: target.to_owned(), after, allowed };
+        if self.workspace_drop.as_ref() != Some(&next) {
+            self.workspace_drop = Some(next);
+        }
+    }
+
+    pub fn leave_workspace_drop(&mut self, target: &str) {
+        if self.workspace_drop.as_ref().is_some_and(|drop| drop.target == target) {
+            self.workspace_drop = None;
+        }
+    }
+
+    /// Finish a drag without dropping: clear both the payload and the pending insertion marker.
+    pub fn end_workspace_drag(&mut self) {
+        self.drag = None;
+        self.workspace_drop = None;
+    }
+
+    /// Drop the active workspace drag onto `target` (`after` = lower half). Reorders optimistically
+    /// through [`State::reorder_workspaces`] and returns whether a move was issued.
+    pub fn drop_workspace(&mut self, target: &str, after: bool) -> bool {
+        let Some(drag) = self.drag.clone() else { return false };
+        let allowed = self.workspace_drop_allowed(target, after);
+        self.drag = None;
+        self.workspace_drop = None;
+        if !allowed || drag.path == target {
+            return false;
+        }
+        let list = &self.snapshot.workspaces;
+        let from = list.iter().position(|w| w.path == drag.path);
+        let to = list.iter().position(|w| w.path == target);
+        let (Some(from), Some(to)) = (from, to) else { return false };
+        match workspace_order::move_workspace(list, from as i64, to as i64, after) {
+            Ok(moved) => {
+                let paths: Vec<String> = moved.into_iter().map(|workspace| workspace.path).collect();
+                self.reorder_workspaces(paths);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Apply a validated same-block workspace move optimistically and persist it. The request's
+    /// action id lets a failed write restore the exact pre-drag order.
+    pub fn reorder_workspaces(&mut self, paths: Vec<String>) {
+        let next = workspace_order::reorder_workspaces(&self.snapshot.workspaces, &paths);
+        let before = std::mem::replace(&mut self.snapshot.workspaces, next);
+        self.reorder_snapshot = Some(before);
+        let action_id = self.next_action_id();
+        self.pending_reorder = Some(action_id.clone());
+        self.dispatch(Command::WorkspaceReorder { paths, action_id });
+    }
+
+    pub fn set_pinned_max(&mut self, value: usize) {
+        let next = value.clamp(1, 9);
+        if next == self.pinned_max {
+            return;
+        }
+        self.dispatch_settings(Some(next), None);
+    }
+
+    pub fn set_attention_read_limit(&mut self, value: usize) {
+        let next = value.min(9);
+        if next == self.attention_read_limit {
+            return;
+        }
+        self.dispatch_settings(None, Some(next));
+    }
+
+    fn dispatch_settings(&mut self, pinned_max: Option<usize>, attention_read_limit: Option<usize>) {
+        let previous_read_queue = self.attention_read_queue.clone();
+        let previous_pinned_max = self.pinned_max;
+        let previous_attention_read_limit = self.attention_read_limit;
+        if let Some(value) = pinned_max {
+            self.pinned_max = value;
+        }
+        if let Some(value) = attention_read_limit {
+            self.attention_read_limit = value;
+            self.attention_read_queue =
+                crate::workspace_tree::trim_read_queue(&self.attention_read_queue, value);
+        }
+        let action_id = self.next_action_id();
+        self.pending_settings = Some(PendingSettings {
+            action_id: action_id.clone(),
+            previous_pinned_max,
+            previous_attention_read_limit,
+            previous_read_queue,
+        });
+        self.dispatch(Command::SettingsUpdate {
+            pinned_max,
+            attention_read_limit,
+            action_id,
+        });
     }
 
     pub fn refresh_threads(&mut self) {
         self.menu = None;
         self.limit_submenu_open = false;
-        self.dispatch(Command::ThreadList { workspace_id: None, query: String::new() });
+        let query = self.search.text.trim().to_owned();
+        self.search_pending = query.clone();
+        self.search_applied = query;
+        self.search_due = None;
+        self.dispatch_thread_page(false);
+    }
+
+    pub fn set_archived_view(&mut self, archived: bool) {
+        if self.archived_view == archived {
+            return;
+        }
+        self.archived_view = archived;
+        self.menu = None;
+        self.limit_submenu_open = false;
+        self.dispatch_thread_page(false);
+    }
+
+    fn dispatch_thread_page(&mut self, append: bool) -> Option<ActionId> {
+        let action_id = self.next_action_id();
+        self.thread_page_action = Some(action_id.clone());
+        self.threads_loading = true;
+        self.dispatch(Command::ThreadListPage {
+            workspace_id: None,
+            query: if append { self.search_applied.clone() } else { self.search_pending.clone() },
+            archived: self.archived_view,
+            cursor: if append { self.snapshot.next_cursor.clone() } else { None },
+            append,
+            action_id: action_id.clone(),
+        });
+        Some(action_id)
+    }
+
+    pub fn load_more_threads(&mut self) -> bool {
+        if self.threads_loading || !self.can_load_more_threads() {
+            return false;
+        }
+        let Some(cursor) = self.snapshot.next_cursor.clone() else {
+            return false;
+        };
+        let action_id = self.next_action_id();
+        self.thread_page_action = Some(action_id.clone());
+        self.threads_loading = true;
+        self.dispatch(Command::ThreadListPage {
+            workspace_id: None,
+            query: self.search_applied.clone(),
+            archived: self.archived_view,
+            cursor: Some(cursor),
+            append: true,
+            action_id,
+        });
+        true
+    }
+
+    fn can_load_more_threads(&self) -> bool {
+        if self.snapshot.next_cursor.is_none() {
+            return false;
+        }
+        if self.workspace_view == WorkspaceViewMode::Attention {
+            return true;
+        }
+        let active = crate::workspace_tree::active_workspace_path(
+            &self.snapshot.workspaces,
+            self.active_ws.as_ref(),
+        );
+        let visibility = WorkspaceVisibility {
+            hidden: &self.snapshot.hidden,
+            current_workspace: active,
+            ignore_hidden: !self.search_applied.is_empty() || self.archived_view,
+        };
+        let nodes = build_workspace_nodes_visible(
+            &self.snapshot.workspaces,
+            &self.snapshot.threads,
+            self.workspace_view,
+            self.workspace_sort,
+            self.session_limit,
+            "",
+            self.active_thread.as_ref(),
+            &visibility,
+        );
+        has_expanded_workspace(&nodes, &|path| self.is_workspace_expanded(path))
+    }
+
+    /// Arm, advance or fire the 280 ms trailing-edge search debounce.
+    pub fn poll_search(&mut self, now: f64) -> SearchTick {
+        let current = self.search.text.trim().to_owned();
+        if current != self.search_pending {
+            self.search_pending = current;
+            if self.search_pending.is_empty() {
+                self.search_due = None;
+                if !self.search_applied.is_empty() {
+                    self.search_applied.clear();
+                    self.dispatch_thread_page(false);
+                    return SearchTick { dispatched: true, wake_after: None };
+                }
+            } else if self.search_pending != self.search_applied {
+                self.search_due = Some(now + 0.28);
+            } else {
+                self.search_due = None;
+            }
+        }
+        if self.search_due.is_some_and(|due| now >= due) {
+            self.search_due = None;
+            if self.search_pending != self.search_applied {
+                self.search_applied = self.search_pending.clone();
+                self.dispatch_thread_page(false);
+                return SearchTick { dispatched: true, wake_after: None };
+            }
+        }
+        SearchTick { dispatched: false, wake_after: self.search_due }
+    }
+
+    /// Closing search clears the query immediately and asks the UI to return focus to its button.
+    pub fn close_search(&mut self) {
+        self.search = TextEdit::new("");
+        let changed = !self.search_applied.is_empty() || !self.search_pending.is_empty();
+        self.search_pending.clear();
+        self.search_applied.clear();
+        self.search_due = None;
+        if changed {
+            self.dispatch_thread_page(false);
+        }
+    }
+
+    pub fn copy_workspace_path(&mut self, id: &WorkspaceId) {
+        if let Some(path) = self.workspace_path(id) {
+            self.copy_path_text(path);
+        }
+    }
+
+    pub fn open_workspace_terminal(&mut self, id: &WorkspaceId) {
+        if let Some(path) = self.workspace_path(id) {
+            self.open_terminal_path(path);
+        }
+    }
+
+    pub fn reveal_workspace(&mut self, id: &WorkspaceId) {
+        if let Some(path) = self.workspace_path(id) {
+            self.reveal_path(path);
+        }
+    }
+
+    pub fn copy_path_text(&mut self, path: String) {
+        self.pending_platform.push_back(PlatformRequest::Copy(path));
+        self.toast = Some("已复制绝对路径".into());
+        self.menu = None;
+    }
+
+    pub fn open_terminal_path(&mut self, path: String) {
+        self.pending_platform.push_back(PlatformRequest::OpenTerminal(path));
+        self.menu = None;
+    }
+
+    pub fn reveal_path(&mut self, path: String) {
+        self.pending_platform.push_back(PlatformRequest::Reveal(path));
+        self.menu = None;
+    }
+
+    pub fn copy_resume_command(&mut self, id: ThreadId) {
+        let text = format!("codex resume {}", id.0);
+        self.pending_platform.push_back(PlatformRequest::Copy(text.clone()));
+        self.toast = Some(format!("已复制：{text}"));
+        self.menu = None;
+    }
+
+    pub fn export_thread(&mut self, id: ThreadId, format: ExportFormat) {
+        self.menu = None;
+        let action_id = self.next_action_id();
+        self.pending_export = Some(PendingExport { action_id: action_id.clone(), format });
+        self.dispatch(Command::ThreadRead { id, action_id });
+    }
+
+    /// Thread ids in the exact visual order of the currently expanded sidebar list.
+    pub fn visible_thread_order(&self) -> Vec<ThreadId> {
+        if self.workspace_view == WorkspaceViewMode::Attention {
+            return crate::workspace_tree::build_attention_groups_with_limit(
+                &self.snapshot.threads,
+                "",
+                self.active_thread.as_ref(),
+                &self.attention_read_queue,
+                self.workspace_sort,
+                self.attention_read_limit,
+            )
+            .into_iter()
+            .flat_map(|group| group.thread_ids)
+            .collect();
+        }
+        let active = crate::workspace_tree::active_workspace_path(
+            &self.snapshot.workspaces,
+            self.active_ws.as_ref(),
+        );
+        let visibility = WorkspaceVisibility {
+            hidden: &self.snapshot.hidden,
+            current_workspace: active,
+            ignore_hidden: !self.search_applied.is_empty() || self.archived_view,
+        };
+        let roots = build_workspace_nodes_visible(
+            &self.snapshot.workspaces,
+            &self.snapshot.threads,
+            self.workspace_view,
+            self.workspace_sort,
+            self.session_limit,
+            "",
+            self.active_thread.as_ref(),
+            &visibility,
+        );
+        fn walk(s: &State, nodes: &[crate::workspace_tree::WorkspaceNode], out: &mut Vec<ThreadId>) {
+            for node in nodes {
+                if !s.is_workspace_expanded(&node.path) {
+                    continue;
+                }
+                walk(s, &node.children, out);
+                out.extend(node.threads.iter().cloned());
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, &roots, &mut out);
+        out
+    }
+
+    pub fn switch_adjacent_thread(&mut self, delta: isize) -> bool {
+        let order = self.visible_thread_order();
+        let Some(current) = self.active_thread.as_ref() else {
+            return false;
+        };
+        let Some(index) = order.iter().position(|id| id == current) else {
+            return false;
+        };
+        let Some(next) = index.checked_add_signed(delta).and_then(|i| order.get(i)).cloned() else {
+            return false;
+        };
+        self.open_thread(next);
+        true
     }
 
     pub fn refresh_files(&mut self) {
@@ -766,9 +1416,9 @@ impl State {
         if path.is_empty() {
             return;
         }
-        self.expand_workspace_path(&path);
-        self.awaiting_new_workspace = true;
-        self.dispatch(Command::WorkspaceAdd { path });
+        let action_id = self.next_action_id();
+        self.pending_workspace_add = Some(PendingWorkspaceAdd { action_id: action_id.clone() });
+        self.dispatch(Command::WorkspaceAdd { path, action_id });
         self.dialog = None;
     }
 
@@ -834,6 +1484,14 @@ impl State {
             Event::Ready(snapshot) => {
                 self.connection = snapshot.connection;
                 self.snapshot = snapshot;
+                self.pinned_max = self.snapshot.pinned_max.clamp(1, 9);
+                self.attention_read_limit = self.snapshot.attention_read_limit.min(9);
+                self.attention_read_queue = crate::workspace_tree::trim_read_queue(
+                    &self.attention_read_queue,
+                    self.attention_read_limit,
+                );
+                self.threads_loading = false;
+                self.thread_page_action = None;
                 if self.active_ws.is_none() {
                     if let Some(ws) = self.snapshot.workspaces.first() {
                         self.active_ws = Some(ws.id.clone());
@@ -854,22 +1512,13 @@ impl State {
                 true
             }
             Event::WorkspacesChanged { workspaces } => {
-                let old_ids: HashSet<_> =
-                    self.snapshot.workspaces.iter().map(|workspace| workspace.id.clone()).collect();
-                let new_paths: Vec<String> = if self.awaiting_new_workspace {
-                    workspaces
-                        .iter()
-                        .filter(|workspace| !old_ids.contains(&workspace.id))
-                        .map(|workspace| workspace.path.clone())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
                 self.snapshot.workspaces = workspaces;
-                if !new_paths.is_empty() {
-                    self.awaiting_new_workspace = false;
-                    for path in new_paths {
-                        self.expand_workspace_path(&path);
+                if let Some(removed) = self.pending_workspace_remove.clone() {
+                    if !self.snapshot.workspaces.iter().any(|w| w.id == removed) {
+                        self.pending_workspace_remove = None;
+                        self.toast = Some(
+                            "已从工作区移除，不会删除文件夹；会话仍在历史里".into(),
+                        );
                     }
                 }
                 if let Some(ws) = &self.active_ws {
@@ -879,6 +1528,120 @@ impl State {
                         self.load_files();
                     }
                 }
+                true
+            }
+            Event::WorkspaceAdded { action_id, workspace } => {
+                let matched = self
+                    .pending_workspace_add
+                    .as_ref()
+                    .is_some_and(|pending| pending.action_id == action_id);
+                if matched {
+                    self.pending_workspace_add = None;
+                    // Only the path returned by core may become a persisted expansion.
+                    self.expand_workspace_path(&workspace.path);
+                }
+                true
+            }
+            Event::WorkspaceOpsApplied {
+                action_id,
+                workspaces,
+                hidden,
+                pinned_max,
+                attention_read_limit,
+                evicted,
+                unpinned,
+            } => {
+                self.snapshot.workspaces = workspaces;
+                self.snapshot.hidden = hidden;
+                self.snapshot.pinned_max = pinned_max;
+                self.snapshot.attention_read_limit = attention_read_limit;
+                self.pinned_max = pinned_max.clamp(1, 9);
+                self.attention_read_limit = attention_read_limit.min(9);
+                self.attention_read_queue = crate::workspace_tree::trim_read_queue(
+                    &self.attention_read_queue,
+                    self.attention_read_limit,
+                );
+                if self
+                    .pending_pin
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending == &action_id)
+                {
+                    self.pending_pin = None;
+                    if evicted > 0 {
+                        self.toast = Some("已置顶，自动取消 1 个较早的置顶".into());
+                    }
+                }
+                if self.pending_reorder.as_ref() == Some(&action_id) {
+                    self.pending_reorder = None;
+                    self.reorder_snapshot = None;
+                }
+                if self
+                    .pending_settings
+                    .as_ref()
+                    .is_some_and(|pending| pending.action_id == action_id)
+                {
+                    self.pending_settings = None;
+                    if unpinned > 0 {
+                        self.toast = Some(format!("已取消 {unpinned} 个较早的置顶"));
+                    }
+                }
+                true
+            }
+            Event::ThreadsPage {
+                action_id,
+                cursor,
+                next_cursor,
+                threads,
+                replace,
+                ..
+            } => {
+                if self.thread_page_action.as_ref() != Some(&action_id) {
+                    return false;
+                }
+                self.thread_page_action = None;
+                self.threads_loading = false;
+                if replace {
+                    let mut merged = Vec::new();
+                    let active = self.active_thread.as_ref();
+                    for summary in &self.snapshot.threads {
+                        if active == Some(&summary.id) || summary.status.is_active() {
+                            upsert_summary_merge(&mut merged, summary.clone());
+                        }
+                    }
+                    for summary in threads {
+                        upsert_summary_merge(&mut merged, summary);
+                    }
+                    self.snapshot.threads = merged;
+                } else {
+                    for summary in threads {
+                        upsert_summary_merge(&mut self.snapshot.threads, summary);
+                    }
+                    // A server that repeats the same cursor must not create a hot loop on the
+                    // next scroll frame.
+                    if next_cursor == cursor {
+                        self.snapshot.next_cursor = None;
+                        return true;
+                    }
+                }
+                let cursor_changed = self.snapshot.next_cursor.as_deref() != next_cursor.as_deref();
+                self.snapshot.next_cursor = next_cursor;
+                // Go queues `requestAnimationFrame(maybeLoadMoreThreads)` after a successful
+                // append: if the viewport is still within 120 pt of the bottom/near it (and the
+                // cursor moved), keep filling instead of waiting for another scroll event.
+                if !replace && cursor_changed && self.scroll_near_bottom {
+                    self.load_more_threads();
+                }
+                true
+            }
+            Event::ThreadReadLoaded { action_id, thread } => {
+                let Some(pending) = self
+                    .pending_export
+                    .take()
+                    .filter(|pending| pending.action_id == action_id)
+                else {
+                    return false;
+                };
+                self.queue_export(thread, pending.format);
                 true
             }
             Event::ThreadsChanged { workspace_id, threads } => {
@@ -891,24 +1654,41 @@ impl State {
                 }
                 true
             }
-            Event::ThreadChanged { thread } => {
+            Event::ThreadCreated { action_id, thread } => {
                 self.upsert_summary_from_thread(&thread);
-                let accept_new = self.awaiting_new_thread
-                    && self.active_thread.as_ref().is_none_or(|id| id != &thread.id);
-                let was_other = self.active_thread.as_ref() != Some(&thread.id);
-                if !was_other || accept_new {
-                    self.awaiting_new_thread = false;
-                    if was_other || accept_new {
-                        self.expand_workspace(&thread.workspace_id);
-                    }
-                    self.active_thread = Some(thread.id.clone());
-                    self.active_item_index.clear();
-                    self.remember_pending(&thread);
-                    self.thread = Some(thread);
-                    true
-                } else {
-                    false
+                let pending = self
+                    .pending_thread_activation
+                    .as_ref()
+                    .is_some_and(|pending| pending.action_id == action_id);
+                if !pending {
+                    return true;
                 }
+                let activated = self.pending_thread_activation.take().expect("matched above");
+                // The request workspace is only a hint; a mapping may return another workspace.
+                // Keep its row expanded if it is still known, then activate with the returned one.
+                if let Some(path) = self
+                    .snapshot
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == activated.workspace_id)
+                    .map(|workspace| workspace.path.clone())
+                {
+                    self.expand_workspace_path(&path);
+                }
+                self.activate_thread(&thread, true);
+                true
+            }
+            Event::ThreadChanged { thread } => {
+                if self.active_thread.as_ref() != Some(&thread.id) {
+                    return false;
+                }
+                if self.switching_thread.as_ref() == Some(&thread.id) {
+                    self.switching_thread = None;
+                }
+                self.upsert_summary_from_thread(&thread);
+                let expand_workspace = self.thread.as_ref().is_none_or(|current| current.id != thread.id);
+                self.activate_thread(&thread, expand_workspace);
+                true
             }
             Event::ThreadStatusChanged { thread_id, status } => {
                 if let Some(summary) = self.snapshot.threads.iter_mut().find(|t| t.id == thread_id) {
@@ -1046,6 +1826,18 @@ impl State {
             }
             Event::ConnectionState { state } => {
                 self.connection = state;
+                if state == ConnectionState::Disconnected {
+                    self.pending_thread_activation = None;
+                    self.pending_workspace_add = None;
+                    if self.file_request.take().is_some() {
+                        self.file_preview = None;
+                        self.file_preview_error = Some("连接已断开，无法读取文件".into());
+                    }
+                    if self.git_diff_request.take().is_some() {
+                        self.git_diff_preview = None;
+                        self.git_diff_preview_error = Some("连接已断开，无法读取文件改动".into());
+                    }
+                }
                 true
             }
             Event::FilesChanged { workspace_id, root } => {
@@ -1063,11 +1855,23 @@ impl State {
                 }
                 true
             }
-            Event::FileRead { path, content, binary, size } => {
-                if self.selected_file.as_deref() != Some(path.as_str()) {
+            Event::FileRead { action_id, path, content, binary, size } => {
+                if self.file_request.as_ref() != Some(&action_id)
+                    || self.selected_file.as_deref() != Some(path.as_str())
+                {
                     return false;
                 }
-                self.file_preview = Some(FilePreview { path, content, binary, size });
+                self.file_request = None;
+                self.file_preview_error = None;
+                let (content, truncated) = if binary {
+                    (None, false)
+                } else if let Some(content) = content {
+                    let (content, truncated) = bound_text_preview(content, FILE_PREVIEW_LIMIT);
+                    (Some(content), truncated)
+                } else {
+                    (None, false)
+                };
+                self.file_preview = Some(FilePreview { path, content, binary, size, truncated });
                 true
             }
             Event::GitStatusLoaded { workspace_id, status } => {
@@ -1076,32 +1880,152 @@ impl State {
                 }
                 true
             }
-            Event::GitDiffLoaded { workspace_id, path, diff } => {
-                if self.active_ws.as_ref() != Some(&workspace_id)
+            Event::GitDiffLoaded { action_id, workspace_id, path, diff } => {
+                if self.git_diff_request.as_ref() != Some(&action_id)
+                    || self.active_ws.as_ref() != Some(&workspace_id)
                     || self.selected_file.as_deref() != Some(path.as_str())
                 {
                     return false;
                 }
+                self.git_diff_request = None;
+                self.git_diff_preview_error = None;
                 self.git_diff_preview = Some(GitDiffPreview { workspace_id, path, diff });
                 true
             }
             Event::ThreadRemoved { id } => {
                 self.snapshot.threads.retain(|t| t.id != id);
+                self.attention_read_queue.retain(|seen| seen != &id);
                 if self.active_thread.as_ref() == Some(&id) {
                     self.active_thread = None;
                     self.thread = None;
+                    self.switching_thread = None;
                     self.active_item_index.clear();
+                    self.scene = Scene::Main;
+                }
+                if self
+                    .pending_removal
+                    .as_ref()
+                    .is_some_and(|pending| pending.id == id)
+                {
+                    let pending = self.pending_removal.take().expect("matched above");
+                    self.toast = Some(
+                        match pending.kind {
+                            RemovalKind::Archive => "已归档",
+                            RemovalKind::Delete => "已删除",
+                        }
+                        .into(),
+                    );
                 }
                 true
             }
-            Event::Error { message } => {
-                self.toast = Some(message);
+            Event::Error { action_id, message } => {
+                let mut specialized_toast: Option<&'static str> = None;
+                if let Some(action_id) = action_id.as_ref() {
+                    if self.thread_page_action.as_ref() == Some(action_id) {
+                        self.thread_page_action = None;
+                        self.threads_loading = false;
+                        specialized_toast = Some("加载会话失败");
+                    }
+                    if self.pending_reorder.as_ref() == Some(action_id) {
+                        self.pending_reorder = None;
+                        if let Some(previous) = self.reorder_snapshot.take() {
+                            self.snapshot.workspaces = previous;
+                        }
+                        specialized_toast = Some("排序保存失败");
+                    }
+                    if self
+                        .pending_settings
+                        .as_ref()
+                        .is_some_and(|pending| &pending.action_id == action_id)
+                    {
+                        let pending = self.pending_settings.take().expect("matched above");
+                        self.pinned_max = pending.previous_pinned_max;
+                        self.attention_read_limit = pending.previous_attention_read_limit;
+                        self.attention_read_queue = pending.previous_read_queue;
+                        specialized_toast = Some("保存设置失败");
+                    }
+                    if self
+                        .pending_pin
+                        .as_ref()
+                        .is_some_and(|(pending, _)| pending == action_id)
+                    {
+                        self.pending_pin = None;
+                    }
+                    if self
+                        .pending_export
+                        .as_ref()
+                        .is_some_and(|pending| &pending.action_id == action_id)
+                    {
+                        self.pending_export = None;
+                    }
+                }
+                if message.contains("打开会话失败") {
+                    self.switching_thread = None;
+                }
+                if message.contains("归档会话失败") || message.contains("删除会话失败") {
+                    self.pending_removal = None;
+                }
+                if let Some(action_id) = action_id {
+                    if self
+                        .pending_thread_activation
+                        .as_ref()
+                        .is_some_and(|pending| pending.action_id == action_id)
+                    {
+                        self.pending_thread_activation = None;
+                    }
+                    if self
+                        .pending_workspace_add
+                        .as_ref()
+                        .is_some_and(|pending| pending.action_id == action_id)
+                    {
+                        self.pending_workspace_add = None;
+                    }
+                    if self.file_request.as_ref() == Some(&action_id) {
+                        self.file_request = None;
+                        self.file_preview = None;
+                        self.file_preview_error = Some(message.clone());
+                    }
+                    if self.git_diff_request.as_ref() == Some(&action_id) {
+                        self.git_diff_request = None;
+                        self.git_diff_preview = None;
+                        self.git_diff_preview_error = Some(message.clone());
+                    }
+                }
+                self.toast = Some(specialized_toast.map(str::to_owned).unwrap_or(message));
                 true
             }
             // `ItemUpdated` legacy and pending events are handled above. Unknown additive event
             // variants are deliberately ignored rather than panicking an older UI.
             _ => false,
         }
+    }
+
+    fn queue_export(&mut self, thread: Thread, format: ExportFormat) {
+        let workspace = self.workspace_path(&thread.workspace_id).unwrap_or_default();
+        let title = if thread.title.trim().is_empty() {
+            "Codex 会话".to_owned()
+        } else {
+            thread.title.clone()
+        };
+        let stamp = now_rfc3339_utc();
+        let (filename, content, label) = match format {
+            ExportFormat::Markdown => {
+                let id = thread.id.0.clone();
+                let short: String = id.chars().take(8).collect();
+                (
+                    format!("codex-{short}.md"),
+                    export_markdown(&thread, &title, &workspace, &stamp),
+                    "已导出 Markdown",
+                )
+            }
+            ExportFormat::Json => {
+                let filename = format!("{}.json", export_filename_stem(&title));
+                let content = export_json(&thread, &stamp);
+                (filename, content, "已导出 JSON")
+            }
+        };
+        self.pending_platform.push_back(PlatformRequest::SaveFile { filename, content });
+        self.toast = Some(label.into());
     }
 
     fn upsert_summary_from_thread(&mut self, thread: &Thread) {
@@ -1118,6 +2042,7 @@ impl State {
                 updated_at: "刚刚".into(),
                 unread: false,
                 branch: thread.git.as_ref().map(|g| g.branch.clone()),
+                activity_at_ms: now_unix_millis(),
             });
         }
     }
@@ -1205,6 +2130,179 @@ impl Drop for State {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn upsert_summary_merge(list: &mut Vec<ThreadSummary>, incoming: ThreadSummary) {
+    let Some(existing) = list.iter_mut().find(|item| item.id == incoming.id) else {
+        list.push(incoming);
+        return;
+    };
+    let old = existing.clone();
+    let incoming_newer = incoming.activity_at_ms >= old.activity_at_ms;
+    existing.activity_at_ms = old.activity_at_ms.max(incoming.activity_at_ms);
+    if incoming_newer {
+        if !incoming.title.trim().is_empty() {
+            existing.title = incoming.title;
+        }
+        existing.updated_at = incoming.updated_at;
+        if !incoming.branch.as_deref().unwrap_or("").is_empty() {
+            existing.branch = incoming.branch;
+        }
+    }
+    if incoming.status.is_active() {
+        existing.status = incoming.status;
+    } else if !old.status.is_active() && incoming_newer {
+        existing.status = incoming.status;
+    }
+    existing.unread = old.unread || incoming.unread;
+    if !incoming.workspace_id.0.is_empty() {
+        existing.workspace_id = incoming.workspace_id;
+    }
+}
+
+fn export_filename_stem(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .take(60)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() { "codex".to_owned() } else { cleaned.to_owned() }
+}
+
+fn export_markdown(thread: &Thread, title: &str, workspace: &str, stamp: &str) -> String {
+    let mut lines = vec![
+        format!("# {title}"),
+        String::new(),
+        format!("- 目录：{workspace}"),
+        format!("- 会话：{}", thread.id.0),
+        format!("- 导出：{stamp}"),
+        String::new(),
+    ];
+    for turn in &thread.turns {
+        for item in &turn.items {
+            match item {
+                Item::UserMessage { text, .. } => {
+                    lines.push("## 你".into());
+                    lines.push(String::new());
+                    lines.push(text.clone());
+                    lines.push(String::new());
+                }
+                Item::AgentMessage { text } => {
+                    lines.push("## Codex".into());
+                    lines.push(String::new());
+                    lines.push(text.clone());
+                    lines.push(String::new());
+                }
+                Item::Reasoning { text } if !text.is_empty() => {
+                    lines.push("<details><summary>思考过程</summary>".into());
+                    lines.push(String::new());
+                    lines.push(text.clone());
+                    lines.push(String::new());
+                    lines.push("</details>".into());
+                    lines.push(String::new());
+                }
+                Item::CommandExecution { command, output, .. } => {
+                    lines.push("### 命令".into());
+                    lines.push(String::new());
+                    lines.push("```bash".into());
+                    lines.push(command.clone());
+                    lines.push("```".into());
+                    lines.push(String::new());
+                    if !output.is_empty() {
+                        lines.push("```text".into());
+                        lines.push(output.clone());
+                        lines.push("```".into());
+                        lines.push(String::new());
+                    }
+                }
+                Item::FileChange { files } => {
+                    for file in files {
+                        lines.push(format!("### 文件：{}", file.path));
+                        lines.push(String::new());
+                        lines.push("```diff".into());
+                        for hunk in &file.hunks {
+                            lines.push(hunk.header.clone());
+                            for line in &hunk.lines {
+                                let prefix = match line.kind {
+                                    cdx_contract::DiffLineKind::Add => "+",
+                                    cdx_contract::DiffLineKind::Del => "-",
+                                    cdx_contract::DiffLineKind::Ctx => " ",
+                                };
+                                lines.push(format!("{prefix}{}", line.text));
+                            }
+                        }
+                        lines.push("```".into());
+                        lines.push(String::new());
+                    }
+                }
+                Item::Error { message } => {
+                    lines.push("### 错误".into());
+                    lines.push(String::new());
+                    lines.push(message.clone());
+                    lines.push(String::new());
+                }
+                _ => {}
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn export_json(thread: &Thread, stamp: &str) -> String {
+    let mut value = serde_json::to_value(thread).unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert("exportedAt".into(), serde_json::Value::String(stamp.to_owned()));
+    }
+    serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".into())
+}
+
+fn now_rfc3339_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_secs / 3600,
+        (day_secs % 3600) / 60,
+        day_secs % 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    ((y + i64::from(m <= 2)), m as u32, d as u32)
+}
+
+fn now_unix_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn bound_text_preview(content: String, limit: usize) -> (String, bool) {
+    if content.len() <= limit {
+        return (content, false);
+    }
+    let mut end = limit;
+    while end > 0 && !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Copying the prefix releases the larger allocation held by the core response.
+    (content[..end].to_owned(), true)
 }
 
 fn merge_file_tree(old: FileNode, incoming: FileNode) -> FileNode {

@@ -2,7 +2,7 @@
 
 use cdx_contract::FileNode;
 use rune::{El, ScrollSpec, col, el, row, text};
-use rune_kit::{Kit, SegmentedControl, glyphs};
+use rune_kit::{Kit, SegmentedControl, Select, SelectOption, glyphs};
 
 use super::sidebar_menu;
 use super::timeline::diff_block;
@@ -25,7 +25,7 @@ pub fn build(s: &State, k: &Kit, t: &Tokens, width: f32, layer: &mut Vec<El>) ->
     let body = match s.inspector_tab {
         InspectorTab::Files => files_tab(s, k, t),
         InspectorTab::Changes => changes_tab(s, k, t),
-        InspectorTab::Overview => overview_tab(s, k, t),
+        InspectorTab::Overview => overview_tab(s, k, t, layer),
     };
     panel.child(body)
 }
@@ -111,7 +111,19 @@ fn files_tab(s: &State, k: &Kit, t: &Tokens) -> El {
 
 fn file_preview(s: &State, selected: &str, k: &Kit, t: &Tokens) -> El {
     let preview = s.file_preview.as_ref().filter(|preview| preview.path == selected);
-    let size = preview.map(|preview| format_bytes(preview.size)).unwrap_or_else(|| "读取中".into());
+    let error = s.file_preview_error.as_deref();
+    let loading = preview.is_none() && error.is_none() && s.file_request.is_some();
+    let size = preview
+        .map(|preview| format_bytes(preview.size))
+        .unwrap_or_else(|| {
+            if error.is_some() {
+                "读取失败".into()
+            } else if loading {
+                "读取中".into()
+            } else {
+                "—".into()
+            }
+        });
     let content = if let Some(preview) = preview {
         if preview.binary {
             col()
@@ -122,24 +134,44 @@ fn file_preview(s: &State, selected: &str, k: &Kit, t: &Tokens) -> El {
                 .padding(10.0)
                 .child(text("二进制文件，无法预览").font(k.ty.small).color(t.text_4))
         } else if let Some(text0) = &preview.content {
-            col()
+            let mut block = col()
                 .key("file-preview-text")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .padding(10.0)
-                .child(text(text0.clone()).font(k.ty.mono).color(t.text_2).wrap())
+                .gap(8.0);
+            if preview.truncated {
+                block = block.child(
+                    text(format!(
+                        "仅显示前 256 KiB，文件共 {}",
+                        format_bytes(preview.size)
+                    ))
+                    .key("file-preview-truncated")
+                    .font(k.ty.small)
+                    .color(t.warn),
+                );
+            }
+            block.child(text(text0.clone()).font(k.ty.mono).color(t.text_2).wrap())
         } else {
             col()
-                .key("file-preview-loading")
+                .key("file-preview-empty")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .padding(10.0)
-                .child(text("正在读取文件…").font(k.ty.small).color(t.text_4))
+                .child(text("文件没有可显示的文本").font(k.ty.small).color(t.text_4))
         }
-    } else {
+    } else if let Some(error) = error {
+        col()
+            .key("file-preview-error")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(10.0)
+            .child(text(error.to_owned()).font(k.ty.small).color(t.error).wrap())
+    } else if loading {
         col()
             .key("file-preview-loading")
             .w_full()
@@ -147,6 +179,14 @@ fn file_preview(s: &State, selected: &str, k: &Kit, t: &Tokens) -> El {
             .min_h(0.0)
             .padding(10.0)
             .child(text("正在读取文件…").font(k.ty.small).color(t.text_4))
+    } else {
+        col()
+            .key("file-preview-empty")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .padding(10.0)
+            .child(text("选择文件查看内容").font(k.ty.small).color(t.text_4))
     };
     col()
         .key("file-preview")
@@ -354,6 +394,14 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
                 s.active_ws.as_ref() == Some(&preview.workspace_id) && preview.path == f.path
             })
             .map(|preview| &preview.diff);
+        let is_requested_selection = s.selected_file.as_deref() == Some(f.path.as_str());
+        let error = is_requested_selection
+            .then_some(s.git_diff_preview_error.as_deref())
+            .flatten();
+        let loading = is_requested_selection
+            && live.is_none()
+            && error.is_none()
+            && s.git_diff_request.is_some();
         let shown = live.unwrap_or(f);
         body = body.child(
             row()
@@ -365,9 +413,27 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
                 .child(text(format!("+{}", shown.added)).font(k.ty.small).color(t.success))
                 .child(text(format!("−{}", shown.removed)).font(k.ty.small).color(t.error)),
         );
+        let key = if error.is_some() {
+            "changes-diff-error"
+        } else if loading {
+            "changes-diff-loading"
+        } else if live.is_some() {
+            "changes-diff-live"
+        } else {
+            "changes-diff-fallback"
+        };
+        let panel = if let Some(error) = error {
+            col().padding(12.0).child(text(error.to_owned()).font(k.ty.small).color(t.error).wrap())
+        } else if loading {
+            col().padding(12.0).child(text("正在读取文件改动…").font(k.ty.small).color(t.text_4))
+        } else if shown.hunks.is_empty() {
+            col().padding(12.0).child(text("二进制文件或没有文本差异").font(k.ty.small).color(t.text_4))
+        } else {
+            diff_block(shown, k, t)
+        };
         body = body.child(
             col()
-                .key(if live.is_some() { "changes-diff-live" } else { "changes-diff-fallback" })
+                .key(key)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -375,11 +441,7 @@ fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
                 .fill(t.code_bg)
                 .border(0.5, t.border_2)
                 .scroll(ScrollSpec::default())
-                .child(if shown.hunks.is_empty() {
-                    col().padding(12.0).child(text("二进制文件或没有文本差异").font(k.ty.small).color(t.text_4))
-                } else {
-                    diff_block(shown, k, t)
-                }),
+                .child(panel),
         );
     }
     body
@@ -393,7 +455,7 @@ fn short_path(path: &str) -> String {
 // Overview
 // ---------------------------------------------------------------------------
 
-fn overview_tab(s: &State, k: &Kit, t: &Tokens) -> El {
+fn overview_tab(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
     let mut rows = col().key("overview").w_full().gap(10.0).px(14.0).py(12.0);
     if let Some(thread) = &s.thread {
         rows = rows.child(section(k, t, "会话"));
@@ -435,6 +497,69 @@ fn overview_tab(s: &State, k: &Kit, t: &Tokens) -> El {
     if s.scene != Scene::Main {
         rows = rows.child(kv(k, t, "场景", format!("{:?}", s.scene)));
     }
+
+    rows = rows.child(section(k, t, "侧栏设置"));
+    // Keyed options give every row a stable `{key}-option-{id}` element key, so the headless
+    // tests (and assistive tooling) can address a value directly.
+    let pinned_values: Vec<SelectOption> = (1..=9)
+        .map(|n| SelectOption::new(n.to_string(), n.to_string()))
+        .collect();
+    let pinned_current = s.pinned_max.clamp(1, 9).to_string();
+    rows = rows.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(text("工作区置顶上限").font(k.ty.text_small).color(t.text_2))
+            .child(
+                Select::options("pinned-max", pinned_values)
+                    .label("工作区置顶上限")
+                    .current(Some(pinned_current.as_str()))
+                    .open_state(&s.pinned_max_select, |s: &mut State| &mut s.pinned_max_select)
+                    .on_choose(|s: &mut State, v: &str, _: &mut rune::Tx| {
+                        if let Ok(n) = v.parse::<usize>() {
+                            s.set_pinned_max(n);
+                        }
+                    })
+                    .build(k, layer),
+            )
+            .child(
+                text("满员时自动取消最早的置顶，调低上限会取消较旧的置顶")
+                    .font(k.ty.small)
+                    .color(t.text_4)
+                    .wrap(),
+            ),
+    );
+    let read_values: Vec<SelectOption> = (0..=9)
+        .map(|n| SelectOption::new(n.to_string(), n.to_string()))
+        .collect();
+    let read_current = s.attention_read_limit.min(9).to_string();
+    rows = rows.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(text("已读条数").font(k.ty.text_small).color(t.text_2))
+            .child(
+                Select::options("attention-read-limit", read_values)
+                    .label("已读条数")
+                    .current(Some(read_current.as_str()))
+                    .open_state(&s.attention_read_limit_select, |s: &mut State| {
+                        &mut s.attention_read_limit_select
+                    })
+                    .on_choose(|s: &mut State, v: &str, _: &mut rune::Tx| {
+                        if let Ok(n) = v.parse::<usize>() {
+                            s.set_attention_read_limit(n);
+                        }
+                    })
+                    .build(k, layer),
+            )
+            .child(
+                text("关注视图里保留最近已读的会话条数；0 不显示已读分组")
+                    .font(k.ty.small)
+                    .color(t.text_4)
+                    .wrap(),
+            ),
+    );
+
     col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(rows)
 }
 

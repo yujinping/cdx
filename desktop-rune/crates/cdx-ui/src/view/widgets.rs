@@ -172,6 +172,49 @@ pub fn bar(frac: f32, fill: Color, track: Color) -> El {
 // App glyphs not in rune-kit's built-in set (same 16-pt grid, 1.1 stroke).
 // ---------------------------------------------------------------------------
 
+
+/// View menu: workspace groups (`WORKSPACE` glyph from Go/Web `sidemenu.js`).
+pub static WORKSPACE: Icon = Icon {
+    name: "cdx-workspace",
+    view: 16.0,
+    body: r#"<path d="M2.6 5.1c0-.7.5-1.2 1.2-1.2h2.6l1.2 1.4h4.6c.7 0 1.2.5 1.2 1.2v4.9c0 .7-.5 1.2-1.2 1.2H3.8c-.7 0-1.2-.5-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+
+/// View menu: workspace tree.
+pub static TREE: Icon = Icon {
+    name: "cdx-tree",
+    view: 16.0,
+    body: r#"<path d="M4.6 3.2v9.6M4.6 5.4h3.4M4.6 10.4h3.4M8 4.4h3.8M8 9.4h3.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
+};
+
+/// View menu: attention view.
+pub static ATTENTION: Icon = Icon {
+    name: "cdx-attention",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="2.2" fill="currentColor"/>"#,
+};
+
+/// View menu: sort by name.
+pub static SORT: Icon = Icon {
+    name: "cdx-sort",
+    view: 16.0,
+    body: r#"<path d="M5 3.4v9.2M2.7 10.3 5 12.6l2.3-2.3M11 12.6V3.4M8.7 5.7 11 3.4l2.3 2.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// View menu: archived filter.
+pub static ARCHIVE: Icon = Icon {
+    name: "cdx-archive",
+    view: 16.0,
+    body: r#"<path d="M3.4 6.2h9.2M4.4 6.2v6.4h7.2V6.2M6.2 4h3.6l1.1 2.2H5.1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
+};
+
+/// View menu: refresh sessions.
+pub static REFRESH: Icon = Icon {
+    name: "cdx-refresh",
+    view: 16.0,
+    body: r#"<path d="M12.6 8A4.6 4.6 0 1 1 11 4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M12.8 2.6v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Overflow "⋯" (three dots).
 pub static DOTS: Icon = Icon {
     name: "cdx-dots",
@@ -221,6 +264,20 @@ pub static STOP: Icon = Icon {
     body: r#"<rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/>"#,
 };
 
+/// Folder with an add mark (add a workspace directory).
+pub static FOLDER_PLUS: Icon = Icon {
+    name: "cdx-folder-plus",
+    view: 16.0,
+    body: r#"<path d="M2.2 4.4C2.2 3.6 2.8 3 3.6 3H6L7.5 4.6H12.4C13.2 4.6 13.8 5.2 13.8 6V11.6C13.8 12.4 13.2 13 12.4 13H3.6C2.8 13 2.2 12.4 2.2 11.6V4.4Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/><path d="M8 6.9V10.1M6.4 8.5H9.6" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"#,
+};
+
+/// Pushpin (pinned workspace marker).
+pub static PIN: Icon = Icon {
+    name: "cdx-pin",
+    view: 16.0,
+    body: r#"<path d="M9.6 2.4L13.6 6.4L12.4 7.2L11.2 6.8L9 9L9.6 10.8L8.8 11.6L6.6 9.4L3.4 12.6L3.6 11.4L7 8.2L4.8 6L5.6 5.2L7.4 5.8L9.6 3.6L9.2 2.8Z" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" fill="none"/>"#,
+};
+
 /// New conversation ("compose") glyph.
 pub static COMPOSE: Icon = Icon {
     name: "cdx-compose",
@@ -255,3 +312,15 @@ pub static GRID: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="2.4" y="2.4" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.1" fill="none"/><rect x="9" y="2.4" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.1" fill="none"/><rect x="2.4" y="9" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.1" fill="none"/><rect x="9" y="9" width="4.6" height="4.6" rx="1.1" stroke="currentColor" stroke-width="1.1" fill="none"/>"#,
 };
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_thread_and_add_workspace_have_distinct_glyphs() {
+        assert_ne!(COMPOSE.name, FOLDER_PLUS.name);
+        assert_ne!(COMPOSE.body, FOLDER_PLUS.body);
+    }
+}

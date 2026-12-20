@@ -5,8 +5,8 @@ use cdx_contract::*;
 
 pub fn workspaces() -> Vec<Workspace> {
     vec![
-        Workspace { id: "ws-cdx".into(), name: "cdx".into(), path: "~/workspace/yujinping.top/cdx".into(), pinned: true, thread_count: 3 },
-        Workspace { id: "ws-notes".into(), name: "notes".into(), path: "~/notes".into(), pinned: false, thread_count: 1 },
+        Workspace { id: "ws-cdx".into(), name: "cdx".into(), path: "~/workspace/yujinping.top/cdx".into(), pinned: true, thread_count: 3, exists: true, added_at: 1_700_000_000_000, pinned_at: 1_700_000_100_000 },
+        Workspace { id: "ws-notes".into(), name: "notes".into(), path: "~/notes".into(), pinned: false, thread_count: 1, exists: true, added_at: 1_700_000_000_000, pinned_at: 0 },
     ]
 }
 
@@ -20,6 +20,7 @@ pub fn thread_summaries() -> Vec<ThreadSummary> {
             updated_at: "刚刚".into(),
             unread: false,
             branch: Some("feat/cdx-rune-ui".into()),
+            activity_at_ms: 4,
         },
         ThreadSummary {
             id: "th-workspace-loss".into(),
@@ -29,6 +30,7 @@ pub fn thread_summaries() -> Vec<ThreadSummary> {
             updated_at: "12 分钟前".into(),
             unread: false,
             branch: Some("master".into()),
+            activity_at_ms: 3,
         },
         ThreadSummary {
             id: "th-dsh-visual".into(),
@@ -38,6 +40,7 @@ pub fn thread_summaries() -> Vec<ThreadSummary> {
             updated_at: "1 小时前".into(),
             unread: true,
             branch: Some("feat/dsh-visual".into()),
+            activity_at_ms: 2,
         },
         ThreadSummary {
             id: "th-rune-notes".into(),
@@ -47,12 +50,13 @@ pub fn thread_summaries() -> Vec<ThreadSummary> {
             updated_at: "昨天".into(),
             unread: false,
             branch: None,
+            activity_at_ms: 1,
         },
     ]
 }
 
 pub fn snapshot() -> StateSnapshot {
-    StateSnapshot { workspaces: workspaces(), threads: thread_summaries(), connection: ConnectionState::Connected }
+    StateSnapshot { workspaces: workspaces(), threads: thread_summaries(), connection: ConnectionState::Connected, hidden: Vec::new(), pinned_max: 3, attention_read_limit: 3, next_cursor: None }
 }
 
 pub fn main_thread() -> Thread {

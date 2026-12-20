@@ -3,11 +3,13 @@
 use cdx_contract::{ThreadId, WorkspaceId};
 use rune::{El, Key, KeyEvent, Tx, row};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuEntry, MenuItem, TextInput,
+    Button, ButtonVariant, ControlSize, Dialog, Kit, Menu, MenuItem, Placement, TextInput, glyphs,
 };
 
-use super::widgets::{DOTS, icon_button};
-use crate::state::{ConfirmAction, DialogKind, MenuKind, State};
+use super::widgets::{
+    ARCHIVE, ATTENTION, DOTS, REFRESH, SORT, TREE, WORKSPACE, icon_button, toggle_icon_button,
+};
+use crate::state::{ConfirmAction, DialogKind, ExportFormat, MenuKind, State};
 use crate::theme::Tokens;
 use crate::workspace_tree::{SessionLimit, WorkspaceSort, WorkspaceViewMode};
 
@@ -32,10 +34,11 @@ fn compact_menu_button(
 }
 
 pub fn view_menu(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
-    let trigger = icon_button(
+    let trigger = toggle_icon_button(
         "ws-view-menu",
         &DOTS,
         "视图选项",
+        s.archived_view,
         t,
         |s: &mut State| {
             if s.menu == Some(MenuKind::WorkspaceView) {
@@ -44,91 +47,118 @@ pub fn view_menu(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
                 s.menu = Some(MenuKind::WorkspaceView);
             }
             s.limit_submenu_open = false;
+            s.menu_point = None;
         },
     );
     if s.menu != Some(MenuKind::WorkspaceView) {
         return trigger;
     }
 
-    let limit_entries = SessionLimit::COUNTS
-        .into_iter()
-        .map(|count| {
-            MenuEntry::item(
+    let mut menu = Menu::new("view-menu")
+        .trigger(trigger)
+        .modal(true)
+        .open(true)
+        .min_width(236.0)
+        .placement(Placement::BottomEnd)
+        .gutter(4.0)
+        .focus_return("ws-view-menu");
+
+    if s.limit_submenu_open {
+        // Second level of the session-limit row: same floating layer, click to pick a count.
+        menu = menu.group_label("每个工作区显示数量");
+        for count in SessionLimit::COUNTS {
+            menu = menu.item(
                 MenuItem::new(format!("{count} 条"))
                     .key(format!("limit-{count}"))
                     .radio(s.session_limit.enabled && s.session_limit.count == count)
                     .on_select(move |s: &mut State| {
                         s.set_session_limit(SessionLimit::new(true, count));
                     }),
-            )
-        })
-        .chain(std::iter::once(MenuEntry::Separator))
-        .chain(std::iter::once(MenuEntry::item(
+            );
+        }
+        menu = menu.separator().item(
             MenuItem::new("关闭上限")
                 .key("limit-off")
+                .icon(&WORKSPACE)
                 .on_select(|s: &mut State| {
                     s.set_session_limit(SessionLimit::new(false, s.session_limit.count));
                 }),
-        )))
-        .collect();
+        );
+    } else {
+        let mode_item = |label: &str, key: &str, icon: &'static rune::Icon, mode: WorkspaceViewMode| {
+            MenuItem::new(label)
+                .key(key)
+                .icon(icon)
+                .radio(s.workspace_view == mode)
+                .on_select(move |s: &mut State| s.set_workspace_view(mode))
+        };
+        let sort_item = |label: &str, key: &str, icon: &'static rune::Icon, sort: WorkspaceSort| {
+            MenuItem::new(label)
+                .key(key)
+                .icon(icon)
+                .radio(s.workspace_sort == sort)
+                .on_select(move |s: &mut State| s.set_workspace_sort(sort))
+        };
+        let archived_item = |label: &str, key: &str, archived: bool| {
+            MenuItem::new(label)
+                .key(key)
+                .icon(&ARCHIVE)
+                .radio(s.archived_view == archived)
+                .on_select(move |s: &mut State| s.set_archived_view(archived))
+        };
+        menu = menu
+            .group_label("显示方式")
+            .item(mode_item("按工作区", "view-mode-workspace", &WORKSPACE, WorkspaceViewMode::Workspace))
+            .item(mode_item("按工作区树", "view-mode-tree", &TREE, WorkspaceViewMode::Tree))
+            .item(mode_item("关注", "view-mode-attention", &ATTENTION, WorkspaceViewMode::Attention))
+            .separator()
+            .group_label("每个工作区会话上限")
+            .item(
+                MenuItem::new(s.session_limit.label())
+                    .key("view-limit")
+                    .icon(&WORKSPACE)
+                    .on_select(|s: &mut State| s.open_session_limit_panel()),
+            )
+            .separator()
+            .group_label("排序方式")
+            .item(sort_item("最近更新", "view-sort-updated", &glyphs::CLOCK, WorkspaceSort::Updated))
+            .item(sort_item("按名称", "view-sort-name", &SORT, WorkspaceSort::Name))
+            .separator()
+            .group_label("筛选会话")
+            .item(archived_item("隐藏已归档", "view-filter-hide", false))
+            .item(archived_item("仅显示已归档", "view-filter-archived", true))
+            .separator()
+            .item(
+                MenuItem::new("刷新会话")
+                    .key("view-refresh")
+                    .icon(&REFRESH)
+                    .on_select(|s: &mut State| s.refresh_threads()),
+            );
+    }
 
-    let limit = MenuItem::new("每个工作区会话上限")
-        .key("view-limit")
-        .badge(s.session_limit.label())
-        .submenu(limit_entries, s.limit_submenu_open)
-        .on_submenu(|s: &mut State, open| s.limit_submenu_open = open);
-
-    let mode_item = |label: &str, key: &str, mode: WorkspaceViewMode| {
-        MenuItem::new(label)
-            .key(key)
-            .radio(s.workspace_view == mode)
-            .on_select(move |s: &mut State| s.set_workspace_view(mode))
-    };
-    let sort_item = |label: &str, key: &str, sort: WorkspaceSort| {
-        MenuItem::new(label)
-            .key(key)
-            .radio(s.workspace_sort == sort)
-            .on_select(move |s: &mut State| s.set_workspace_sort(sort))
-    };
-
-    Menu::new("view-menu")
-        .trigger(trigger)
-        .modal(false)
-        .open(s.menu == Some(MenuKind::WorkspaceView))
-        .min_width(236.0)
-        .group_label("显示方式")
-        .item(mode_item("按工作区", "view-mode-workspace", WorkspaceViewMode::Workspace))
-        .item(mode_item("按工作区树", "view-mode-tree", WorkspaceViewMode::Tree))
-        .item(mode_item("关注", "view-mode-attention", WorkspaceViewMode::Attention))
-        .separator()
-        .item(limit)
-        .separator()
-        .group_label("排序方式")
-        .item(sort_item("最近更新", "view-sort-updated", WorkspaceSort::Updated))
-        .item(sort_item("按名称", "view-sort-name", WorkspaceSort::Name))
-        .separator()
-        .item(
-            MenuItem::new("刷新会话")
-                .key("view-refresh")
-                .on_select(|s: &mut State| s.refresh_threads()),
-        )
-        .on_close(|s: &mut State| {
-            if s.menu == Some(MenuKind::WorkspaceView) {
-                s.menu = None;
-            }
-            s.limit_submenu_open = false;
-        })
-        .build(k, layer)
+    menu.on_close(|s: &mut State| {
+        if s.menu == Some(MenuKind::WorkspaceView) {
+            s.menu = None;
+        }
+        s.limit_submenu_open = false;
+        s.menu_point = None;
+    })
+    .build(k, layer)
 }
 
-pub fn workspace_menu(
-    s: &State,
-    k: &Kit,
-    t: &Tokens,
-    id: WorkspaceId,
-    pinned: bool,
-    layer: &mut Vec<El>,
-) -> El {
+fn position_menu(mut menu: Menu, s: &State) -> Menu {
+    if let Some((x, y)) = s.menu_point {
+        menu = menu.at(x, y);
+    } else {
+        menu = menu.placement(Placement::BottomStart).gutter(4.0);
+    }
+    menu
+}
+
+/// Inline `⋯` trigger for a workspace row's menu. The overlay is built separately (see
+/// [`workspace_menu_overlay`]) so it is re-pushed every frame even when the memoized row tree
+/// is reused.
+pub fn workspace_menu_trigger(s: &State, k: &Kit, t: &Tokens, id: WorkspaceId) -> El {
     let trigger_id = id.clone();
     let trigger = compact_menu_button(
         format!("ws-node-menu-{}", id.0),
@@ -137,27 +167,68 @@ pub fn workspace_menu(
         move |s: &mut State| {
             let next = MenuKind::Workspace(trigger_id.clone());
             s.menu = if s.menu == Some(next.clone()) { None } else { Some(next) };
+            s.menu_point = None;
+            s.limit_submenu_open = false;
         },
     );
+    let open = s.menu == Some(MenuKind::Workspace(id.clone()));
+    Menu::new(format!("workspace-menu-{}", id.0))
+        .open(open)
+        .trigger(trigger)
+        .build_trigger(k)
+}
+
+/// Floating surface for the open workspace menu; call every frame.
+pub fn workspace_menu_overlay(s: &State, k: &Kit, t: &Tokens, id: &WorkspaceId, layer: &mut Vec<El>) {
+    let _ = t;
     if s.menu != Some(MenuKind::Workspace(id.clone())) {
-        return trigger;
+        return;
     }
+    let pinned = s
+        .snapshot
+        .workspaces
+        .iter()
+        .find(|ws| &ws.id == id)
+        .is_some_and(|ws| ws.pinned);
     let pin_id = id.clone();
+    let terminal_id = id.clone();
+    let copy_id = id.clone();
+    let reveal_id = id.clone();
     let remove_id = id.clone();
     let close_id = id.clone();
-    Menu::new(format!("workspace-menu-{}", id.0))
-        .trigger(trigger)
-        .modal(false)
-        .open(s.menu == Some(MenuKind::Workspace(id.clone())))
+    let focus_return = if s.menu_point.is_some() {
+        format!("ws-node-{}", id.0)
+    } else {
+        format!("ws-node-menu-{}", id.0)
+    };
+    let menu = Menu::new(format!("workspace-menu-{}", id.0))
+        .modal(true)
+        .open(true)
         .min_width(220.0)
+        .focus_return(focus_return)
         .item(
             MenuItem::new(if pinned { "取消置顶" } else { "置顶" })
                 .key("ws-menu-pin")
                 .on_select(move |s: &mut State| s.toggle_workspace_pin(pin_id.clone())),
         )
+        .item(
+            MenuItem::new("使用终端打开")
+                .key("ws-menu-terminal")
+                .on_select(move |s: &mut State| s.open_workspace_terminal(&terminal_id)),
+        )
+        .item(
+            MenuItem::new("复制绝对路径")
+                .key("ws-menu-copy")
+                .on_select(move |s: &mut State| s.copy_workspace_path(&copy_id)),
+        )
+        .item(
+            MenuItem::new("在 Finder 中显示")
+                .key("ws-menu-reveal")
+                .on_select(move |s: &mut State| s.reveal_workspace(&reveal_id)),
+        )
         .separator()
         .item(
-            MenuItem::new("从列表移除…")
+            MenuItem::new("从列表移除")
                 .key("ws-menu-remove")
                 .description("不会删除磁盘文件，会话仍保留在历史中")
                 .danger(true)
@@ -167,17 +238,54 @@ pub fn workspace_menu(
             if s.menu == Some(MenuKind::Workspace(close_id.clone())) {
                 s.menu = None;
             }
-        })
-        .build(k, layer)
+            s.menu_point = None;
+        });
+    position_menu(menu, s).build_overlay(k, layer);
 }
 
-pub fn thread_menu(
-    s: &State,
-    k: &Kit,
-    t: &Tokens,
-    id: ThreadId,
-    layer: &mut Vec<El>,
-) -> El {
+/// Context menu for a synthetic (non-workspace) directory node. It has no inline trigger and no
+/// pin/remove entries; it anchors at the secondary-press point recorded by the row.
+pub fn synthetic_workspace_menu_overlay(s: &State, k: &Kit, t: &Tokens, path: &str, layer: &mut Vec<El>) {
+    let _ = t;
+    if s.menu != Some(MenuKind::WorkspacePath(path.to_owned())) {
+        return;
+    }
+    let terminal_path = path.to_owned();
+    let copy_path = path.to_owned();
+    let reveal_path = path.to_owned();
+    let close_path = path.to_owned();
+    let menu = Menu::new(format!("workspace-menu-path-{path}"))
+        .modal(true)
+        .open(true)
+        .min_width(220.0)
+        .focus_return(format!("ws-node-{}", path))
+        .item(
+            MenuItem::new("使用终端打开")
+                .key("ws-menu-terminal")
+                .on_select(move |s: &mut State| s.open_terminal_path(terminal_path.clone())),
+        )
+        .item(
+            MenuItem::new("复制绝对路径")
+                .key("ws-menu-copy")
+                .on_select(move |s: &mut State| s.copy_path_text(copy_path.clone())),
+        )
+        .item(
+            MenuItem::new("在 Finder 中显示")
+                .key("ws-menu-reveal")
+                .on_select(move |s: &mut State| s.reveal_path(reveal_path.clone())),
+        )
+        .on_close(move |s: &mut State| {
+            if s.menu == Some(MenuKind::WorkspacePath(close_path.clone())) {
+                s.menu = None;
+            }
+            s.menu_point = None;
+        });
+    position_menu(menu, s).build_overlay(k, layer);
+}
+
+/// Inline `⋯` trigger for a thread row's menu; the overlay is built by
+/// [`thread_menu_overlay`].
+pub fn thread_menu_trigger(s: &State, k: &Kit, t: &Tokens, id: ThreadId) -> El {
     let trigger_id = id.clone();
     let trigger = compact_menu_button(
         format!("thread-menu-{}", id.0),
@@ -186,24 +294,41 @@ pub fn thread_menu(
         move |s: &mut State| {
             let next = MenuKind::Thread(trigger_id.clone());
             s.menu = if s.menu == Some(next.clone()) { None } else { Some(next) };
+            s.menu_point = None;
+            s.limit_submenu_open = false;
         },
     );
+    let open = s.menu == Some(MenuKind::Thread(id.clone()));
+    Menu::new(format!("thread-actions-{}", id.0))
+        .open(open)
+        .trigger(trigger)
+        .build_trigger(k)
+}
+
+/// Floating surface for the open thread menu; call every frame.
+pub fn thread_menu_overlay(s: &State, k: &Kit, t: &Tokens, id: &ThreadId, layer: &mut Vec<El>) {
+    let _ = t;
     if s.menu != Some(MenuKind::Thread(id.clone())) {
-        return trigger;
+        return;
     }
     let rename_id = id.clone();
     let fork_id = id.clone();
     let compact_id = id.clone();
+    let export_md_id = id.clone();
+    let export_json_id = id.clone();
+    let resume_id = id.clone();
     let archive_id = id.clone();
     let delete_id = id.clone();
     let close_id = id.clone();
     Menu::new(format!("thread-actions-{}", id.0))
-        .trigger(trigger)
-        .modal(false)
-        .open(s.menu == Some(MenuKind::Thread(id.clone())))
+        .modal(true)
+        .open(true)
         .min_width(210.0)
+        .placement(Placement::BottomEnd)
+        .gutter(4.0)
+        .focus_return(format!("thread-menu-{}", id.0))
         .item(
-            MenuItem::new("重命名…")
+            MenuItem::new("重命名")
                 .key("thread-menu-rename")
                 .on_select(move |s: &mut State| s.start_rename_thread(rename_id.clone())),
         )
@@ -213,9 +338,24 @@ pub fn thread_menu(
                 .on_select(move |s: &mut State| s.fork_thread(fork_id.clone())),
         )
         .item(
-            MenuItem::new("压缩上下文…")
+            MenuItem::new("压缩上下文")
                 .key("thread-menu-compact")
                 .on_select(move |s: &mut State| s.request_compact_thread(compact_id.clone())),
+        )
+        .item(
+            MenuItem::new("导出 Markdown")
+                .key("thread-menu-export-md")
+                .on_select(move |s: &mut State| s.export_thread(export_md_id.clone(), ExportFormat::Markdown)),
+        )
+        .item(
+            MenuItem::new("导出 JSON")
+                .key("thread-menu-export-json")
+                .on_select(move |s: &mut State| s.export_thread(export_json_id.clone(), ExportFormat::Json)),
+        )
+        .item(
+            MenuItem::new("复制 resume 命令")
+                .key("thread-menu-copy-resume")
+                .on_select(move |s: &mut State| s.copy_resume_command(resume_id.clone())),
         )
         .item(
             MenuItem::new("归档")
@@ -233,8 +373,9 @@ pub fn thread_menu(
             if s.menu == Some(MenuKind::Thread(close_id.clone())) {
                 s.menu = None;
             }
+            s.menu_point = None;
         })
-        .build(k, layer)
+        .build_overlay(k, layer);
 }
 
 pub fn inspector_menu(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El {
@@ -248,7 +389,7 @@ pub fn inspector_menu(s: &State, k: &Kit, t: &Tokens, layer: &mut Vec<El>) -> El
     let can_refresh_git = s.active_ws.is_some();
     Menu::new("inspector-menu-overlay")
         .trigger(trigger)
-        .modal(false)
+        .modal(true)
         .open(s.menu == Some(MenuKind::Inspector))
         .min_width(190.0)
         .item(
