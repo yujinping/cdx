@@ -1,0 +1,7 @@
+[package]
+name = "cdx-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+cdx-contract = { workspace = true }

@@ -1,0 +1,17 @@
+[package]
+name = "cdx-ui"
+version.workspace = true
+edition.workspace = true
+
+[features]
+hot = ["rune/hot"]
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune = { workspace = true }
+rune-kit = { workspace = true }
+cdx-contract = { workspace = true }
+cdx-core = { workspace = true }
+
+[dev-dependencies]
+rune = { workspace = true, features = ["test-support"] }

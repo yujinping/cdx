@@ -1,0 +1,356 @@
+//! Right-hand inspector: file tree, changed files with diff preview, and a thread overview.
+
+use cdx_contract::FileNode;
+use rune::{El, ScrollSpec, col, el, row, text};
+use rune_kit::{Kit, SegmentedControl, glyphs};
+
+use super::timeline::diff_block;
+use super::widgets::{icon_button, status_label};
+use crate::theme::{Radii, Tokens};
+use crate::{InspectorTab, Scene, State};
+
+const WIDTH: f32 = 304.0;
+const ROW_H: f32 = 26.0;
+
+pub fn build(s: &State, k: &Kit, t: &Tokens) -> El {
+    let panel = col()
+        .key("inspector")
+        .w(WIDTH)
+        .h_full()
+        .min_h(0.0)
+        .fill(t.bg_base)
+        .child(header(s, k, t))
+        .child(tabs(s, k, t));
+
+    let body = match s.inspector_tab {
+        InspectorTab::Files => files_tab(s, k, t),
+        InspectorTab::Changes => changes_tab(s, k, t),
+        InspectorTab::Overview => overview_tab(s, k, t),
+    };
+    panel.child(body)
+}
+
+fn header(_s: &State, k: &Kit, t: &Tokens) -> El {
+    row()
+        .key("inspector-header")
+        .w_full()
+        .h(46.0)
+        .px(14.0)
+        .gap(6.0)
+        .center_y()
+        .child(text("检查器").font(k.ty.small_medium).color(t.text_3).grow(1.0))
+        .child(icon_button("inspector-close", &glyphs::CLOSE, "关闭右栏  ⌘I", t, |s: &mut State| {
+            s.inspector_open = false;
+        }))
+}
+
+fn tabs(s: &State, k: &Kit, t: &Tokens) -> El {
+    let idx = match s.inspector_tab {
+        InspectorTab::Files => 0,
+        InspectorTab::Changes => 1,
+        InspectorTab::Overview => 2,
+    };
+    let control = SegmentedControl::new(&["文件", "更改", "概览"], Some(idx))
+        .key("inspector-tabs")
+        .width(None)
+        .on_pick(|s: &mut State, i, _| {
+            s.inspector_tab = match i {
+                0 => InspectorTab::Files,
+                1 => InspectorTab::Changes,
+                _ => InspectorTab::Overview,
+            };
+        })
+        .build(k);
+    col()
+        .w_full()
+        .px(10.0)
+        .pb(8.0)
+        .child(control)
+        .child(el().h(1.0).w_full().fill(t.border_1))
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+fn files_tab(s: &State, k: &Kit, t: &Tokens) -> El {
+    let mut rows: Vec<El> = Vec::new();
+    for node in &s.files {
+        tree_rows(node, 0, s, k, t, &mut rows);
+    }
+    if rows.is_empty() {
+        return col()
+            .w_full()
+            .padding(16.0)
+            .child(text("没有文件").font(k.ty.text_small).color(t.text_4));
+    }
+    let mut list = col().key("files-tree").w_full().gap(1.0);
+    for r in rows {
+        list = list.child(r);
+    }
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .px(6.0)
+        .py(6.0)
+        .child(list)
+}
+
+fn tree_rows(node: &FileNode, depth: usize, s: &State, k: &Kit, t: &Tokens, out: &mut Vec<El>) {
+    let is_open = s.expanded.contains(&node.path);
+    let selected = s.selected_file.as_deref() == Some(node.path.as_str());
+    let path = node.path.clone();
+    let is_dir = node.is_dir;
+
+    let (added, removed) = if is_dir { subtree_totals(node) } else { (node.added, node.removed) };
+
+    let mut r = row()
+        .key(format!("tree-{}", node.path))
+        .w_full()
+        .h(ROW_H)
+        .pl(6.0 + depth as f32 * 12.0)
+        .pr(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(Radii::SM)
+        .fill(if selected { t.layer_2 } else { t.bg_base })
+        .hover(t.hover)
+        .press(t.active)
+        .focusable(true)
+        .role("button")
+        .label(node.name.clone())
+        .on_press(move |s: &mut State| {
+            if is_dir {
+                if !s.expanded.remove(&path) {
+                    s.expanded.insert(path.clone());
+                }
+            } else {
+                s.selected_file = Some(path.clone());
+            }
+        });
+
+    if is_dir {
+        r = r.child(
+            rune::icon(if is_open { &glyphs::CHEVRON_DOWN } else { &glyphs::CHEVRON_RIGHT }, 12.0)
+                .color(t.text_4),
+        );
+        r = r.child(
+            rune::icon(if is_open { &glyphs::FOLDER_OPEN } else { &glyphs::FOLDER }, 14.0).color(t.text_4),
+        );
+    } else {
+        r = r.child(el().size(12.0, 12.0));
+        r = r.child(rune::icon(file_icon(&node.name), 13.0).color(t.text_4));
+    }
+
+    r = r.child(
+        text(node.name.clone())
+            .font(if is_dir { k.ty.text_small_medium } else { k.ty.text_small })
+            .color(if selected { t.text_1 } else { t.text_2 })
+            .truncate()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+    );
+    if added > 0 {
+        r = r.child(text(format!("+{added}")).font(k.ty.small).color(t.success));
+    }
+    if removed > 0 {
+        r = r.child(text(format!("−{removed}")).font(k.ty.small).color(t.error));
+    }
+    out.push(r);
+
+    if is_dir && is_open {
+        for child in &node.children {
+            tree_rows(child, depth + 1, s, k, t, out);
+        }
+    }
+}
+
+fn subtree_totals(node: &FileNode) -> (u32, u32) {
+    if !node.is_dir {
+        return (node.added, node.removed);
+    }
+    node.children.iter().fold((0, 0), |(a, r), c| {
+        let (ca, cr) = subtree_totals(c);
+        (a + ca, r + cr)
+    })
+}
+
+fn file_icon(name: &str) -> &'static rune::Icon {
+    let ext = name.rsplit('.').next().unwrap_or("");
+    match ext {
+        "rs" | "go" | "ts" | "js" | "tojson" | "toml" | "json" | "yaml" | "yml" => &glyphs::FILE_CODE,
+        "md" | "txt" => &glyphs::FILE_TEXT,
+        "png" | "jpg" | "jpeg" | "svg" => &glyphs::FILE_IMAGE,
+        _ => &glyphs::FILE,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Changes
+// ---------------------------------------------------------------------------
+
+fn changes_tab(s: &State, k: &Kit, t: &Tokens) -> El {
+    let Some(thread) = &s.thread else {
+        return col()
+            .w_full()
+            .padding(16.0)
+            .child(text("还没有选中的会话").font(k.ty.text_small).color(t.text_4));
+    };
+    let files = thread.changed_file_list();
+    if files.is_empty() {
+        return col()
+            .w_full()
+            .padding(16.0)
+            .gap(4.0)
+            .child(text("本次会话还没有文件更改").font(k.ty.text_small).color(t.text_3))
+            .child(text("运行命令或编辑文件后会出现在这里").font(k.ty.small).color(t.text_4).wrap());
+    }
+
+    let selected = s
+        .selected_file
+        .as_deref()
+        .and_then(|p| files.iter().find(|f| f.path == p))
+        .copied()
+        .or_else(|| files.first().copied());
+
+    let mut list = col().key("changes-list").w_full().gap(1.0);
+    for f in &files {
+        let path = f.path.clone();
+        let is_sel = selected.map(|x| x.path == f.path).unwrap_or(false);
+        list = list.child(
+            row()
+                .key(format!("change-{}", f.path))
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .gap(6.0)
+                .center_y()
+                .radius(Radii::SM)
+                .fill(if is_sel { t.layer_2 } else { t.bg_base })
+                .hover(t.hover)
+                .focusable(true)
+                .role("button")
+                .label(f.path.clone())
+                .on_press(move |s: &mut State| s.selected_file = Some(path.clone()))
+                .child(rune::icon(file_icon(&f.path), 13.0).color(t.text_4))
+                .child(
+                    text(short_path(&f.path))
+                        .font(k.ty.mono)
+                        .color(if is_sel { t.text_1 } else { t.text_2 })
+                        .truncate()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(text(format!("+{}", f.added)).font(k.ty.small).color(t.success))
+                .child(text(format!("−{}", f.removed)).font(k.ty.small).color(t.error)),
+        );
+    }
+
+    let mut body = col().key("changes").w_full().grow(1.0).min_h(0.0).gap(8.0).px(8.0).pb(8.0);
+    body = body.child(
+        col()
+            .w_full()
+            .max_h(170.0)
+            .scroll(ScrollSpec::default())
+            .child(list),
+    );
+    if let Some(f) = selected {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .px(2.0)
+                .child(text(f.path.clone()).font(k.ty.text_small_medium).color(t.text_2).truncate().grow(1.0).shrink().min_w(0.0)),
+        );
+        body = body.child(
+            col()
+                .key("changes-diff")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .radius(Radii::MD)
+                .fill(t.code_bg)
+                .border(0.5, t.border_2)
+                .scroll(ScrollSpec::default())
+                .child(if f.hunks.is_empty() {
+                    col().padding(12.0).child(text("二进制文件或没有文本差异").font(k.ty.small).color(t.text_4))
+                } else {
+                    diff_block(f, k, t)
+                }),
+        );
+    }
+    body
+}
+
+fn short_path(path: &str) -> String {
+    path.strip_prefix("desktop-rune/crates/").unwrap_or(path).to_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Overview
+// ---------------------------------------------------------------------------
+
+fn overview_tab(s: &State, k: &Kit, t: &Tokens) -> El {
+    let mut rows = col().key("overview").w_full().gap(10.0).px(14.0).py(12.0);
+    if let Some(thread) = &s.thread {
+        rows = rows.child(section(k, t, "会话"));
+        rows = rows.child(kv(k, t, "标题", thread.title.clone()));
+        rows = rows.child(kv(k, t, "状态", status_label(thread.status).to_owned()));
+        rows = rows.child(kv(k, t, "轮次", thread.turns.len().to_string()));
+        rows = rows.child(kv(k, t, "更改文件", thread.changed_files().to_string()));
+        if let Some(git) = &thread.git {
+            rows = rows.child(section(k, t, "仓库"));
+            rows = rows.child(kv(k, t, "分支", git.branch.clone()));
+            rows = rows.child(kv(
+                k,
+                t,
+                "同步",
+                format!(
+                    "{} ahead · {} behind{}",
+                    git.ahead,
+                    git.behind,
+                    if git.dirty { " · 未提交" } else { "" }
+                ),
+            ));
+        }
+    } else {
+        rows = rows.child(text("没有选中的会话").font(k.ty.text_small).color(t.text_4));
+    }
+    rows = rows.child(section(k, t, "运行时"));
+    rows = rows.child(kv(k, t, "模型", s.model.clone()));
+    rows = rows.child(kv(k, t, "权限", s.permission.label().to_owned()));
+    rows = rows.child(kv(
+        k,
+        t,
+        "连接",
+        match s.connection {
+            cdx_contract::ConnectionState::Connected => "已连接".into(),
+            cdx_contract::ConnectionState::Connecting => "连接中".into(),
+            cdx_contract::ConnectionState::Disconnected => "未连接".into(),
+        },
+    ));
+    if s.scene != Scene::Main {
+        rows = rows.child(kv(k, t, "场景", format!("{:?}", s.scene)));
+    }
+    col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(rows)
+}
+
+fn section(k: &Kit, t: &Tokens, label: &str) -> El {
+    text(label.to_owned())
+        .font(k.ty.small_medium)
+        .color(t.text_4)
+        .mt(6.0)
+}
+
+fn kv(k: &Kit, t: &Tokens, key: &str, value: String) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .child(text(key.to_owned()).font(k.ty.text_small).color(t.text_4).w(64.0))
+        .child(text(value).font(k.ty.text_small).color(t.text_2).wrap().grow(1.0).shrink().min_w(0.0))
+}

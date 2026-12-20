@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/cdx-contract", "crates/cdx-core", "crates/cdx-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "daff516c4d2440962006d8b5b48de7760ea07157" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "daff516c4d2440962006d8b5b48de7760ea07157", features = ["markdown"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cdx-contract = { path = "crates/cdx-contract" }
+cdx-core = { path = "crates/cdx-core" }
+
+[profile.dev]
+debug = 0
+incremental = true
+
+# `rune dev` hot profile (see rune.toml).
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true
+
+# Opt-in dev profile for snappy local iteration without the release rebuild cost.
+[profile.fast-dev]
+inherits = "dev"
+opt-level = 2
+debug = 0
+debug-assertions = false
+incremental = true

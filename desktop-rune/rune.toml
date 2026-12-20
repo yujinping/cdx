@@ -1,0 +1,4 @@
+[dev]
+patch = ["crates/cdx-ui/src/view/**/*.rs"]
+features = []
+bin = "cdx-ui"
