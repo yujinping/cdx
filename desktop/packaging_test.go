@@ -31,13 +31,21 @@ func requireContains(t *testing.T, name, src string, wants ...string) {
 func TestBuildAppShSupportsUniversalAndBundledCDX(t *testing.T) {
 	s := readPackagingFile(t, "build-app.sh")
 	requireContains(t, "build-app.sh", s,
-		"ARCHS",                   // 可指定多架构
-		"lipo -create",            // 合并 universal
-		"GOOS=darwin",             // 交叉编译 darwin
-		"BUNDLE_CDX",              // 可选内嵌 cdx
-		"Contents/MacOS/cdx",      // 内嵌到 app 同目录，findCDX 优先命中
-		"./cmd/cdx",               // 内嵌的是 CLI 主包，不是根包
-		"vtool",                   // minos 降到 12.0 的既有步骤仍走
+		"ARCHS",              // 可指定多架构
+		"lipo -create",       // 合并 universal
+		"go tool viva build", // 页面主程序由 Viva 构建
+		"--target darwin",    // 目标平台
+		"--arch",             // 逐架构构建后 lipo
+		"GOOS=darwin",        // 内嵌 cdx 交叉编译 darwin
+		"BUNDLE_CDX",         // 可选内嵌 cdx
+		"Contents/MacOS/cdx", // 内嵌到 app 同目录，findCDX 优先命中
+		"./cmd/cdx",          // 内嵌的是 CLI 主包，不是根包
+		"vtool",              // minos 降到 12.0 的既有步骤仍走
+		"AppIcon.icns",       // 图标
+		"CFBundleIdentifier", // Info.plist 契约
+		"top.yujinping.cdx",
+		"plutil -lint", // 自检
+		"codesign --verify",
 	)
 }
 
@@ -74,6 +82,7 @@ func TestDesktopWorkflowBuildsDMGOnPush(t *testing.T) {
 		"workflow_dispatch:",
 		"runs-on: macos-",
 		"go-version-file: desktop/go.mod",
+		"go tool viva vet",
 		"package-dmg.sh",
 		"upload-artifact@v4",
 		"cdx-desktop.dmg",
@@ -96,4 +105,16 @@ func TestReleaseWorkflowPublishesDMG(t *testing.T) {
 	if !strings.Contains(s, "      - desktop") {
 		t.Errorf("release.yml 的 publish.needs 没有包含 desktop")
 	}
+}
+
+func TestTestWorkflowRunsDesktopModule(t *testing.T) {
+	s := readPackagingFile(t, "../.github/workflows/test.yml")
+	requireContains(t, ".github/workflows/test.yml", s,
+		"desktop:",
+		"runs-on: macos-",
+		"go-version-file: desktop/go.mod",
+		"working-directory: desktop",
+		"go vet ./...",
+		"go test ./...",
+	)
 }

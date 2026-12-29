@@ -27,3 +27,19 @@ jobs:
         run: node --test public/*.test.mjs
       - name: Syntax check
         run: node --check public/app.js
+  desktop:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+      - name: Vet
+        working-directory: desktop
+        run: go vet ./...
+      - name: Tests
+        working-directory: desktop
+        run: go test ./...
+      - name: Viva page checks
+        working-directory: desktop
+        run: go tool viva vet
