@@ -26,12 +26,9 @@ const (
 )
 
 // chatImagePreview opens decoded image bytes in the shared image preview.
-// The overlays task installs its imagepreview modal here (returning
-// m.openImagePreview(title, data)); until it does, a click says the preview is
-// not available yet.
-var chatImagePreview = func(m *Model, _ string, _ []byte) error {
-	m.toast("图片预览尚未启用")
-	return nil
+// It stays a variable so message-view tests can substitute a recording hook.
+var chatImagePreview = func(m *Model, title string, data []byte) error {
+	return m.openImagePreview(title, data)
 }
 
 // mdEntry is one markdown document's control, kept across paints so the
