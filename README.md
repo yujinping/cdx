@@ -109,7 +109,7 @@ cp -R dist/cdx-desktop.app /Applications/
 open /Applications/cdx-desktop.app
 
 # 生成内含 universal 二进制的 DMG
-VERSION=0.16.16 ./desktop/package-dmg.sh
+VERSION=$(git describe --tags --abbrev=0 | sed 's/^v//') ./desktop/package-dmg.sh
 ```
 
 桌面端细节与已知限制见 [使用手册 › 桌面应用](docs/usage.md#桌面应用cdx-desktopappmacos)。桌面端的自动化界面测试（Viva headless）与 Web 用例一一对应，见 [等价矩阵](e2e/parity.md)；发版前人工验收清单见 [UAT](docs/uat.md)。

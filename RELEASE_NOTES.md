@@ -1,22 +1,22 @@
-# v0.16.17
+# v0.16.18
 
 ## 新增
 
-- **会话区 Tab 接管文件 / 改动预览**：从右栏文件树、消息文件引用、产物条目或 md2x 链接打开的文件预览，以及从「变更」打开的改动预览，改为会话区顶栏一级 Tab（「会话｜产物」之后），可关闭；右栏只保留「变更 / 文件」导航。
-- **超长命令输出上限**：浏览器内存中每条命令输出 1 MiB 硬上限，超出保留首 64 KiB + 尾部并插入「已省略 N 个字符」标记；复制会提示已省略，导出仍取服务端全量。
-- **`@` 文件补全索引缓存**：服务端按 cwd 缓存文件索引（TTL 10 秒、最多 32 个 cwd），并支持请求取消，快速输入不再叠起多个 `git ls-files`。
-- **静态资源 ETag/304 与 gzip**：静态文件改用内容哈希 ETag + `Cache-Control: no-cache`，未变更时刷新只回 304；文本类资源按需 gzip。
+- **公共内核 `internal/kernel`**：Store、git、文件预览与渲染、会话搜索与变更、用量与花费体检、技能、诊断、系统集成、审批与事件总线全部收口成进程内 Go 库；`internal/web` 变成薄 HTTP 适配器，`api/` 提供 Web 与桌面共享的 wire DTO 与 golden 契约测试。
+- **Viva 原生桌面应用（完整重写）**：`cdx-desktop` 用 [Viva](https://github.com/vivaui/viva) 自绘界面（无 WebView），与 Web UI 共用同一个 `cdx` 守护进程，完整等价 Web UI 的 18 组功能：会话区（Markdown / 代码高亮 / diff 卡片 / 过程折叠）、输入框（@ 文件补全、/ 技能、排队与停止、权限、分支、图片附件、用量胶囊）、右侧面板（文件树懒加载、变更分组与版本切换、预览、拖宽）、浮层（设置、审批、会话内搜索、Cmd+K 快速切换、图片预览、诊断、右键菜单）、侧栏（工作区树、会话列表、搜索、视图选项、无限滚动、胶囊收起与双击恢复宽度、连接/登录/配额徽章）。
+- **桌面 OS 集成**：单实例、原生菜单、窗口位置尺寸记忆、Dock 未读徽标、系统通知、剪贴板图片与文件拖入。
+- **界面自动化测试体系**：Web E2E（Playwright，18 个 P0 用例）、Desktop E2E（Viva headless，用例与 Web 一一对应）、等价矩阵 `e2e/parity.md` 与发版前人工验收清单 `docs/uat.md`。
 
-## 改进
+## 修复
 
-- **消息节点索引**：`#messages` 内节点按 id 索引，流式绘制 / 滚动 / 裁剪不再反复按属性选择器全树查找。
-- **轮次条模型缓存**：`turnGroups()` 结果缓存，滚动时不再逐条对消息全文做正则归一化。
-- **Rust / Dockerfile 高亮修复**：补齐 CodeMirror `addon/mode/simple.js`，修复 `.rs` 与 Dockerfile 预览退化为纯文本的问题。
+- 审批应答请求体包裹 `result` 字段，与 app-server 契约一致。
+- 切换分支时 `cwd` 改走 query 参数。
 
 ## 验证
 
-- `node --test public/*.test.mjs`（497 项）、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过。
-- 新增前端 `cmdcap` / `msg-node-index` / `turn-rail-cache` / `file-pop-abort` 静态断言测试，以及 Go `store_files` / `static_cache` 测试。
+- 根模块：`node --test public/*.test.mjs`（499 项）、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过。
+- 桌面模块：`cd desktop && go vet ./... && go test ./...`、`go tool viva vet` 通过（含 `desktop/e2e`）。
+- Web E2E：`bash e2e/run-web.sh` 18/18 通过。
 
 ## 升级方式
 

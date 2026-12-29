@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.16.18 — 2026-12-30
+
+### 新增
+
+- **公共内核 `internal/kernel`**：Store、git、文件预览/文件链接/图片/md2x 渲染、会话搜索与变更、用量与花费体检、技能、诊断、系统终端与图标、审批应答与事件总线全部收口为进程内 Go 库（无 `net/http`）；`internal/web` 降为薄 HTTP 适配器（路由、认证、CSP、静态资源、JSON/SSE 编解码）
+- **共享 wire 契约 `api/`**：Web 与桌面共用的 JSON DTO 与 golden 契约测试（`api/testdata/*.json`），`internal/web` 的实时响应也断言可解码进同一 DTO
+- **Viva 原生桌面应用（完整重写）**：`desktop/` 为独立 Go 模块，用 [Viva](https://github.com/vivaui/viva) 自绘（无 WebView），只经 `/api/*` + `/api/events` 与 `cdx` 守护进程通信；等价实现 Web UI 的全部 18 组功能：外壳与主题、会话区（Markdown/高亮/diff/过程折叠/步骤条）、输入框（@ 补全、/ 技能、排队、权限、分支、附件、用量胶囊）、右栏（标签、文件树懒加载、变更分组与版本切换、预览、调宽）、浮层（设置/审批/搜索/Cmd+K/图片预览/诊断/右键菜单）、侧栏（工作区树、会话列表、搜索、视图选项、无限滚动、胶囊收起、双击恢复宽度、底栏徽章）
+- **桌面 OS 集成**：单实例（`top.yujinping.cdx`）、原生菜单、窗口位置尺寸记忆、Dock 未读徽标、系统通知、剪贴板图片与文件拖入
+- **界面测试体系**：Web E2E（Playwright，18 个 P0 用例，`bash e2e/run-web.sh`）、Desktop E2E（Viva headless，`desktop/e2e`）、等价矩阵 `e2e/parity.md`、发版前人工验收清单 `docs/uat.md`
+- **打包**：`desktop/build-app.sh` 改用 `viva build` + universal lipo；`desktop/package-dmg.sh` 产出含内嵌 `cdx` 的 `cdx-desktop.dmg`
+
+### 修复
+
+- 审批应答请求体包裹 `result` 字段，与 app-server 契约一致
+- 切换分支时 `cwd` 改走 query 参数
+- 桌面端侧栏工作区头文案改为「工作区 <name>」，不再与输入框的工作区选择器标签冲突
+
+### 测试与 CI
+
+- 根模块：`go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`（499 项）通过
+- 桌面模块：`go vet ./...`、`go test ./...`（含 `desktop/e2e`）、`go tool viva vet` 通过
+- CI 新增 `web-e2e`（Playwright）与 `desktop` 的 Desktop E2E 步骤
+
 ## 0.16.17 — 2026-12-29
 
 ### 新增
