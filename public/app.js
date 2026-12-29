@@ -368,7 +368,10 @@ async function rpc(method, params = {}, timeoutMs, opts = {}) {
 }
 
 async function respond(id, payload) {
-  const j = await api('/api/respond', { id, ...payload });
+  // /api/respond 只读 result / error：载荷必须放进 result（或原样走 error），
+  // 否则 decision 等字段会被丢掉，审批一律按未接受处理。
+  const body = payload && payload.error !== undefined ? { error: payload.error } : { result: payload };
+  const j = await api('/api/respond', { id, ...body });
   if (!j.ok) throw new Error(j.error?.message || '回应失败');
 }
 
@@ -4368,7 +4371,7 @@ function selectComposerWorkspace(p) {
 async function checkoutBranch(name) {
   if (!name || !state.cwd) return;
   try {
-    const j = await api('/api/git/checkout', { cwd: state.cwd, branch: name });
+    const j = await api('/api/git/checkout?cwd=' + encodeURIComponent(state.cwd), { branch: name });
     if (!j.ok) throw new Error(j.error?.message || '切换分支失败');
     branchState.current = j.branch || name;
     branchState.detached = !!j.detached;
