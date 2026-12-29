@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/yujinping/cdx/internal/kernel"
 )
 
 type fakeTurnPage struct {
@@ -42,13 +44,13 @@ func fileTurn(id string, items ...map[string]any) map[string]any {
 	return map[string]any{"id": id, "items": raw}
 }
 
-func decodeChanges(t *testing.T, res *http.Response) (changes []threadChange, complete bool, ok bool) {
+func decodeChanges(t *testing.T, res *http.Response) (changes []kernel.ThreadChange, complete bool, ok bool) {
 	t.Helper()
 	defer res.Body.Close()
 	var body struct {
-		OK       bool           `json:"ok"`
-		Changes  []threadChange `json:"changes"`
-		Complete bool           `json:"complete"`
+		OK       bool                  `json:"ok"`
+		Changes  []kernel.ThreadChange `json:"changes"`
+		Complete bool                  `json:"complete"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		t.Fatal(err)
@@ -58,7 +60,7 @@ func decodeChanges(t *testing.T, res *http.Response) (changes []threadChange, co
 
 func TestThreadChangesAggregatesPagesAndDedupes(t *testing.T) {
 	s, ts, _ := newServer(t)
-	s.rpcCall = fakeTurnsCall(t, []fakeTurnPage{
+	s.k.SetRPCCall(fakeTurnsCall(t, []fakeTurnPage{
 		{
 			Data: []map[string]any{
 				fileTurn("t1",
@@ -80,7 +82,7 @@ func TestThreadChangesAggregatesPagesAndDedupes(t *testing.T) {
 				),
 			},
 		},
-	})
+	}))
 
 	res := request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil)
 	if res.StatusCode != 200 {
@@ -103,7 +105,7 @@ func TestThreadChangesAggregatesPagesAndDedupes(t *testing.T) {
 
 func TestThreadChangesNoMoreCursorIsComplete(t *testing.T) {
 	s, ts, _ := newServer(t)
-	s.rpcCall = fakeTurnsCall(t, []fakeTurnPage{{Data: []map[string]any{}}})
+	s.k.SetRPCCall(fakeTurnsCall(t, []fakeTurnPage{{Data: []map[string]any{}}}))
 	res := request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil)
 	_, complete, ok := decodeChanges(t, res)
 	if !ok || !complete {
@@ -120,7 +122,7 @@ func TestThreadChangesPageLimitMarksIncomplete(t *testing.T) {
 	for i := range pages {
 		pages[i] = page
 	}
-	s.rpcCall = fakeTurnsCall(t, pages)
+	s.k.SetRPCCall(fakeTurnsCall(t, pages))
 	res := request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil)
 	changes, complete, ok := decodeChanges(t, res)
 	if !ok || complete || len(changes) != 1 {
@@ -130,9 +132,9 @@ func TestThreadChangesPageLimitMarksIncomplete(t *testing.T) {
 
 func TestThreadChangesReadErrorStillReturnsPartial(t *testing.T) {
 	s, ts, _ := newServer(t)
-	s.rpcCall = func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	s.k.SetRPCCall(func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 		return nil, errors.New("boom")
-	}
+	})
 	res := request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil)
 	if res.StatusCode != 200 {
 		t.Fatalf("status = %d", res.StatusCode)
@@ -146,16 +148,16 @@ func TestThreadChangesReadErrorStillReturnsPartial(t *testing.T) {
 func TestThreadChangesCachesAndInvalidatesOnTurnNotification(t *testing.T) {
 	s, ts, _ := newServer(t)
 	calls := 0
-	s.rpcCall = func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	s.k.SetRPCCall(func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error) {
 		calls++
 		return json.RawMessage(`{"data":[]}`), nil
-	}
+	})
 	request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil).Body.Close()
 	request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil).Body.Close()
 	if calls != 1 {
 		t.Fatalf("calls = %d, want 1 (cached)", calls)
 	}
-	s.invalidateThreadChanges("t1")
+	s.k.InvalidateThreadChanges("t1")
 	request(t, ts, "GET", "/api/thread-changes?threadId=t1", nil, nil).Body.Close()
 	if calls != 2 {
 		t.Fatalf("calls after invalidation = %d, want 2", calls)
@@ -188,8 +190,8 @@ func TestEventThreadIDExtraction(t *testing.T) {
 		{map[string]any{"method": "x"}, ""},
 	}
 	for _, c := range cases {
-		if got := eventThreadID(c.ev); got != c.want {
-			t.Fatalf("eventThreadID(%v) = %q, want %q", c.ev, got, c.want)
+		if got := kernel.EventThreadID(c.ev); got != c.want {
+			t.Fatalf("kernel.EventThreadID(%v) = %q, want %q", c.ev, got, c.want)
 		}
 	}
 }

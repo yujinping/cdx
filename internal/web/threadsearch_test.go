@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ func TestThreadSearchRolloutMatchesUserAndAgentMessages(t *testing.T) {
 	}
 	path := writeThreadRollout(t, home, threadID, lines)
 
-	res, err := searchRolloutFile(path, "mixed needle", 50, 1<<20)
+	res, err := kernel.SearchRolloutFile(path, "mixed needle", 50, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,14 +59,14 @@ func TestThreadSearchRolloutMatchesUserAndAgentMessages(t *testing.T) {
 		t.Fatalf("snippet too long: %d", len([]rune(m.Snippet)))
 	}
 
-	zh, err := searchRolloutFile(path, "世界", 50, 1<<20)
+	zh, err := kernel.SearchRolloutFile(path, "世界", 50, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(zh.Matches) != 1 || zh.Matches[0].Role != "user" || zh.Matches[0].ItemID != "user-1" {
 		t.Fatalf("Chinese match = %+v", zh.Matches)
 	}
-	reasoning, err := searchRolloutFile(path, "reasoning", 50, 1<<20)
+	reasoning, err := kernel.SearchRolloutFile(path, "reasoning", 50, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,14 +83,14 @@ func TestThreadSearchLimitAndFileCapSetTruncated(t *testing.T) {
 		lines = append(lines, `{"type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-1","item":{"type":"UserMessage","id":"u`+string(rune('1'+i))+`","content":[{"type":"text","text":"needle needle"}]}}}`)
 	}
 	path := writeThreadRollout(t, home, threadID, lines)
-	res, err := searchRolloutFile(path, "needle", 2, 1<<20)
+	res, err := kernel.SearchRolloutFile(path, "needle", 2, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Matches) != 2 || !res.Truncated {
 		t.Fatalf("limit result = %+v", res)
 	}
-	res, err = searchRolloutFile(path, "needle", 50, 80)
+	res, err = kernel.SearchRolloutFile(path, "needle", 50, 80)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,9 +157,9 @@ func TestThreadSearchEndpointFindsMatch(t *testing.T) {
 	res := request(t, ts, "GET", "/api/thread-search?threadId="+threadID+"&q=ready&limit=10", nil, nil)
 	defer res.Body.Close()
 	var body struct {
-		OK        bool              `json:"ok"`
-		Available bool              `json:"available"`
-		Matches   []threadSearchHit `json:"matches"`
+		OK        bool                     `json:"ok"`
+		Available bool                     `json:"available"`
+		Matches   []kernel.ThreadSearchHit `json:"matches"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		t.Fatal(err)
@@ -182,7 +183,7 @@ func TestThreadSearchPrefersCanonicalEvenWhenFallbackCameFirst(t *testing.T) {
 		`{"timestamp":"2026-12-19T01:00:02Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-9","item":{"type":"UserMessage","id":"msg-1","content":[{"type":"text","text":"needle first"}]}}}`,
 	}
 	path := writeThreadRollout(t, home, threadID, lines)
-	res, err := searchRolloutFile(path, "needle", 50, 1<<20)
+	res, err := kernel.SearchRolloutFile(path, "needle", 50, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}

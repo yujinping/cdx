@@ -63,17 +63,7 @@ type Server struct {
 	stop   chan struct{}
 	stopMu sync.Once
 
-	skillsMu sync.Mutex
-	skills   map[string]skillsCacheEntry
-
-	usageMu    sync.Mutex
-	usageCache map[string]usageCacheEntry
-
 	terminalLauncher terminalLauncher
-
-	changesMu    sync.Mutex
-	changesCache map[string]threadChangesCache
-	rpcCall      func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error)
 
 	staticMu     sync.Mutex
 	staticAssets map[string]*staticAsset
@@ -87,11 +77,6 @@ type staticAsset struct {
 	gzMu        sync.Mutex
 	gz          []byte
 	gzReady     bool
-}
-
-type skillsCacheEntry struct {
-	at     time.Time
-	skills []map[string]any
 }
 
 func New(cfg Config) *Server {
@@ -109,27 +94,8 @@ func New(cfg Config) *Server {
 		store:            kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
 		start:            time.Now(),
 		stop:             make(chan struct{}),
-		skills:           map[string]skillsCacheEntry{},
 		terminalLauncher: launchSystemTerminal,
-		changesCache:     map[string]threadChangesCache{},
 		staticAssets:     map[string]*staticAsset{},
-	}
-	if cfg.Client != nil {
-		s.rpcCall = cfg.Client.Call
-		cfg.Client.Sink = func(ev any) {
-			if m, ok := ev.(map[string]any); ok {
-				method, _ := m["method"].(string)
-				if method == "skills/changed" {
-					s.skillsMu.Lock()
-					s.skills = map[string]skillsCacheEntry{}
-					s.skillsMu.Unlock()
-				}
-				if id := eventThreadID(m); id != "" && (strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "item/")) {
-					s.invalidateThreadChanges(id)
-				}
-			}
-			s.k.Hub().Broadcast(ev)
-		}
 	}
 	return s
 }
@@ -1020,70 +986,21 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 // handleSkills 把 app-server 的技能列表按工作区缓存一分钟；技能文件变化时
 // app-server 会发 skills/changed，Sink 会清空缓存。
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
-	cwd := strings.TrimSpace(r.URL.Query().Get("cwd"))
-	if cwd == "" {
-		cwd = s.store.DefaultCWD
-	}
-	cwd = kernel.NormalizePath(cwd, s.store.Home)
-	if !kernel.IsDir(cwd) {
-		cwd = s.store.DefaultCWD
-	}
-	s.skillsMu.Lock()
-	hit, ok := s.skills[cwd]
-	s.skillsMu.Unlock()
-	if ok && time.Since(hit.at) < time.Minute {
-		sendJSON(w, 200, map[string]any{"ok": true, "skills": hit.skills, "cwd": cwd, "cached": true})
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-	defer cancel()
-	raw, err := s.cfg.Client.Call(ctx, "skills/list", map[string]any{"cwds": []string{cwd}}, 20*time.Second)
+	res, err := s.k.Skills(r.Context(), s.store, r.URL.Query().Get("cwd"))
 	if err != nil {
-		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
-		return
-	}
-	var parsed struct {
-		Data []struct {
-			Cwd    string `json:"cwd"`
-			Skills []struct {
-				Name             string `json:"name"`
-				Description      string `json:"description"`
-				ShortDescription string `json:"shortDescription"`
-				Path             string `json:"path"`
-				Scope            string `json:"scope"`
-				Enabled          *bool  `json:"enabled"`
-			} `json:"skills"`
-			Errors []any `json:"errors"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "解析技能列表失败：" + err.Error()}})
-		return
-	}
-	seen := map[string]bool{}
-	out := make([]map[string]any, 0, 64)
-	var errs []any
-	for _, entry := range parsed.Data {
-		errs = append(errs, entry.Errors...)
-		for _, sk := range entry.Skills {
-			if sk.Name == "" || seen[sk.Name] || (sk.Enabled != nil && !*sk.Enabled) {
-				continue
-			}
-			seen[sk.Name] = true
-			out = append(out, map[string]any{
-				"name":             sk.Name,
-				"description":      sk.Description,
-				"shortDescription": sk.ShortDescription,
-				"path":             sk.Path,
-				"scope":            sk.Scope,
-			})
+		msg := err.Error()
+		if strings.Contains(msg, "解析技能列表失败") {
+			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": msg}})
+			return
 		}
+		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": msg}})
+		return
 	}
-	sort.Slice(out, func(i, j int) bool { return str(out[i]["name"]) < str(out[j]["name"]) })
-	s.skillsMu.Lock()
-	s.skills[cwd] = skillsCacheEntry{at: time.Now(), skills: out}
-	s.skillsMu.Unlock()
-	sendJSON(w, 200, map[string]any{"ok": true, "skills": out, "errors": errs, "cwd": cwd})
+	if res.Cached {
+		sendJSON(w, 200, map[string]any{"ok": true, "skills": res.Skills, "cwd": res.CWD, "cached": true})
+		return
+	}
+	sendJSON(w, 200, map[string]any{"ok": true, "skills": res.Skills, "errors": res.Errors, "cwd": res.CWD})
 }
 
 func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {

@@ -5,7 +5,11 @@
 package kernel
 
 import (
+	"context"
+	"encoding/json"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/yujinping/cdx/internal/appserver"
 )
@@ -21,8 +25,21 @@ type Config struct {
 
 // Kernel is the in-process CDX engine.
 type Kernel struct {
-	cfg Config
-	hub *Hub
+	cfg   Config
+	hub   *Hub
+	start time.Time
+
+	// rpcCall 调 app-server（cfg.Client 为 nil 时不可用）。
+	rpcCall func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error)
+
+	skillsMu sync.Mutex
+	skills   map[string]skillsCacheEntry
+
+	usageMu    sync.Mutex
+	usageCache map[string]usageCacheEntry
+
+	changesMu    sync.Mutex
+	changesCache map[string]threadChangesCache
 
 	// md2x 渲染能力探测与产物缓存（见 md2x.go）。
 	md2xMu         sync.Mutex
@@ -38,8 +55,40 @@ type Kernel struct {
 
 // New builds a kernel from cfg.
 func New(cfg Config) *Kernel {
-	return &Kernel{cfg: cfg, hub: NewHub()}
+	k := &Kernel{
+		cfg:          cfg,
+		hub:          NewHub(),
+		start:        time.Now(),
+		skills:       map[string]skillsCacheEntry{},
+		changesCache: map[string]threadChangesCache{},
+	}
+	if cfg.Client != nil {
+		k.rpcCall = cfg.Client.Call
+		cfg.Client.Sink = func(ev any) {
+			if m, ok := ev.(map[string]any); ok {
+				method, _ := m["method"].(string)
+				if method == "skills/changed" {
+					k.skillsMu.Lock()
+					k.skills = map[string]skillsCacheEntry{}
+					k.skillsMu.Unlock()
+				}
+				if id := EventThreadID(m); id != "" && (strings.HasPrefix(method, "turn/") || strings.HasPrefix(method, "item/")) {
+					k.InvalidateThreadChanges(id)
+				}
+			}
+			k.hub.Broadcast(ev)
+		}
+	}
+	return k
 }
+
+// SetRPCCall replaces the app-server RPC hook (used by tests).
+func (k *Kernel) SetRPCCall(fn func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error)) {
+	k.rpcCall = fn
+}
+
+// StartedAt is when the kernel was constructed (used by uptime reporting).
+func (k *Kernel) StartedAt() time.Time { return k.start }
 
 // Hub returns the process-wide event fan-out hub.
 func (k *Kernel) Hub() *Hub { return k.hub }

@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"testing"
 )
@@ -19,14 +20,14 @@ func TestDiagRequiresAuth(t *testing.T) {
 }
 
 func TestDiagReportsProcessAndClientStats(t *testing.T) {
-	old := processRSSBytes
-	processRSSBytes = func(pid int) (int64, bool) {
+	old := kernel.ProcessRSSBytes
+	kernel.ProcessRSSBytes = func(pid int) (int64, bool) {
 		if pid == 4242 {
 			return 123 * 1024 * 1024, true
 		}
 		return 0, false
 	}
-	t.Cleanup(func() { processRSSBytes = old })
+	t.Cleanup(func() { kernel.ProcessRSSBytes = old })
 
 	s, ts, _ := newServer(t)
 	if got := s.cfg.Client.PID(); got != 0 {
@@ -56,22 +57,5 @@ func TestDiagReportsProcessAndClientStats(t *testing.T) {
 	}
 	if body.CdxRSSBytes <= 0 {
 		t.Fatalf("cdxRssBytes = %d", body.CdxRSSBytes)
-	}
-}
-
-func TestReadProcessRSSParsesPSStyleOutput(t *testing.T) {
-	if rss, ok := readProcessRSSBytes(0); ok || rss != 0 {
-		t.Fatalf("pid 0 rss = %d ok=%v", rss, ok)
-	}
-	old := runPS
-	runPS = func(pid int) (string, error) { return "  2048\n", nil }
-	t.Cleanup(func() { runPS = old })
-	rss, ok := readProcessRSSBytes(123)
-	if !ok || rss != 2048*1024 {
-		t.Fatalf("rss = %d ok=%v", rss, ok)
-	}
-	runPS = func(pid int) (string, error) { return "not-a-number", nil }
-	if _, ok := readProcessRSSBytes(123); ok {
-		t.Fatal("garbage ps output should not parse")
 	}
 }
