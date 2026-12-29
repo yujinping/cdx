@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.16.17 — 2026-12-29
+
+### 新增
+
+- 文件与改动预览标签移至会话区标签栏：从文件树、消息文件引用、产物或 md2x 链接打开的预览，以及「变更」里的改动预览，成为会话区顶栏「会话｜产物」之后的第三类一级 Tab（可关闭）；右栏只保留「变更 / 文件」导航
+- 超长命令输出上限：浏览器内每条命令输出硬上限 1 MiB，超出保留头部 64 KiB + 尾部并插入「已省略 N 个字符」标记；复制带标记并提示，导出仍取服务端全量
+- `@` 文件补全索引缓存：服务端按 cwd 缓存文件索引（TTL 10s，最多 32 个 cwd）并支持请求取消，快速输入不再叠起多个 `git ls-files`
+- 静态资源 ETag/304 与 gzip：静态文件改为内容哈希 ETag + `Cache-Control: no-cache`，未变时刷新只回 304，文本类资源按需 gzip
+
+### 改进
+
+- 消息节点 id 索引：`#messages` 内节点按 id 建索引，流式绘制 / 滚动 / 裁剪不再反复按属性选择器全树查找
+- 轮次条模型缓存：`turnGroups()` 结果缓存，滚动帧内不再对每条消息全文做正则归一化
+- Rust / Dockerfile 源码预览高亮：补齐 CodeMirror `addon/mode/simple.js`，修复 `.rs` 与 Dockerfile 预览退化为纯文本
+
+### 测试
+
+- `node --test public/*.test.mjs`（497 项）、`go vet ./...`、`go test ./...`、`go build -o cdx ./cmd/cdx` 通过
+- 新增前端 `cmdcap` / `msg-node-index` / `turn-rail-cache` / `file-pop-abort` 与 Go `store_files` / `static_cache` 测试
+
 ## 0.16.16 — 2026-12-20
 
 ### 新增
