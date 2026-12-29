@@ -54,16 +54,16 @@ func previewURL(cwd, path, theme string) string {
 
 func setShortTimeout(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := md2xTimeout
-	md2xTimeout = d
-	t.Cleanup(func() { md2xTimeout = old })
+	old := kernel.Md2xTimeout
+	kernel.Md2xTimeout = d
+	t.Cleanup(func() { kernel.Md2xTimeout = old })
 }
 
 func setSmallMaxBytes(t *testing.T, n int64) {
 	t.Helper()
-	old := md2xMaxBytes
-	md2xMaxBytes = n
-	t.Cleanup(func() { md2xMaxBytes = old })
+	old := kernel.Md2xMaxBytes
+	kernel.Md2xMaxBytes = n
+	t.Cleanup(func() { kernel.Md2xMaxBytes = old })
 }
 
 func TestMd2xPreviewSuccess(t *testing.T) {
@@ -161,11 +161,11 @@ func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
 				return "", os.ErrNotExist
 			}
 			t.Cleanup(func() { kernel.LookPath = oldLookPath })
-			oldExists := md2xPathExists
-			md2xPathExists = func(string) bool { return false }
-			t.Cleanup(func() { md2xPathExists = oldExists })
+			oldExists := kernel.Md2xPathExists
+			kernel.Md2xPathExists = func(string) bool { return false }
+			t.Cleanup(func() { kernel.Md2xPathExists = oldExists })
 
-			s.warmMd2xCapabilities()
+			s.k.WarmMd2xCapabilities()
 			warmedCalls := calls
 			for _, doc := range []string{"a.md", "b.md"} {
 				res := request(t, ts, "GET", previewURL(cwd, doc, "light"), nil, nil)
@@ -174,10 +174,10 @@ func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
 					t.Fatalf("preview %s status = %d", doc, res.StatusCode)
 				}
 			}
-			if _, ok := s.md2xBinPath(); !ok {
+			if _, ok := s.k.Md2xBinPath(); !ok {
 				t.Fatal("cached md2x path disappeared")
 			}
-			_, _ = s.md2xDiagramBackends()
+			_, _ = s.k.Md2xDiagramBackends()
 			if calls != warmedCalls {
 				t.Fatalf("LookPath calls after warmup = %d, want %d", calls, warmedCalls)
 			}
@@ -218,15 +218,15 @@ func TestMd2xBinPathCachesMissAndCanReset(t *testing.T) {
 	t.Cleanup(func() { kernel.LookPath = oldLookPath })
 
 	for i := 0; i < 3; i++ {
-		if _, ok := s.md2xBinPath(); ok {
+		if _, ok := s.k.Md2xBinPath(); ok {
 			t.Fatal("missing md2x should not be available")
 		}
 	}
 	if calls != 1 {
 		t.Fatalf("LookPath(md2x) calls = %d, want 1", calls)
 	}
-	s.resetMd2xCapabilitiesForTest()
-	if _, ok := s.md2xBinPath(); ok {
+	s.k.ResetMd2xCapabilitiesForTest()
+	if _, ok := s.k.Md2xBinPath(); ok {
 		t.Fatal("missing md2x should remain unavailable after reset")
 	}
 	if calls != 2 {
@@ -309,7 +309,7 @@ func TestMd2xPreviewBadRequests(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cwd, "folder"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	big := writeDoc(t, cwd, "big.md", strings.Repeat("x", maxFileViewBytes+1))
+	big := writeDoc(t, cwd, "big.md", strings.Repeat("x", kernel.MaxFileViewBytes+1))
 
 	cases := []struct {
 		name string
@@ -480,8 +480,8 @@ func TestMd2xSupportsPaletteVars(t *testing.T) {
 		"dev":        false,
 	}
 	for v, want := range cases {
-		if got := md2xSupportsPaletteVars(v); got != want {
-			t.Fatalf("md2xSupportsPaletteVars(%q) = %v, want %v", v, got, want)
+		if got := kernel.Md2xSupportsPaletteVars(v); got != want {
+			t.Fatalf("kernel.Md2xSupportsPaletteVars(%q) = %v, want %v", v, got, want)
 		}
 	}
 }
@@ -533,7 +533,7 @@ func TestMd2xPreviewLightOnlyAddsFrameStyle(t *testing.T) {
 }
 
 func TestInjectMd2xFrameCSS(t *testing.T) {
-	got := string(injectMd2xFrameCSS([]byte(md2xPaletteSample)))
+	got := string(kernel.InjectMd2xFrameCSS([]byte(md2xPaletteSample)))
 	if n := strings.Count(got, "data-cdx-frame"); n != 1 {
 		t.Fatalf("frame 样式注入 %d 次，want 1", n)
 	}
@@ -550,7 +550,7 @@ func TestInjectMd2xFrameCSS(t *testing.T) {
 		[]byte(`<html><body>x</body></html>`),
 		[]byte(`<html><head><style>md2x-own</style><body>x</body></html>`),
 	} {
-		if got := injectMd2xFrameCSS(input); !bytes.Equal(got, input) {
+		if got := kernel.InjectMd2xFrameCSS(input); !bytes.Equal(got, input) {
 			t.Fatalf("缺失完整 head 时应原样返回，got %q", got)
 		}
 	}
@@ -558,13 +558,13 @@ func TestInjectMd2xFrameCSS(t *testing.T) {
 
 func TestInjectMd2xPalette(t *testing.T) {
 	noHead := []byte(`<html><body>x</body></html>`)
-	if got := injectMd2xPalette(noHead, "dark"); string(got) != string(noHead) {
+	if got := kernel.InjectMd2xPalette(noHead, "dark"); string(got) != string(noHead) {
 		t.Fatalf("缺 </head> 应原样返回，got %q", got)
 	}
-	if got := injectMd2xPalette([]byte(md2xPaletteSample), "light"); string(got) != md2xPaletteSample {
+	if got := kernel.InjectMd2xPalette([]byte(md2xPaletteSample), "light"); string(got) != md2xPaletteSample {
 		t.Fatalf("light 应原样返回，got %q", got)
 	}
-	got := string(injectMd2xPalette([]byte(md2xPaletteSample), "dark"))
+	got := string(kernel.InjectMd2xPalette([]byte(md2xPaletteSample), "dark"))
 	if n := strings.Count(got, "data-cdx-palette"); n != 1 {
 		t.Fatalf("dark 注入 %d 次，want 1", n)
 	}
@@ -611,7 +611,7 @@ func TestMd2xPaletteMatchesCdxTheme(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(css)
-	for _, v := range md2xDarkPalette {
+	for _, v := range kernel.Md2xDarkPalette {
 		want := v.Token + ": " + v.Value + ";"
 		if !strings.Contains(s, want) {
 			t.Fatalf("palette %s=%s 依赖的 %q 不在 style.css 里（token 漂移）", v.CSSVar, v.Value, want)

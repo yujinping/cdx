@@ -69,17 +69,6 @@ type Server struct {
 	usageMu    sync.Mutex
 	usageCache map[string]usageCacheEntry
 
-	md2xMu         sync.Mutex
-	md2xCache      map[string]md2xCacheEntry
-	md2xCacheBytes int64
-
-	md2xCapMu      sync.Mutex
-	md2xBinLoaded  bool
-	md2xBin        string
-	md2xToolsReady bool
-	md2xD2         string
-	md2xChrome     string
-
 	terminalLauncher terminalLauncher
 
 	changesMu    sync.Mutex
@@ -2048,7 +2037,7 @@ func summarizeDecision(result, errRaw json.RawMessage) string {
 func Run(ctx context.Context, cfg Config) error {
 	warmProcessCapabilities()
 	s := New(cfg)
-	s.warmMd2xCapabilities()
+	s.k.WarmMd2xCapabilities()
 	port := cfg.Port
 	var ln net.Listener
 	var err error
