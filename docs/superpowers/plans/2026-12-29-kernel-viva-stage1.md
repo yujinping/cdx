@@ -50,7 +50,7 @@ package.json               仅 e2e（devDependencies: @playwright/test）
 - Produces: `e2e/fake-codex/fake_codex.py` —— 可执行，读 stdin 行 JSON-RPC、写 stdout 行 JSON；`CODEX_BIN` 指向它即可替代真 codex；环境变量 `FAKE_SCENARIO=default|slow|error|command` 控制 `turn/start` 行为。
 - Produces: `e2e/harness.sh` —— 用法 `./e2e/harness.sh <cmd...>`，启动 cdx 守护进程（临时 `CDX_STATE_DIR`、临时端口、`CDX_NO_OPEN=1`、`CODEX_BIN=…/fake_codex.py`）后执行 `<cmd>`，末了杀进程；导出 `CDX_URL`（含 token 的 `http://127.0.0.1:<port>/?token=…`）、`CDX_BASE`（不带 token）。
 
-- [ ] **Step 1: 把 `internal/web/server_test.go:23-76` 的 `fakeCodex` 原样抽成独立脚本**
+- [x] **Step 1: 把 `internal/web/server_test.go:23-76` 的 `fakeCodex` 原样抽成独立脚本**
 
 ```python
 #!/usr/bin/env python3
@@ -65,7 +65,7 @@ def send(obj):
 #    turn/interrupt；turn/start 按 scenario 输出 …
 ```
 
-- [ ] **Step 2: 写 harness 脚本并验证它能拉起守护进程**
+- [x] **Step 2: 写 harness 脚本并验证它能拉起守护进程**
 
 `e2e/harness.sh`（要点）：
 
@@ -88,7 +88,7 @@ export CDX_URL="$CDX_BASE/?token=$(cat "$STATE/token")"
 "$@"
 ```
 
-- [ ] **Step 3: 写失败测试 `e2e/harness_test.sh` 并跑**
+- [x] **Step 3: 写失败测试 `e2e/harness_test.sh` 并跑**
 
 ```sh
 #!/usr/bin/env bash
@@ -101,7 +101,7 @@ set -euo pipefail
 
 Run: `bash e2e/harness_test.sh` → PASS。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add e2e && git commit -m "test(e2e): 独立假 codex 与 cdx 守护进程 harness"
@@ -186,7 +186,7 @@ git add package.json package-lock.json e2e && git commit -m "test(e2e): Playwrig
 - Produces: `api/golden_test.go` 用 `api/testdata/<endpoint>.json` 断言 `json.Unmarshal` 成 DTO 再 `Marshal` 与原 JSON 语义相等（`assertJSONEqual`，键序无关）。
 - Produces: `internal/web/contract_test.go` 用现有 `newServer(t)` 起测试服务，逐 endpoint 抓响应写进内存与 `api/testdata` 对比。
 
-- [ ] **Step 1: 先写失败测试**：`internal/web/contract_test.go` 里对 `/api/health` 断言可解码为 `api.Health` 且 `ok==true`（`api` 包还没建 → 编译失败即红）。
+- [x] **Step 1: 先写失败测试**：`internal/web/contract_test.go` 里对 `/api/health` 断言可解码为 `api.Health` 且 `ok==true`（`api` 包还没建 → 编译失败即红）。
 
 ```go
 func TestAPIContractHealth(t *testing.T) {
@@ -200,7 +200,7 @@ func TestAPIContractHealth(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 建 `api/wire.go`**（逐 endpoint 按 handler 现有输出字段定义，`json` tag 即契约）：
+- [x] **Step 2: 建 `api/wire.go`**（逐 endpoint 按 handler 现有输出字段定义，`json` tag 即契约）：
 
 ```go
 package api
@@ -214,8 +214,8 @@ type Health struct {
 }
 ```
 
-- [ ] **Step 3: 建立 golden**：把每个 endpoint 的真实响应写入 `api/testdata/*.json`（由 `-update` 标志生成），`api/golden_test.go` 做语义相等断言；`internal/web/contract_test.go` 断言实时响应也能解进同一 DTO。
-- [ ] **Step 4: 全量跑**：`go vet ./... && go test ./...` 全绿，提交 `feat(api): 共享 wire DTO 与 golden 契约测试`。
+- [x] **Step 3: 建立 golden**：把每个 endpoint 的真实响应写入 `api/testdata/*.json`（由 `-update` 标志生成），`api/golden_test.go` 做语义相等断言；`internal/web/contract_test.go` 断言实时响应也能解进同一 DTO。
+- [x] **Step 4: 全量跑**：`go vet ./... && go test ./...` 全绿，提交 `feat(api): 共享 wire DTO 与 golden 契约测试`。
 
 ---
 
@@ -252,9 +252,9 @@ func (k *Kernel) Store() *Store
 func (k *Kernel) Client() *appserver.Client
 ```
 
-- [ ] **Step 1: 写失败测试** `internal/kernel/hub_test.go`：`New(Config{})` 后 `k.Hub().Subscribe()` 能收到 `k.Hub().Publish(map[string]any{"method":"x"})`。
-- [ ] **Step 2: 最小实现**：`git mv internal/web/hub.go internal/kernel/hub.go`，包名改 `kernel`；`kernel.go` 按上面签名；`internal/web.New` 里 `k: kernel.New(kernel.Config{...})`，`Server.hub` 改成 `s.k.Hub()`。
-- [ ] **Step 3: 回归**：`go build ./... && go test ./internal/web ./internal/kernel`；提交 `refactor(kernel): 内核骨架与事件总线迁入 internal/kernel`。
+- [x] **Step 1: 写失败测试** `internal/kernel/hub_test.go`：`New(Config{})` 后 `k.Hub().Subscribe()` 能收到 `k.Hub().Publish(map[string]any{"method":"x"})`。
+- [x] **Step 2: 最小实现**：`git mv internal/web/hub.go internal/kernel/hub.go`，包名改 `kernel`；`kernel.go` 按上面签名；`internal/web.New` 里 `k: kernel.New(kernel.Config{...})`，`Server.hub` 改成 `s.k.Hub()`。
+- [x] **Step 3: 回归**：`go build ./... && go test ./internal/web ./internal/kernel`；提交 `refactor(kernel): 内核骨架与事件总线迁入 internal/kernel`。
 
 ---
 
@@ -267,9 +267,9 @@ func (k *Kernel) Client() *appserver.Client
 **Interfaces:**
 - Produces: `kernel.NewStore(stateDir, cwd, editor string) *Store`（签名不变，只是换包）。
 
-- [ ] **Step 1: 机械迁移**：`git mv` 两个文件；`package web` → `package kernel`；包内引用同步。
-- [ ] **Step 2: 修 `internal/web`**：把所有 `s.store` 改成 `s.k.Store()`；`New()` 里 `store` 从 `kernel.NewStore(...)` 来。
-- [ ] **Step 3: 全量回归** `go vet ./... && go test ./...`，提交 `refactor(kernel): Store 迁入 internal/kernel`。
+- [x] **Step 1: 机械迁移**：`git mv` 两个文件；`package web` → `package kernel`；包内引用同步。
+- [x] **Step 2: 修 `internal/web`**：把所有 `s.store` 改成 `s.k.Store()`；`New()` 里 `store` 从 `kernel.NewStore(...)` 来。
+- [x] **Step 3: 全量回归** `go vet ./... && go test ./...`，提交 `refactor(kernel): Store 迁入 internal/kernel`。
 
 ---
 
@@ -279,9 +279,9 @@ func (k *Kernel) Client() *appserver.Client
 - Move: `internal/web/git.go`、`gitignore.go` 及其 `_test.go` → `internal/kernel/`
 - Modify: `internal/web/server.go` 的 `handleGitStatus`/`handleGitDiff`/`handleGitBranches`/`handleGitCheckout` 改为调用 `kernel.GitStatus/GitDiff/GitBranches/GitCheckout`
 
-- [ ] **Step 1: 先写失败测试**（`internal/kernel/git_test.go` 已随机迁移）：`kernel.GitStatus(ctx, repoDir)` 对一个 `t.TempDir()` 的临时 git 仓库返回分支名与 `changed` 列表。
-- [ ] **Step 2: 迁移实现**：把 `git.go`/`gitignore.go` 改成 `package kernel`，导出 `GitStatus/GitDiff/GitBranches/GitCheckout/GitCwd/GitIgnore*`；web handler 只做参数解析 + JSON。
-- [ ] **Step 3: 全量回归**，提交 `refactor(kernel): git 与 gitignore 迁入 internal/kernel`。
+- [x] **Step 1: 先写失败测试**（`internal/kernel/git_test.go` 已随机迁移）：`kernel.GitStatus(ctx, repoDir)` 对一个 `t.TempDir()` 的临时 git 仓库返回分支名与 `changed` 列表。
+- [x] **Step 2: 迁移实现**：把 `git.go`/`gitignore.go` 改成 `package kernel`，导出 `GitStatus/GitDiff/GitBranches/GitCheckout/GitCwd/GitIgnore*`；web handler 只做参数解析 + JSON。
+- [x] **Step 3: 全量回归**，提交 `refactor(kernel): git 与 gitignore 迁入 internal/kernel`。
 
 ---
 
@@ -291,30 +291,30 @@ func (k *Kernel) Client() *appserver.Client
 - Move: `internal/web/fileview.go`、`filelinks.go`、`md2x.go`、`attach.go` 及对应测试 → `internal/kernel/`
 - Modify: `internal/web/server.go` 对应 handler 改成调 kernel（`handleFiles`、`handleFile`(…)、`handleFilesResolve`、`handleMd2xPreview`、`handleUpload` 的存储部分）
 
-- [ ] **Step 1: 先写失败测试**：在 `internal/kernel/fileview_test.go`（迁移）里断言 `kernel.ReadFileView(ctx, path, …)` 返回截断/行号等既有行为。
-- [ ] **Step 2: 迁移实现**：把 `*Server` 接收者改成 `*Kernel`（或纯函数 + `*Store` 参数），去除 `http.ResponseWriter`/`*http.Request` 依赖；web 侧把 multipart 解析与响应编码留下。
-- [ ] **Step 3: 全量回归**，提交 `refactor(kernel): 文件域迁入 internal/kernel`。
+- [x] **Step 1: 先写失败测试**：在 `internal/kernel/fileview_test.go`（迁移）里断言 `kernel.ReadFileView(ctx, path, …)` 返回截断/行号等既有行为。
+- [x] **Step 2: 迁移实现**：把 `*Server` 接收者改成 `*Kernel`（或纯函数 + `*Store` 参数），去除 `http.ResponseWriter`/`*http.Request` 依赖；web 侧把 multipart 解析与响应编码留下。
+- [x] **Step 3: 全量回归**，提交 `refactor(kernel): 文件域迁入 internal/kernel`。
 
 ---
 
 ### Task 8: threadsearch / threadchanges 迁入内核
 
-- [ ] 同 Task 6/7 的做法：`git mv` 文件与测试 → `package kernel`；`handleThreadSearch`、`handleThreadChanges` 变成薄适配器。
-- [ ] `go test ./...` 全绿，提交 `refactor(kernel): 会话搜索与会话变更迁入 internal/kernel`。
+- [x] 同 Task 6/7 的做法：`git mv` 文件与测试 → `package kernel`；`handleThreadSearch`、`handleThreadChanges` 变成薄适配器。
+- [x] `go test ./...` 全绿，提交 `refactor(kernel): 会话搜索与会话变更迁入 internal/kernel`。
 
 ---
 
 ### Task 9: usage / cost 迁入内核
 
-- [ ] `git mv internal/web/usage.go cost.go + tests → internal/kernel/`；`handleCost`、`handleCostApply`、`handleThreadUsage` 变薄。
-- [ ] `go test ./...` 全绿，提交 `refactor(kernel): 用量与费用迁入 internal/kernel`。
+- [x] `git mv internal/web/usage.go cost.go + tests → internal/kernel/`；`handleCost`、`handleCostApply`、`handleThreadUsage` 变薄。
+- [x] `go test ./...` 全绿，提交 `refactor(kernel): 用量与费用迁入 internal/kernel`。
 
 ---
 
 ### Task 10: skills / diag / openers（open_terminal、browsers、appicons、browsericons、openprefs）迁入内核
 
-- [ ] 逐个 `git mv` → `package kernel`（OS 集成属于内核，见 spec §5）；web 只留 handler 的 HTTP 部分。
-- [ ] `go test ./...` 全绿，提交 `refactor(kernel): skills、诊断与系统集成迁入 internal/kernel`。
+- [x] 逐个 `git mv` → `package kernel`（OS 集成属于内核，见 spec §5）；web 只留 handler 的 HTTP 部分。
+- [x] `go test ./...` 全绿，提交 `refactor(kernel): skills、诊断与系统集成迁入 internal/kernel`。
 
 ---
 
@@ -322,9 +322,9 @@ func (k *Kernel) Client() *appserver.Client
 
 **Files:** `internal/web/server.go`、`internal/kernel/conversation.go`（新建）、`internal/kernel/events.go`
 
-- [ ] **Step 1: 写失败测试** `internal/kernel/conversation_test.go`：用 `appserver.New(fakeCodex, "0.6.0")` 构造内核，调用 `k.RPC(ctx, "model/list", params)` 返回 JSON；`k.Respond(...)` 转发到 app-server；app-server 通知经 `k.Hub()` 发出。
-- [ ] **Step 2: 实现**：把 `rpcCall`、`handleRespond` 的转发、`Client.Sink` 通知接线搬进 kernel；`handleRPC`/`handleRespond` 只解析 HTTP。
-- [ ] **Step 3: 全量回归**，提交 `refactor(kernel): 会话 RPC、审批与事件接线迁入 internal/kernel`。
+- [x] **Step 1: 写失败测试** `internal/kernel/conversation_test.go`：用 `appserver.New(fakeCodex, "0.6.0")` 构造内核，调用 `k.RPC(ctx, "model/list", params)` 返回 JSON；`k.Respond(...)` 转发到 app-server；app-server 通知经 `k.Hub()` 发出。
+- [x] **Step 2: 实现**：把 `rpcCall`、`handleRespond` 的转发、`Client.Sink` 通知接线搬进 kernel；`handleRPC`/`handleRespond` 只解析 HTTP。
+- [x] **Step 3: 全量回归**，提交 `refactor(kernel): 会话 RPC、审批与事件接线迁入 internal/kernel`。
 
 ---
 
