@@ -98,6 +98,22 @@ cdx start
 
 `cdx start` 会后台启动并在就绪后打开浏览器；`cdx status` 查看端口和地址，`cdx stop` 停止。完全权限需要手动确认，重启后不会保留。
 
+## 桌面应用（macOS）
+
+除浏览器与 PWA 外，cdx 还提供一个基于 [Viva](https://github.com/vivaui/viva) 的原生桌面应用 `cdx-desktop.app`（Go 自绘界面、无 WebView）。它和 Web UI 共用同一个 `cdx` 守护进程与内核，支持原生菜单、单实例、窗口状态记忆、系统通知与 Dock 徽标，功能与浏览器端等价。
+
+```sh
+# 本地构建（需要 Go；在发布版本上还需 macOS）
+cd desktop && VERSION=$(cd .. && git describe --tags --abbrev=0 | sed 's/^v//') bash build-app.sh
+cp -R dist/cdx-desktop.app /Applications/
+open /Applications/cdx-desktop.app
+
+# 生成内含 universal 二进制的 DMG
+VERSION=0.16.16 ./desktop/package-dmg.sh
+```
+
+桌面端细节与已知限制见 [使用手册 › 桌面应用](docs/usage.md#桌面应用cdx-desktopappmacos)。桌面端的自动化界面测试（Viva headless）与 Web 用例一一对应，见 [等价矩阵](e2e/parity.md)；发版前人工验收清单见 [UAT](docs/uat.md)。
+
 ## 平台支持
 
 | 平台 | 支持 | 说明 |
