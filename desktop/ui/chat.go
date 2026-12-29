@@ -16,3 +16,6 @@ func (m *Model) chatView() {
 		}
 	})
 }
+
+// chatState is the conversation pane's widget state (scroll, folding, rail).
+type chatState struct{}

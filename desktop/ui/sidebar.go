@@ -37,3 +37,6 @@ func (m *Model) sidebarView() {
 	})
 	vui.Splitter(&m.sideSplit).Mins(platform.MinSidebarWidth, 420).Label("调整侧栏宽度")
 }
+
+// sidebarState is the sidebar's widget state (list scroll, search box).
+type sidebarState struct{}

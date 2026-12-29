@@ -22,3 +22,6 @@ func (m *Model) composerView() {
 		})
 	})
 }
+
+// composerState is the composer's widget state (popups, pickers).
+type composerState struct{}

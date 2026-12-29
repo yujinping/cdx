@@ -52,6 +52,12 @@ type Model struct {
 	searchOpen   bool
 	settingsOpen bool
 	diagOpen     bool
+
+	// Per-pane widget state; each pane's file owns its type and its fields.
+	chat     chatState
+	composer composerState
+	panel    panelState
+	sidebar  sidebarState
 }
 
 // New builds the page model from the loaded local config. It does no I/O.

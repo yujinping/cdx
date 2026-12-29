@@ -32,3 +32,6 @@ func (m *Model) rightPanelView() {
 		vui.Text("右栏").Bold()
 	})
 }
+
+// panelState is the right panel's widget state (tree, preview, diff).
+type panelState struct{}
