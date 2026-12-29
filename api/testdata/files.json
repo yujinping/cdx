@@ -1,0 +1,9 @@
+{
+  "cwd": "$DIR",
+  "files": [
+    "alpha.txt",
+    "docs/beta.md"
+  ],
+  "ok": true,
+  "total": 2
+}

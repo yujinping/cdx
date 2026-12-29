@@ -1,0 +1,19 @@
+{
+  "backwardsCursor": null,
+  "data": [
+    {
+      "createdAt": 1,
+      "cwd": "/tmp",
+      "id": "t1",
+      "name": "测试会话",
+      "preview": "hi",
+      "status": {
+        "type": "idle"
+      },
+      "updatedAt": 1
+    }
+  ],
+  "nextCursor": null,
+  "ok": true,
+  "readStates": {}
+}

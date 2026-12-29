@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "settings": {
+    "attentionReadLimit": 3,
+    "changesTab": false,
+    "defaultPermission": "workspace-write",
+    "gitIgnoreFilter": true,
+    "keepTitleOnShortCommand": true,
+    "pinnedMax": 3
+  }
+}

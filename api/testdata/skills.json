@@ -1,0 +1,21 @@
+{
+  "cwd": "$CWD",
+  "errors": null,
+  "ok": true,
+  "skills": [
+    {
+      "description": "画架构图",
+      "name": "archify",
+      "path": "/tmp/arch/SKILL.md",
+      "scope": "user",
+      "shortDescription": ""
+    },
+    {
+      "description": "交接现场",
+      "name": "handoff",
+      "path": "/tmp/SKILL.md",
+      "scope": "user",
+      "shortDescription": ""
+    }
+  ]
+}

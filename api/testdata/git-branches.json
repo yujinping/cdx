@@ -1,0 +1,18 @@
+{
+  "branch": "main",
+  "branches": [
+    {
+      "current": true,
+      "name": "main"
+    },
+    {
+      "current": false,
+      "name": "feature"
+    }
+  ],
+  "cwd": "$REPO",
+  "detached": false,
+  "ok": true,
+  "repo": true,
+  "root": "$REPO"
+}

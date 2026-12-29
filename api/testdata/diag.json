@@ -1,0 +1,11 @@
+{
+  "appServer": {
+    "pid": 0,
+    "rssBytes": null
+  },
+  "cdxRssBytes": 0,
+  "goroutines": 0,
+  "ok": true,
+  "threads": 0,
+  "uptimeMs": 0
+}

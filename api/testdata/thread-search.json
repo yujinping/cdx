@@ -1,0 +1,21 @@
+{
+  "available": true,
+  "matches": [
+    {
+      "itemId": "user-1",
+      "role": "user",
+      "snippet": "please find needle in this message",
+      "ts": "2026-12-29T01:00:01Z",
+      "turnId": "turn-1"
+    },
+    {
+      "itemId": "agent-1",
+      "role": "assistant",
+      "snippet": "needle found here",
+      "ts": "2026-12-29T01:00:02Z",
+      "turnId": "turn-1"
+    }
+  ],
+  "ok": true,
+  "truncated": false
+}

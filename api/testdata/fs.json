@@ -1,0 +1,29 @@
+{
+  "dirs": [
+    {
+      "hidden": false,
+      "name": "docs",
+      "path": "$DIR/docs",
+      "type": "dir"
+    }
+  ],
+  "entries": [
+    {
+      "hidden": false,
+      "name": "docs",
+      "path": "$DIR/docs",
+      "type": "dir"
+    },
+    {
+      "hidden": false,
+      "name": "alpha.txt",
+      "path": "$DIR/alpha.txt",
+      "type": "file"
+    }
+  ],
+  "home": "$HOME",
+  "ok": true,
+  "parent": "$DIR/..",
+  "path": "$DIR",
+  "root": "/"
+}

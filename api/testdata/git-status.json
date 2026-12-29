@@ -1,0 +1,64 @@
+{
+  "ahead": 0,
+  "behind": 0,
+  "branch": "main",
+  "counts": {
+    "conflicted": 0,
+    "staged": 1,
+    "total": 3,
+    "unstaged": 1,
+    "untracked": 1
+  },
+  "cwd": "$REPO",
+  "detached": false,
+  "files": [
+    {
+      "additions": 1,
+      "binary": false,
+      "conflicted": false,
+      "deletions": 0,
+      "index": " ",
+      "path": "a.txt",
+      "stagedAdditions": 0,
+      "stagedDeletions": 0,
+      "untracked": false,
+      "worktree": "M",
+      "worktreeAdditions": 1,
+      "worktreeDeletions": 0
+    },
+    {
+      "additions": 1,
+      "binary": false,
+      "conflicted": false,
+      "deletions": 0,
+      "index": "?",
+      "path": "fresh.txt",
+      "stagedAdditions": 0,
+      "stagedDeletions": 0,
+      "untracked": true,
+      "worktree": "?",
+      "worktreeAdditions": 1,
+      "worktreeDeletions": 0
+    },
+    {
+      "additions": 1,
+      "binary": false,
+      "conflicted": false,
+      "deletions": 0,
+      "index": "M",
+      "path": "sub/b.txt",
+      "stagedAdditions": 1,
+      "stagedDeletions": 0,
+      "untracked": false,
+      "worktree": " ",
+      "worktreeAdditions": 0,
+      "worktreeDeletions": 0
+    }
+  ],
+  "ok": true,
+  "prefix": "",
+  "repo": true,
+  "root": "$REPO",
+  "truncated": false,
+  "upstream": ""
+}

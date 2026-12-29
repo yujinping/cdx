@@ -1,0 +1,98 @@
+{
+  "backupsDir": "$STATE/backups",
+  "codexHome": "/tmp/fake-home",
+  "configPath": "/tmp/fake-config.toml",
+  "configVersion": "cfg-v1",
+  "items": [
+    {
+      "apply": true,
+      "current": null,
+      "editable": true,
+      "key": "tool_output_token_limit",
+      "label": "单次工具输出上限",
+      "recommended": 10000,
+      "status": "unset",
+      "unit": "tokens",
+      "why": "cat 大文件、跑测试、git diff 的输出只存一份；不设上限时历史每轮都会重发。"
+    },
+    {
+      "apply": true,
+      "current": null,
+      "editable": true,
+      "key": "model_auto_compact_token_limit",
+      "label": "自动压缩阈值",
+      "recommended": 200000,
+      "status": "unset",
+      "unit": "tokens",
+      "why": "百万窗口不必等自然爆；20 万是缓存价 2% 下的稳妥平衡点。"
+    },
+    {
+      "apply": true,
+      "current": null,
+      "editable": true,
+      "key": "project_doc_max_bytes",
+      "label": "AGENTS.md 注入上限",
+      "recommended": 16384,
+      "status": "unset",
+      "unit": "bytes",
+      "why": "避免项目说明文件反复进入每一轮请求。"
+    },
+    {
+      "apply": true,
+      "current": null,
+      "editable": true,
+      "key": "model_reasoning_effort",
+      "label": "推理强度",
+      "recommended": "medium",
+      "status": "unset",
+      "why": "输出比输入贵 4 倍且思维链计入输出；medium 先压输出。"
+    },
+    {
+      "apply": true,
+      "current": null,
+      "editable": true,
+      "key": "model_verbosity",
+      "label": "输出详略",
+      "recommended": "low",
+      "status": "unset",
+      "why": "low 减少不必要的解释性输出。"
+    },
+    {
+      "apply": false,
+      "current": null,
+      "editable": false,
+      "key": "model_context_window",
+      "label": "模型上下文窗口",
+      "recommended": null,
+      "status": "info",
+      "why": "按模型实际值设置；cdx 不会替你改这一项。"
+    }
+  ],
+  "model": "m1",
+  "ok": true,
+  "pricing": {
+    "currency": "CNY",
+    "file": "$STATE/pricing.json",
+    "models": {
+      "deepseek-v4.1-flash-1017": {
+        "label": "百炼 DeepSeek V4.1 Flash",
+        "offPeak": {
+          "cachedInput": 0.02,
+          "input": 1,
+          "output": 4
+        },
+        "peak": {
+          "cachedInput": 0.04,
+          "input": 2,
+          "output": 8
+        }
+      }
+    },
+    "peakEnd": 22,
+    "peakStart": 8,
+    "source": "builtin",
+    "timezone": "Asia/Shanghai"
+  },
+  "provider": "fake-provider",
+  "reloadsSessions": false
+}

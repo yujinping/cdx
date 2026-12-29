@@ -1,0 +1,59 @@
+{
+  "account": null,
+  "codexHome": "/tmp/fake-home",
+  "cwd": "$CWD",
+  "defaultModel": "m1",
+  "defaultOpener": "",
+  "home": "$HOME",
+  "keyPresent": false,
+  "models": [
+    {
+      "defaultEffort": "high",
+      "description": "d",
+      "efforts": [
+        "high"
+      ],
+      "isDefault": true,
+      "label": "Fake One",
+      "value": "m1"
+    }
+  ],
+  "node": "$MASKED",
+  "ok": true,
+  "openPreferences": {},
+  "openers": [],
+  "pending": [],
+  "platform": "$MASKED",
+  "pricing": {
+    "currency": "CNY",
+    "file": "$STATE/pricing.json",
+    "models": {
+      "deepseek-v4.1-flash-1017": {
+        "label": "百炼 DeepSeek V4.1 Flash",
+        "offPeak": {
+          "cachedInput": 0.02,
+          "input": 1,
+          "output": 4
+        },
+        "peak": {
+          "cachedInput": 0.04,
+          "input": 2,
+          "output": 8
+        }
+      }
+    },
+    "peakEnd": 22,
+    "peakStart": 8,
+    "source": "builtin",
+    "timezone": "Asia/Shanghai"
+  },
+  "provider": "fake-provider",
+  "rateLimits": null,
+  "requiresOpenaiAuth": false,
+  "uploads": true,
+  "version": "0.6.0",
+  "workspaces": {
+    "hidden": [],
+    "workspaces": []
+  }
+}

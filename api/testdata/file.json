@@ -1,0 +1,6 @@
+{
+  "ok": true,
+  "path": "hello.txt",
+  "size": 12,
+  "text": "hello world\n"
+}
