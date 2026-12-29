@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"os"
 	"os/exec"
@@ -204,8 +205,8 @@ func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 		failCode(w, 400, "bad_request", "缺少工作区目录")
 		return
 	}
-	cwd = NormalizePath(cwd, s.store.Home)
-	if !isDir(cwd) {
+	cwd = kernel.NormalizePath(cwd, s.store.Home)
+	if !kernel.IsDir(cwd) {
 		failCode(w, 400, "bad_request", "目录不存在")
 		return
 	}
@@ -378,7 +379,7 @@ func (s *Server) md2xBinPath() (string, bool) {
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
 				s.md2xBin = p
 			}
-		} else if p, err := lookPath("md2x"); err == nil {
+		} else if p, err := kernel.LookPath("md2x"); err == nil {
 			s.md2xBin = p
 		}
 		s.md2xBinLoaded = true
@@ -416,7 +417,7 @@ func probeMd2xD2() string {
 	if p := strings.TrimSpace(os.Getenv("MD2X_D2")); p != "" {
 		return p
 	}
-	if p, err := lookPath("d2"); err == nil {
+	if p, err := kernel.LookPath("d2"); err == nil {
 		return p
 	}
 	return ""
@@ -427,7 +428,7 @@ func probeMd2xChrome() string {
 		return p
 	}
 	for _, name := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "msedge"} {
-		if p, err := lookPath(name); err == nil {
+		if p, err := kernel.LookPath(name); err == nil {
 			return p
 		}
 	}

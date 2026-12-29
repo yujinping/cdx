@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"os"
 	"os/exec"
@@ -73,7 +74,7 @@ func loadAppIconFor(id string) ([]byte, string, error) {
 	if id == "browser-default" {
 		return builtinBrowserIconResult("")
 	}
-	entry, found := findBrowser(id)
+	entry, found := kernel.FindBrowser(id)
 	if found && entry.IconSource != "" {
 		if strings.EqualFold(filepath.Ext(entry.IconSource), ".icns") {
 			if data, err := loadAppIcon([]string{entry.IconSource}); err == nil {
@@ -91,7 +92,7 @@ func loadAppIconFor(id string) ([]byte, string, error) {
 }
 
 func builtinBrowserIconResult(brand string) ([]byte, string, error) {
-	data, ok := builtinBrowserIcon(brand)
+	data, ok := kernel.BuiltinBrowserIcon(brand)
 	if !ok {
 		return nil, "", os.ErrNotExist
 	}

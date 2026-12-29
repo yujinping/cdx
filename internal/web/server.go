@@ -56,7 +56,7 @@ type Config struct {
 type Server struct {
 	cfg    Config
 	k      *kernel.Kernel
-	store  *Store
+	store  *kernel.Store
 	port   int
 	start  time.Time
 	http   *http.Server
@@ -117,7 +117,7 @@ func New(cfg Config) *Server {
 			StateDir: cfg.StateDir,
 			Client:   cfg.Client,
 		}),
-		store:            NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
+		store:            kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
 		start:            time.Now(),
 		stop:             make(chan struct{}),
 		skills:           map[string]skillsCacheEntry{},
@@ -779,8 +779,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"workspaces":         map[string]any{"workspaces": views, "hidden": hidden},
 		"pending":            pending,
 		"uploads":            true,
-		"openers":            AvailableOpeners(),
-		"defaultOpener":      DefaultOpener(),
+		"openers":            kernel.AvailableOpeners(),
+		"defaultOpener":      kernel.DefaultOpener(),
 		"openPreferences":    s.store.LoadOpenPreferences(),
 	})
 }
@@ -873,7 +873,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw, ok := body["defaultPermission"]; ok {
 		var v string
-		if err := json.Unmarshal(raw, &v); err != nil || !ValidDefaultPermission(v) {
+		if err := json.Unmarshal(raw, &v); err != nil || !kernel.ValidDefaultPermission(v) {
 			fail(w, 400, "defaultPermission 必须是 read-only、workspace-write 或 full-access")
 			return
 		}
@@ -881,17 +881,17 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	unpinned := 0
-	var trimmed WorkspaceState
+	var trimmed kernel.WorkspaceState
 	if raw, ok := body["pinnedMax"]; ok {
 		var n int
 		if err := json.Unmarshal(raw, &n); err != nil {
 			fail(w, 400, "pinnedMax 必须是整数")
 			return
 		}
-		st.PinnedMax = ClampPinnedMax(n)
+		st.PinnedMax = kernel.ClampPinnedMax(n)
 		changed = true
 		wsState := s.store.LoadWorkspaces()
-		next, n := TrimPinnedToMax(wsState.Workspaces, st.PinnedMax)
+		next, n := kernel.TrimPinnedToMax(wsState.Workspaces, st.PinnedMax)
 		if n > 0 {
 			wsState.Workspaces = next
 			trimmed = wsState
@@ -904,7 +904,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "attentionReadLimit 必须是整数")
 			return
 		}
-		st.AttentionReadLimit = ClampAttentionReadLimit(*n)
+		st.AttentionReadLimit = kernel.ClampAttentionReadLimit(*n)
 		changed = true
 	}
 	if !changed {
@@ -949,14 +949,14 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	res, err := gitStatus(ctx, cwd)
+	res, err := kernel.GitStatus(ctx, cwd)
 	if err != nil {
 		fail(w, 500, "读取 Git 变更失败："+err.Error())
 		return
@@ -965,14 +965,14 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	res, err := gitFileDiff(ctx, cwd, r.URL.Query().Get("path"), r.URL.Query().Get("old"),
+	res, err := kernel.GitFileDiff(ctx, cwd, r.URL.Query().Get("path"), r.URL.Query().Get("old"),
 		r.URL.Query().Get("staged") == "1", r.URL.Query().Get("untracked") == "1")
 	if err != nil {
 		fail(w, 400, err.Error())
@@ -982,14 +982,14 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
-	res, err := gitBranches(ctx, cwd)
+	res, err := kernel.GitBranches(ctx, cwd)
 	if err != nil {
 		fail(w, 500, "读取 Git 分支失败："+err.Error())
 		return
@@ -998,7 +998,7 @@ func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := gitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
@@ -1020,7 +1020,7 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := gitCheckout(ctx, cwd, p.Branch)
+	res, err := kernel.GitCheckout(ctx, cwd, p.Branch)
 	if err != nil {
 		fail(w, 400, "切换分支失败："+err.Error())
 		return
@@ -1035,8 +1035,8 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	if cwd == "" {
 		cwd = s.store.DefaultCWD
 	}
-	cwd = NormalizePath(cwd, s.store.Home)
-	if !isDir(cwd) {
+	cwd = kernel.NormalizePath(cwd, s.store.Home)
+	if !kernel.IsDir(cwd) {
 		cwd = s.store.DefaultCWD
 	}
 	s.skillsMu.Lock()
@@ -1117,7 +1117,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "缺少 path")
 			return "", false
 		}
-		return NormalizePath(rawPath, s.store.Home), true
+		return kernel.NormalizePath(rawPath, s.store.Home), true
 	}
 	save := func() bool {
 		if err := s.store.SaveWorkspaces(st); err != nil {
@@ -1136,22 +1136,22 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !isDir(target) {
+		if !kernel.IsDir(target) {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：不是一个存在的目录"}})
 			return
 		}
 		found := false
 		for _, existing := range st.Workspaces {
-			if sameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
 				found = true
 			}
 		}
 		if !found {
-			st.Workspaces = append(st.Workspaces, Workspace{Path: target, AddedAt: time.Now().UnixMilli()})
+			st.Workspaces = append(st.Workspaces, kernel.Workspace{Path: target, AddedAt: time.Now().UnixMilli()})
 		}
 		hidden := st.Hidden[:0]
 		for _, h := range st.Hidden {
-			if !sameWorkspace(h, target, s.store.Home) {
+			if !kernel.SameWorkspace(h, target, s.store.Home) {
 				hidden = append(hidden, h)
 			}
 		}
@@ -1168,7 +1168,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		kept := st.Workspaces[:0]
 		for _, existing := range st.Workspaces {
-			if !sameWorkspace(existing.Path, target, s.store.Home) {
+			if !kernel.SameWorkspace(existing.Path, target, s.store.Home) {
 				kept = append(kept, existing)
 			}
 		}
@@ -1177,7 +1177,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		// sidebar groups sessions by the raw cwd reported by Codex, which can
 		// be /tmp while the picker hands us the canonical /private/tmp (and
 		// vice versa); storing only one form left the row visibly stuck.
-		alias := cleanAbs(str(body["path"]), s.store.Home)
+		alias := kernel.CleanAbs(str(body["path"]), s.store.Home)
 		for _, h := range []string{target, alias} {
 			if h == "" {
 				continue
@@ -1202,19 +1202,19 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !isDir(target) {
+		if !kernel.IsDir(target) {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：不是一个存在的目录"}})
 			return
 		}
 		max := s.store.LoadSettings().PinnedMax
 		count := 0
 		found := -1
-		var foundWS Workspace
+		var foundWS kernel.Workspace
 		for i, existing := range st.Workspaces {
 			if existing.Pinned {
 				count++
 			}
-			if found < 0 && sameWorkspace(existing.Path, target, s.store.Home) {
+			if found < 0 && kernel.SameWorkspace(existing.Path, target, s.store.Home) {
 				found = i
 				foundWS = existing
 			}
@@ -1246,11 +1246,11 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if addedAt == 0 {
 			addedAt = now
 		}
-		pinnedRest := make([]Workspace, 0, len(st.Workspaces))
-		unpinnedRest := make([]Workspace, 0, len(st.Workspaces))
-		var victimWS Workspace
+		pinnedRest := make([]kernel.Workspace, 0, len(st.Workspaces))
+		unpinnedRest := make([]kernel.Workspace, 0, len(st.Workspaces))
+		var victimWS kernel.Workspace
 		for i, existing := range st.Workspaces {
-			if sameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
 				continue
 			}
 			if i == victim && evicted == 1 {
@@ -1265,7 +1265,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 				unpinnedRest = append(unpinnedRest, existing)
 			}
 		}
-		st.Workspaces = append([]Workspace{{Path: target, AddedAt: addedAt, Pinned: true, PinnedAt: now}}, pinnedRest...)
+		st.Workspaces = append([]kernel.Workspace{{Path: target, AddedAt: addedAt, Pinned: true, PinnedAt: now}}, pinnedRest...)
 		if evicted == 1 {
 			st.Workspaces = append(st.Workspaces, victimWS)
 		}
@@ -1283,7 +1283,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		idx := -1
 		for i, existing := range st.Workspaces {
-			if sameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
 				idx = i
 				break
 			}
@@ -1303,7 +1303,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 				pinnedCount++
 			}
 		}
-		ordered := make([]Workspace, 0, len(st.Workspaces))
+		ordered := make([]kernel.Workspace, 0, len(st.Workspaces))
 		ordered = append(ordered, rest[:pinnedCount]...)
 		ordered = append(ordered, removed)
 		ordered = append(ordered, rest[pinnedCount:]...)
@@ -1321,13 +1321,13 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		used := make([]bool, len(st.Workspaces))
-		ordered := make([]Workspace, 0, len(st.Workspaces))
+		ordered := make([]kernel.Workspace, 0, len(st.Workspaces))
 		for _, p := range paths {
 			if p == "" {
 				continue
 			}
 			for i, existing := range st.Workspaces {
-				if used[i] || !sameWorkspace(existing.Path, p, s.store.Home) {
+				if used[i] || !kernel.SameWorkspace(existing.Path, p, s.store.Home) {
 					continue
 				}
 				used[i] = true
@@ -1340,7 +1340,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 				ordered = append(ordered, existing)
 			}
 		}
-		st.Workspaces = PartitionPinned(ordered)
+		st.Workspaces = kernel.PartitionPinned(ordered)
 		if !save() {
 			return
 		}
@@ -1603,12 +1603,12 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	cwd := ""
 	if c := str(body["cwd"]); c != "" {
-		cwd = NormalizePath(c, s.store.Home)
+		cwd = kernel.NormalizePath(c, s.store.Home)
 	} else {
 		wd, _ := os.Getwd()
 		cwd = wd
 	}
-	file := expandHome(raw, s.store.Home)
+	file := kernel.ExpandHome(raw, s.store.Home)
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(cwd, file)
 	}
@@ -1627,23 +1627,23 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	var command string
 	var args []string
 	if strings.HasPrefix(app, "browser-") {
-		entryInfo := OpenerInfo{Kind: "browser"}
-		if !openerCompatibleWithFile(entryInfo, file) {
+		entryInfo := kernel.OpenerInfo{Kind: "browser"}
+		if !kernel.OpenerCompatibleWithFile(entryInfo, file) {
 			fail(w, 400, "浏览器只能打开 HTML 文件")
 			return
 		}
-		entry, ok := findBrowser(app)
+		entry, ok := kernel.FindBrowser(app)
 		if !ok {
 			fail(w, 409, "该浏览器已不可用，请刷新页面后重试")
 			return
 		}
-		command, args, err = browserLaunch(entry, file)
+		command, args, err = kernel.BrowserLaunch(entry, file)
 		if err != nil {
 			fail(w, 409, err.Error())
 			return
 		}
 	} else if app != "" {
-		spec, ok := Openers[app]
+		spec, ok := kernel.Openers[app]
 		if !ok {
 			fail(w, 400, "不支持的应用："+app)
 			return
@@ -1690,11 +1690,11 @@ func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	cwd := ""
 	if c := str(body["cwd"]); c != "" {
-		cwd = NormalizePath(c, s.store.Home)
+		cwd = kernel.NormalizePath(c, s.store.Home)
 	} else {
 		cwd, _ = os.Getwd()
 	}
-	target := expandHome(raw, s.store.Home)
+	target := kernel.ExpandHome(raw, s.store.Home)
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(cwd, target)
 	}
@@ -1747,11 +1747,11 @@ func (s *Server) handleOpenPreference(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found := false
-	for _, opener := range AvailableOpeners() {
+	for _, opener := range kernel.AvailableOpeners() {
 		if opener.ID != id || !opener.Available {
 			continue
 		}
-		if openerCompatibleWithKind(opener, kind) {
+		if kernel.OpenerCompatibleWithKind(opener, kind) {
 			found = true
 			break
 		}
@@ -1781,11 +1781,11 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	cwd := ""
 	if c := str(body["cwd"]); c != "" {
-		cwd = NormalizePath(c, s.store.Home)
+		cwd = kernel.NormalizePath(c, s.store.Home)
 	} else {
 		cwd, _ = os.Getwd()
 	}
-	file := expandHome(raw, s.store.Home)
+	file := kernel.ExpandHome(raw, s.store.Home)
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(cwd, file)
 	}
@@ -1828,7 +1828,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 413, "请求体过大")
 		return
 	}
-	if _, ok := uploadExt[strings.ToLower(ct)]; !ok {
+	if _, ok := kernel.UploadExt[strings.ToLower(ct)]; !ok {
 		fail(w, 415, "只支持 PNG/JPEG/GIF/WebP 图片")
 		return
 	}
@@ -2110,8 +2110,8 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 func warmProcessCapabilities() {
-	warmBrowserCatalog()
-	warmLocalCapabilities()
+	kernel.WarmBrowserCatalog()
+	kernel.WarmLocalCapabilities()
 }
 
 func (s *Server) shutdown() {

@@ -46,9 +46,9 @@ func decodeChanges(t *testing.T, res *http.Response) (changes []threadChange, co
 	t.Helper()
 	defer res.Body.Close()
 	var body struct {
-		OK       bool          `json:"ok"`
+		OK       bool           `json:"ok"`
 		Changes  []threadChange `json:"changes"`
-		Complete bool          `json:"complete"`
+		Complete bool           `json:"complete"`
 	}
 	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 		t.Fatal(err)

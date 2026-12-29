@@ -38,13 +38,13 @@ func TestDiagReportsProcessAndClientStats(t *testing.T) {
 		t.Fatalf("diag status %d", res.StatusCode)
 	}
 	var body struct {
-		OK          bool   `json:"ok"`
-		CdxRSSBytes int64  `json:"cdxRssBytes"`
-		Goroutines  int    `json:"goroutines"`
-		UptimeMs    int64  `json:"uptimeMs"`
-		Threads     int    `json:"threads"`
+		OK          bool  `json:"ok"`
+		CdxRSSBytes int64 `json:"cdxRssBytes"`
+		Goroutines  int   `json:"goroutines"`
+		UptimeMs    int64 `json:"uptimeMs"`
+		Threads     int   `json:"threads"`
 		AppServer   struct {
-			PID      int   `json:"pid"`
+			PID      int    `json:"pid"`
 			RSSBytes *int64 `json:"rssBytes"`
 		} `json:"appServer"`
 	}

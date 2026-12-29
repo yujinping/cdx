@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-func openerCompatibleWithFile(opener OpenerInfo, file string) bool {
+func OpenerCompatibleWithFile(opener OpenerInfo, file string) bool {
 	ext := strings.ToLower(filepath.Ext(file))
 	html := ext == ".html" || ext == ".htm"
 	if opener.Kind == "browser" {
@@ -16,7 +16,7 @@ func openerCompatibleWithFile(opener OpenerInfo, file string) bool {
 	return true
 }
 
-func openerCompatibleWithKind(opener OpenerInfo, kind string) bool {
+func OpenerCompatibleWithKind(opener OpenerInfo, kind string) bool {
 	return kind == "html" || opener.Kind != "browser"
 }
 
@@ -25,11 +25,11 @@ type OpenPreferences struct {
 	Files string `json:"files,omitempty"`
 }
 
-func (s *Store) openPreferencesFile() string { return filepath.Join(s.StateDir, "openers.json") }
+func (s *Store) OpenPreferencesFile() string { return filepath.Join(s.StateDir, "openers.json") }
 
 func (s *Store) LoadOpenPreferences() OpenPreferences {
 	var p OpenPreferences
-	data, err := os.ReadFile(s.openPreferencesFile())
+	data, err := os.ReadFile(s.OpenPreferencesFile())
 	if err == nil {
 		_ = json.Unmarshal(data, &p)
 	}
@@ -53,5 +53,5 @@ func (s *Store) SaveOpenPreference(kind, id string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.openPreferencesFile(), data, 0o600)
+	return os.WriteFile(s.OpenPreferencesFile(), data, 0o600)
 }

@@ -4,99 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
-
-// CostPrice is CNY per million tokens for one billing period.
-type CostPrice struct {
-	Input       float64 `json:"input"`
-	CachedInput float64 `json:"cachedInput"`
-	Output      float64 `json:"output"`
-}
-
-type CostModelPrice struct {
-	Label   string    `json:"label"`
-	Peak    CostPrice `json:"peak"`
-	OffPeak CostPrice `json:"offPeak"`
-}
-
-type CostPricing struct {
-	Currency  string                    `json:"currency"`
-	Timezone  string                    `json:"timezone"`
-	PeakStart int                       `json:"peakStart"`
-	PeakEnd   int                       `json:"peakEnd"`
-	Models    map[string]CostModelPrice `json:"models"`
-	Source    string                    `json:"source"`
-	File      string                    `json:"file"`
-	Note      string                    `json:"note,omitempty"`
-}
-
-type costPricingOverride struct {
-	Currency  string                    `json:"currency"`
-	Timezone  string                    `json:"timezone"`
-	PeakStart *int                      `json:"peakStart"`
-	PeakEnd   *int                      `json:"peakEnd"`
-	Models    map[string]CostModelPrice `json:"models"`
-}
-
-// defaultCostPricing mirrors docs/codex-token-cost.md: Bailian Beijing
-// deepseek-v4.1-flash-1017, CNY per million tokens.
-func defaultCostPricing() CostPricing {
-	return CostPricing{
-		Currency:  "CNY",
-		Timezone:  "Asia/Shanghai",
-		PeakStart: 8,
-		PeakEnd:   22,
-		Models: map[string]CostModelPrice{
-			"deepseek-v4.1-flash-1017": {
-				Label:   "百炼 DeepSeek V4.1 Flash",
-				Peak:    CostPrice{Input: 2, CachedInput: 0.04, Output: 8},
-				OffPeak: CostPrice{Input: 1, CachedInput: 0.02, Output: 4},
-			},
-		},
-		Source: "builtin",
-	}
-}
-
-// LoadCostPricing merges ~/.codex-web/pricing.json over the built-in table.
-// A malformed file is ignored and reported through Note so the UI keeps working.
-func (s *Store) LoadCostPricing() CostPricing {
-	p := defaultCostPricing()
-	p.File = filepath.Join(s.StateDir, "pricing.json")
-	raw, err := os.ReadFile(p.File)
-	if err != nil {
-		return p
-	}
-	var ov costPricingOverride
-	if err := json.Unmarshal(raw, &ov); err != nil {
-		p.Note = "pricing.json 解析失败，已使用内置价格"
-		return p
-	}
-	if strings.TrimSpace(ov.Currency) != "" {
-		p.Currency = strings.TrimSpace(ov.Currency)
-	}
-	if strings.TrimSpace(ov.Timezone) != "" {
-		p.Timezone = strings.TrimSpace(ov.Timezone)
-	}
-	if ov.PeakStart != nil && *ov.PeakStart >= 0 && *ov.PeakStart <= 24 {
-		p.PeakStart = *ov.PeakStart
-	}
-	if ov.PeakEnd != nil && *ov.PeakEnd >= 0 && *ov.PeakEnd <= 24 {
-		p.PeakEnd = *ov.PeakEnd
-	}
-	for model, mp := range ov.Models {
-		if strings.TrimSpace(model) == "" {
-			continue
-		}
-		p.Models[model] = mp
-	}
-	p.Source = "override"
-	return p
-}
 
 // costConfigItem describes one recommended config key. Current uses nil when
 // the key is absent from the effective config.
@@ -178,16 +92,16 @@ func buildCostItems(cfg map[string]any) []costConfigItem {
 }
 
 type costConfigResponse struct {
-	OK              bool             `json:"ok"`
-	CodexHome       string           `json:"codexHome"`
-	ConfigPath      string           `json:"configPath"`
-	ConfigVersion   string           `json:"configVersion"`
-	Provider        string           `json:"provider"`
-	Model           string           `json:"model"`
-	Items           []costConfigItem `json:"items"`
-	Pricing         CostPricing      `json:"pricing"`
-	BackupsDir      string           `json:"backupsDir"`
-	ReloadsSessions bool             `json:"reloadsSessions"`
+	OK              bool               `json:"ok"`
+	CodexHome       string             `json:"codexHome"`
+	ConfigPath      string             `json:"configPath"`
+	ConfigVersion   string             `json:"configVersion"`
+	Provider        string             `json:"provider"`
+	Model           string             `json:"model"`
+	Items           []costConfigItem   `json:"items"`
+	Pricing         kernel.CostPricing `json:"pricing"`
+	BackupsDir      string             `json:"backupsDir"`
+	ReloadsSessions bool               `json:"reloadsSessions"`
 }
 
 func (s *Server) readCostConfig(ctx context.Context) (map[string]any, string, string, error) {

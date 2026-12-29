@@ -17,9 +17,9 @@ type threadChange struct {
 }
 
 type threadChangesResult struct {
-	OK       bool          `json:"ok"`
+	OK       bool           `json:"ok"`
 	Changes  []threadChange `json:"changes"`
-	Complete bool          `json:"complete"`
+	Complete bool           `json:"complete"`
 }
 
 const (

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +38,7 @@ func TestOpenTerminalUsesDirectoryOrFileParent(t *testing.T) {
 			}
 			var launched string
 			s := &Server{
-				store:            &Store{StateDir: filepath.Join(root, "state"), Home: root},
+				store:            &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
 				terminalLauncher: func(cwd string) error { launched = cwd; return nil },
 			}
 			rec := callOpenTerminal(t, s, map[string]any{"path": path})
@@ -66,7 +67,7 @@ func TestOpenTerminalRejectsMissingTargetWithoutLaunching(t *testing.T) {
 	root := t.TempDir()
 	called := false
 	s := &Server{
-		store:            &Store{StateDir: filepath.Join(root, "state"), Home: root},
+		store:            &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
 		terminalLauncher: func(string) error { called = true; return nil },
 	}
 	rec := callOpenTerminal(t, s, map[string]any{"path": filepath.Join(root, "missing")})
@@ -82,7 +83,7 @@ func TestOpenTerminalRejectsMissingTargetWithoutLaunching(t *testing.T) {
 func TestOpenTerminalReportsLauncherFailure(t *testing.T) {
 	root := t.TempDir()
 	s := &Server{
-		store:            &Store{StateDir: filepath.Join(root, "state"), Home: root},
+		store:            &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
 		terminalLauncher: func(string) error { return errors.New("no desktop terminal") },
 	}
 	rec := callOpenTerminal(t, s, map[string]any{"path": root})
@@ -101,7 +102,7 @@ func TestOpenTerminalRoute(t *testing.T) {
 	s := &Server{
 		cfg:              Config{Token: "test-token"},
 		port:             43210,
-		store:            &Store{StateDir: filepath.Join(root, "state"), Home: root},
+		store:            &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
 		terminalLauncher: func(cwd string) error { launched = cwd; return nil },
 	}
 	data, err := json.Marshal(map[string]any{"path": root})
@@ -141,7 +142,7 @@ func TestOpenTerminalRejectsUnsupportedTargetWithoutLaunching(t *testing.T) {
 	defer ln.Close()
 	called := false
 	s := &Server{
-		store:            &Store{StateDir: filepath.Join(root, "state"), Home: root},
+		store:            &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
 		terminalLauncher: func(string) error { called = true; return nil },
 	}
 	rec := callOpenTerminal(t, s, map[string]any{"path": socket})

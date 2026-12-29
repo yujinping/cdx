@@ -1,6 +1,7 @@
 package web
 
 import (
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,8 +20,8 @@ func (s *Server) handleFileView(w http.ResponseWriter, r *http.Request) {
 	if cwd == "" {
 		cwd = s.store.DefaultCWD
 	}
-	cwd = NormalizePath(cwd, s.store.Home)
-	if !isDir(cwd) {
+	cwd = kernel.NormalizePath(cwd, s.store.Home)
+	if !kernel.IsDir(cwd) {
 		fail(w, 400, "目录不存在")
 		return
 	}

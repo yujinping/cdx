@@ -1,6 +1,7 @@
 package web
 
 import (
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,7 +40,7 @@ func (s *Server) handleLocalImage(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少图片路径")
 		return
 	}
-	serveImageFile(w, r, NormalizePath(p, s.store.Home))
+	serveImageFile(w, r, kernel.NormalizePath(p, s.store.Home))
 }
 
 func imagePath(raw string) string {

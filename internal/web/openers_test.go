@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"github.com/yujinping/cdx/internal/kernel"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -10,15 +11,15 @@ import (
 
 func TestBootstrapAndPreferenceWritesReuseWarmCapabilities(t *testing.T) {
 	_, ts, _ := newServer(t)
-	resetBrowserCatalogCacheForTest()
-	t.Cleanup(resetBrowserCatalogCacheForTest)
-	resetLocalCapabilitiesForTest()
-	t.Cleanup(resetLocalCapabilitiesForTest)
+	kernel.ResetBrowserCatalogCacheForTest()
+	t.Cleanup(kernel.ResetBrowserCatalogCacheForTest)
+	kernel.ResetLocalCapabilitiesForTest()
+	t.Cleanup(kernel.ResetLocalCapabilitiesForTest)
 
 	browserCalls := 0
-	oldProbe := browserProbeFor
-	browserProbeFor = func() browserProbe {
-		return browserProbe{
+	oldProbe := kernel.BrowserProbeFor
+	kernel.BrowserProbeFor = func() kernel.BrowserProbe {
+		return kernel.BrowserProbe{
 			Goos: "darwin",
 			Run: func(context.Context, string, ...string) ([]byte, error) {
 				browserCalls++
@@ -27,18 +28,18 @@ func TestBootstrapAndPreferenceWritesReuseWarmCapabilities(t *testing.T) {
 			Exists: func(string) bool { return false },
 		}
 	}
-	t.Cleanup(func() { browserProbeFor = oldProbe })
+	t.Cleanup(func() { kernel.BrowserProbeFor = oldProbe })
 
 	lookCalls := map[string]int{}
-	oldLookPath := lookPath
-	lookPath = func(name string) (string, error) {
+	oldLookPath := kernel.LookPath
+	kernel.LookPath = func(name string) (string, error) {
 		lookCalls[name]++
 		if name == "code" {
 			return "/fake/code", nil
 		}
 		return "", errors.New("not found")
 	}
-	t.Cleanup(func() { lookPath = oldLookPath })
+	t.Cleanup(func() { kernel.LookPath = oldLookPath })
 	t.Setenv("CODEX_WEB_EDITOR", "")
 
 	warmProcessCapabilities()
@@ -71,38 +72,38 @@ func TestBootstrapAndPreferenceWritesReuseWarmCapabilities(t *testing.T) {
 }
 
 func TestDetectEditorAndAvailableOpenersShareCachedProbe(t *testing.T) {
-	resetBrowserCatalogCacheForTest()
-	t.Cleanup(resetBrowserCatalogCacheForTest)
-	resetLocalCapabilitiesForTest()
-	t.Cleanup(resetLocalCapabilitiesForTest)
+	kernel.ResetBrowserCatalogCacheForTest()
+	t.Cleanup(kernel.ResetBrowserCatalogCacheForTest)
+	kernel.ResetLocalCapabilitiesForTest()
+	t.Cleanup(kernel.ResetLocalCapabilitiesForTest)
 
-	oldLookPath := lookPath
+	oldLookPath := kernel.LookPath
 	calls := map[string]int{}
-	lookPath = func(name string) (string, error) {
+	kernel.LookPath = func(name string) (string, error) {
 		calls[name]++
 		if name == "code" {
 			return "/fake/code", nil
 		}
 		return "", errors.New("not found")
 	}
-	t.Cleanup(func() { lookPath = oldLookPath })
+	t.Cleanup(func() { kernel.LookPath = oldLookPath })
 
-	oldProbe := browserProbeFor
-	browserProbeFor = func() browserProbe { return browserProbe{Goos: "plan9"} }
-	t.Cleanup(func() { browserProbeFor = oldProbe })
+	oldProbe := kernel.BrowserProbeFor
+	kernel.BrowserProbeFor = func() kernel.BrowserProbe { return kernel.BrowserProbe{Goos: "plan9"} }
+	t.Cleanup(func() { kernel.BrowserProbeFor = oldProbe })
 	t.Setenv("CODEX_WEB_EDITOR", "")
 
-	if got := DetectEditor(); got != "code" {
-		t.Fatalf("DetectEditor = %q, want code", got)
+	if got := kernel.DetectEditor(); got != "code" {
+		t.Fatalf("kernel.DetectEditor = %q, want code", got)
 	}
 	for i := 0; i < 3; i++ {
-		if got := DetectEditor(); got != "code" {
-			t.Fatalf("cached DetectEditor = %q", got)
+		if got := kernel.DetectEditor(); got != "code" {
+			t.Fatalf("cached kernel.DetectEditor = %q", got)
 		}
-		if got := DefaultOpener(); got != "code" {
-			t.Fatalf("DefaultOpener = %q", got)
+		if got := kernel.DefaultOpener(); got != "code" {
+			t.Fatalf("kernel.DefaultOpener = %q", got)
 		}
-		openers := AvailableOpeners()
+		openers := kernel.AvailableOpeners()
 		found := false
 		for _, opener := range openers {
 			if opener.ID == "code" {
@@ -121,20 +122,20 @@ func TestDetectEditorAndAvailableOpenersShareCachedProbe(t *testing.T) {
 }
 
 func TestEditorCapabilityCachesMiss(t *testing.T) {
-	resetLocalCapabilitiesForTest()
-	t.Cleanup(resetLocalCapabilitiesForTest)
-	oldLookPath := lookPath
+	kernel.ResetLocalCapabilitiesForTest()
+	t.Cleanup(kernel.ResetLocalCapabilitiesForTest)
+	oldLookPath := kernel.LookPath
 	calls := map[string]int{}
-	lookPath = func(name string) (string, error) {
+	kernel.LookPath = func(name string) (string, error) {
 		calls[name]++
 		return "", errors.New("not found")
 	}
-	t.Cleanup(func() { lookPath = oldLookPath })
+	t.Cleanup(func() { kernel.LookPath = oldLookPath })
 	t.Setenv("CODEX_WEB_EDITOR", "")
 
 	for i := 0; i < 3; i++ {
-		if got := DetectEditor(); got != "" {
-			t.Fatalf("DetectEditor = %q", got)
+		if got := kernel.DetectEditor(); got != "" {
+			t.Fatalf("kernel.DetectEditor = %q", got)
 		}
 	}
 	for _, name := range []string{"zed", "code", "cursor"} {
@@ -145,22 +146,22 @@ func TestEditorCapabilityCachesMiss(t *testing.T) {
 }
 
 func TestNormalizeBrowsersDefaultFirstAndFallback(t *testing.T) {
-	got := normalizeBrowsers([]browserEntry{
+	got := kernel.NormalizeBrowsers([]kernel.BrowserEntry{
 		{ID: "browser-b", Label: "Beta"},
 		{ID: "browser-a", Label: "Alpha", Default: true},
 		{ID: "browser-b", Label: "Duplicate"},
 	})
 	if len(got) != 2 || got[0].ID != "browser-a" || !got[0].Default {
-		t.Fatalf("normalizeBrowsers = %#v", got)
+		t.Fatalf("kernel.NormalizeBrowsers = %#v", got)
 	}
-	fallback := normalizeBrowsers(nil)
+	fallback := kernel.NormalizeBrowsers(nil)
 	if len(fallback) != 1 || fallback[0].ID != "browser-default" || !fallback[0].Fallback {
 		t.Fatalf("fallback = %#v", fallback)
 	}
 }
 
 func TestOpenPreferencesPersistByKind(t *testing.T) {
-	st := NewStore(t.TempDir(), t.TempDir(), "")
+	st := kernel.NewStore(t.TempDir(), t.TempDir(), "")
 	if err := st.SaveOpenPreference("html", "browser-one"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,17 +172,17 @@ func TestOpenPreferencesPersistByKind(t *testing.T) {
 	if p.HTML != "browser-one" || p.Files != "code" {
 		t.Fatalf("preferences = %#v", p)
 	}
-	if _, err := filepath.Abs(st.openPreferencesFile()); err != nil || st.LoadOpenPreferences().HTML == "" {
+	if _, err := filepath.Abs(st.OpenPreferencesFile()); err != nil || st.LoadOpenPreferences().HTML == "" {
 		t.Fatal("preference file should be readable")
 	}
 }
 
 func TestBrowserIsOnlyCompatibleWithHTML(t *testing.T) {
-	entry := OpenerInfo{ID: "browser-one", Kind: "browser", Available: true}
-	if !openerCompatibleWithFile(entry, "/w/a.HTML") || !openerCompatibleWithFile(entry, "/w/a.htm") {
+	entry := kernel.OpenerInfo{ID: "browser-one", Kind: "browser", Available: true}
+	if !kernel.OpenerCompatibleWithFile(entry, "/w/a.HTML") || !kernel.OpenerCompatibleWithFile(entry, "/w/a.htm") {
 		t.Fatal("browser should support HTML")
 	}
-	if openerCompatibleWithFile(entry, "/w/a.js") {
+	if kernel.OpenerCompatibleWithFile(entry, "/w/a.js") {
 		t.Fatal("browser must not open a non-HTML file")
 	}
 }

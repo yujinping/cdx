@@ -1,9 +1,8 @@
-package web
+package kernel
 
 import (
 	"context"
 	"errors"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,13 +101,13 @@ func TestParseNumstat(t *testing.T) {
 
 func TestSafeWorkspaceRel(t *testing.T) {
 	root := t.TempDir()
-	if _, err := safeWorkspaceRel(root, "../escape"); err == nil {
+	if _, err := SafeWorkspaceRel(root, "../escape"); err == nil {
 		t.Fatal("expected traversal error")
 	}
-	if _, err := safeWorkspaceRel(root, "/etc/passwd"); err == nil {
+	if _, err := SafeWorkspaceRel(root, "/etc/passwd"); err == nil {
 		t.Fatal("expected absolute path error")
 	}
-	got, err := safeWorkspaceRel(root, "sub/a.txt")
+	got, err := SafeWorkspaceRel(root, "sub/a.txt")
 	if err != nil || got != "sub/a.txt" {
 		t.Fatalf("got %q err %v", got, err)
 	}
@@ -123,7 +122,7 @@ func TestGitStatusAndDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	res, err := gitStatus(ctx, dir)
+	res, err := GitStatus(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,21 +142,21 @@ func TestGitStatusAndDiff(t *testing.T) {
 		t.Fatalf("new.txt = %#v", f)
 	}
 
-	d, err := gitFileDiff(ctx, dir, "a.txt", "", false, false)
+	d, err := GitFileDiff(ctx, dir, "a.txt", "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := d["diff"].(string); !strings.Contains(diff, "+three") {
 		t.Fatalf("diff = %q", diff)
 	}
-	d, err = gitFileDiff(ctx, dir, "new.txt", "", false, true)
+	d, err = GitFileDiff(ctx, dir, "new.txt", "", false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := d["diff"].(string); !strings.Contains(diff, "+fresh") || !strings.Contains(diff, "new file mode") {
 		t.Fatalf("untracked diff = %q", diff)
 	}
-	if _, err := gitFileDiff(ctx, dir, "../etc/passwd", "", false, false); err == nil {
+	if _, err := GitFileDiff(ctx, dir, "../etc/passwd", "", false, false); err == nil {
 		t.Fatal("expected traversal rejection")
 	}
 }
@@ -168,7 +167,7 @@ func TestGitRenameDiff(t *testing.T) {
 	if _, stderr, code, err := runGit(ctx, dir, "mv", "a.txt", "b.txt"); err != nil || code != 0 {
 		t.Fatalf("git mv: %s %v", stderr, err)
 	}
-	res, err := gitStatus(ctx, dir)
+	res, err := GitStatus(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +184,7 @@ func TestGitRenameDiff(t *testing.T) {
 	if counts, _ := res["counts"].(map[string]int); counts["staged"] != 1 {
 		t.Fatalf("counts = %#v", res["counts"])
 	}
-	d, err := gitFileDiff(ctx, dir, "b.txt", "a.txt", true, false)
+	d, err := GitFileDiff(ctx, dir, "b.txt", "a.txt", true, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +200,7 @@ func TestGitStatusSubdirWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "b.txt"), []byte("hello\nworld\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := gitStatus(context.Background(), sub)
+	res, err := GitStatus(context.Background(), sub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,59 +208,12 @@ func TestGitStatusSubdirWorkspace(t *testing.T) {
 	if len(files) != 1 || files[0].Path != "b.txt" {
 		t.Fatalf("files = %#v", files)
 	}
-	d, err := gitFileDiff(context.Background(), sub, "b.txt", "", false, false)
+	d, err := GitFileDiff(context.Background(), sub, "b.txt", "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if diff := d["diff"].(string); !strings.Contains(diff, "+world") {
 		t.Fatalf("diff = %q", diff)
-	}
-}
-
-func TestGitEndpoints(t *testing.T) {
-	_, ts, _ := newServer(t)
-	dir := gitTestRepo(t)
-	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\ntwo\nthree\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	q := url.Values{"cwd": {dir}}
-	res := request(t, ts, "GET", "/api/git/status?"+q.Encode(), nil, nil)
-	if res.StatusCode != 200 {
-		t.Fatalf("status endpoint %d", res.StatusCode)
-	}
-	b := decode(t, res)
-	if b["ok"] != true || b["repo"] != true {
-		t.Fatalf("payload = %#v", b)
-	}
-
-	q = url.Values{"cwd": {dir}, "path": {"a.txt"}}
-	res = request(t, ts, "GET", "/api/git/diff?"+q.Encode(), nil, nil)
-	if res.StatusCode != 200 {
-		t.Fatalf("diff endpoint %d", res.StatusCode)
-	}
-	d := decode(t, res)
-	if !strings.Contains(d["diff"].(string), "+three") {
-		t.Fatalf("diff payload = %#v", d)
-	}
-
-	res = request(t, ts, "GET", "/api/git/branches?"+q.Encode(), nil, nil)
-	if res.StatusCode != 200 {
-		t.Fatalf("branches endpoint %d", res.StatusCode)
-	}
-	b = decode(t, res)
-	if b["ok"] != true || b["repo"] != true {
-		t.Fatalf("branches payload = %#v", b)
-	}
-	res = request(t, ts, "POST", "/api/git/checkout?"+q.Encode(), map[string]any{"branch": "--help"}, nil)
-	if res.StatusCode != 400 {
-		t.Fatalf("invalid checkout status = %d", res.StatusCode)
-	}
-
-	notRepo := t.TempDir()
-	res = request(t, ts, "GET", "/api/git/status?"+url.Values{"cwd": {notRepo}}.Encode(), nil, nil)
-	b = decode(t, res)
-	if b["ok"] != true || b["repo"] != false {
-		t.Fatalf("non-repo payload = %#v", b)
 	}
 }
 
@@ -278,7 +230,7 @@ func TestGitBranchesAndCheckout(t *testing.T) {
 	}
 	run("branch", "feature")
 
-	res, err := gitBranches(context.Background(), dir)
+	res, err := GitBranches(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,14 +253,14 @@ func TestGitBranchesAndCheckout(t *testing.T) {
 		t.Fatalf("branches = %v", names)
 	}
 
-	out, err := gitCheckout(context.Background(), dir, "feature")
+	out, err := GitCheckout(context.Background(), dir, "feature")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out["branch"] != "feature" {
 		t.Fatalf("checkout = %#v", out)
 	}
-	status, err := gitStatus(context.Background(), dir)
+	status, err := GitStatus(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,16 +268,16 @@ func TestGitBranchesAndCheckout(t *testing.T) {
 		t.Fatalf("status branch = %#v", status["branch"])
 	}
 
-	if _, err := gitCheckout(context.Background(), dir, "--help"); err == nil {
+	if _, err := GitCheckout(context.Background(), dir, "--help"); err == nil {
 		t.Fatal("expected invalid branch error")
 	}
 
 	notRepo := t.TempDir()
-	res, err = gitBranches(context.Background(), notRepo)
+	res, err = GitBranches(context.Background(), notRepo)
 	if err != nil || res["repo"] != false {
 		t.Fatalf("non-repo branches = %#v err=%v", res, err)
 	}
-	if _, err := gitCheckout(context.Background(), notRepo, "main"); !errors.Is(err, errNotGitRepo) {
+	if _, err := GitCheckout(context.Background(), notRepo, "main"); !errors.Is(err, ErrNotGitRepo) {
 		t.Fatalf("non-repo checkout err = %v", err)
 	}
 }

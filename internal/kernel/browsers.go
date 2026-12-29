@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-type browserEntry struct {
+type BrowserEntry struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Default     bool   `json:"defaultBrowser,omitempty"`
@@ -47,20 +47,20 @@ var knownMacBrowserBrands = map[string]string{
 	"com.vivaldi.vivaldi":                 "vivaldi",
 }
 
-type browserProbe struct {
+type BrowserProbe struct {
 	Goos   string
 	Run    func(context.Context, string, ...string) ([]byte, error)
 	Exists func(string) bool
 	Home   string
 }
 
-var browserProbeFor = systemBrowserProbe
-var browserLaunch = launchBrowserEntry
+var BrowserProbeFor = systemBrowserProbe
+var BrowserLaunch = launchBrowserEntry
 
 var (
 	browserCatalogMu     sync.Mutex
 	browserCatalogLoaded bool
-	browserCatalog       []browserEntry
+	browserCatalog       []BrowserEntry
 )
 
 func browserID(key string) string {
@@ -68,9 +68,9 @@ func browserID(key string) string {
 	return "browser-" + hex.EncodeToString(sum[:6])
 }
 
-func systemBrowserProbe() browserProbe {
+func systemBrowserProbe() BrowserProbe {
 	home, _ := os.UserHomeDir()
-	return browserProbe{
+	return BrowserProbe{
 		Goos: runtime.GOOS,
 		Run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
@@ -81,44 +81,44 @@ func systemBrowserProbe() browserProbe {
 	}
 }
 
-func discoverBrowsers() []browserEntry {
+func DiscoverBrowsers() []BrowserEntry {
 	browserCatalogMu.Lock()
 	defer browserCatalogMu.Unlock()
 	if !browserCatalogLoaded {
 		browserCatalog = discoverBrowsersUncached()
 		browserCatalogLoaded = true
 	}
-	return append([]browserEntry(nil), browserCatalog...)
+	return append([]BrowserEntry(nil), browserCatalog...)
 }
 
-func discoverBrowsersUncached() []browserEntry {
+func discoverBrowsersUncached() []BrowserEntry {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	probe := browserProbeFor()
-	var entries []browserEntry
+	probe := BrowserProbeFor()
+	var entries []BrowserEntry
 	switch probe.Goos {
 	case "darwin":
 		entries = discoverMacBrowsers(ctx, probe, macDefaultBrowserID(ctx, probe))
 	case "linux":
 		entries = discoverLinuxBrowsers(ctx, probe)
 	}
-	return normalizeBrowsers(entries)
+	return NormalizeBrowsers(entries)
 }
 
-func warmBrowserCatalog() {
-	discoverBrowsers()
+func WarmBrowserCatalog() {
+	DiscoverBrowsers()
 }
 
-func resetBrowserCatalogCacheForTest() {
+func ResetBrowserCatalogCacheForTest() {
 	browserCatalogMu.Lock()
 	browserCatalogLoaded = false
 	browserCatalog = nil
 	browserCatalogMu.Unlock()
 }
 
-func normalizeBrowsers(entries []browserEntry) []browserEntry {
+func NormalizeBrowsers(entries []BrowserEntry) []BrowserEntry {
 	seen := map[string]bool{}
-	out := make([]browserEntry, 0, len(entries))
+	out := make([]BrowserEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.ID == "" || seen[e.ID] {
 			continue
@@ -133,12 +133,12 @@ func normalizeBrowsers(entries []browserEntry) []browserEntry {
 		return strings.ToLower(out[i].Label) < strings.ToLower(out[j].Label)
 	})
 	if len(out) == 0 {
-		out = []browserEntry{{ID: "browser-default", Label: "默认浏览器", Default: true, Fallback: true}}
+		out = []BrowserEntry{{ID: "browser-default", Label: "默认浏览器", Default: true, Fallback: true}}
 	}
 	return out
 }
 
-func discoverMacBrowsers(ctx context.Context, probe browserProbe, defaultID string) []browserEntry {
+func discoverMacBrowsers(ctx context.Context, probe BrowserProbe, defaultID string) []BrowserEntry {
 	if defaultID == "" {
 		return nil
 	}
@@ -157,7 +157,7 @@ func discoverMacBrowsers(ctx context.Context, probe browserProbe, defaultID stri
 	if found, err := probe.Run(ctx, "mdfind", "kMDItemCFBundleIdentifier == '"+defaultID+"'c"); err == nil {
 		addPaths(found)
 	}
-	var out []browserEntry
+	var out []BrowserEntry
 	for _, path := range paths {
 		if !probe.Exists(filepath.Join(path, "Contents", "Info.plist")) {
 			continue
@@ -197,7 +197,7 @@ func discoverMacBrowsers(ctx context.Context, probe browserProbe, defaultID stri
 		if iconName != "" {
 			icon = filepath.Join(path, "Contents", "Resources", iconName)
 		}
-		out = append(out, browserEntry{ID: browserID(bundle), Label: label, Default: isDefault, BundleID: bundle, IconSource: icon, Brand: brand})
+		out = append(out, BrowserEntry{ID: browserID(bundle), Label: label, Default: isDefault, BundleID: bundle, IconSource: icon, Brand: brand})
 	}
 	return out
 }
@@ -275,7 +275,7 @@ func plistHandlesHTML(info map[string]any) bool {
 	return false
 }
 
-func macDefaultBrowserID(ctx context.Context, probe browserProbe) string {
+func macDefaultBrowserID(ctx context.Context, probe BrowserProbe) string {
 	plist, err := probe.Run(ctx, "defaults", "export", "com.apple.LaunchServices/com.apple.launchservices.secure", "-")
 	if err != nil || len(plist) == 0 {
 		return ""
@@ -388,7 +388,7 @@ func findLinuxIconFile(icon, home string, exists func(string) bool) string {
 	return ""
 }
 
-func discoverLinuxBrowsers(ctx context.Context, probe browserProbe) []browserEntry {
+func discoverLinuxBrowsers(ctx context.Context, probe BrowserProbe) []BrowserEntry {
 	defaultRaw, _ := probe.Run(ctx, "xdg-mime", "query", "default", "text/html")
 	defaultName := strings.TrimSpace(string(defaultRaw))
 	if defaultName == "" {
@@ -404,11 +404,11 @@ func discoverLinuxBrowsers(ctx context.Context, probe browserProbe) []browserEnt
 		iconSource = findLinuxIconFile(icon, probe.Home, probe.Exists)
 	}
 	brand := browserBrandFor("", path, label)
-	return []browserEntry{{ID: browserID(path), Label: label, Default: true, DesktopFile: path, IconSource: iconSource, Brand: brand}}
+	return []BrowserEntry{{ID: browserID(path), Label: label, Default: true, DesktopFile: path, IconSource: iconSource, Brand: brand}}
 }
 
 func browserCatalogEntries() []OpenerInfo {
-	browsers := discoverBrowsers()
+	browsers := DiscoverBrowsers()
 	out := make([]OpenerInfo, 0, len(browsers))
 	for _, b := range browsers {
 		out = append(out, OpenerInfo{ID: b.ID, Label: b.Label, Available: true, Kind: "browser", DefaultBrowser: b.Default})
@@ -416,16 +416,16 @@ func browserCatalogEntries() []OpenerInfo {
 	return out
 }
 
-func findBrowser(id string) (browserEntry, bool) {
-	for _, b := range discoverBrowsers() {
+func FindBrowser(id string) (BrowserEntry, bool) {
+	for _, b := range DiscoverBrowsers() {
 		if b.ID == id {
 			return b, true
 		}
 	}
-	return browserEntry{}, false
+	return BrowserEntry{}, false
 }
 
-func launchBrowserEntry(entry browserEntry, file string) (string, []string, error) {
+func launchBrowserEntry(entry BrowserEntry, file string) (string, []string, error) {
 	if entry.Fallback {
 		if runtime.GOOS == "linux" {
 			return "xdg-open", []string{file}, nil

@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"bytes"
@@ -52,7 +52,7 @@ func (s *Store) ensureDir() {
 
 // ---------------------------------------------------------------- paths
 
-func expandHome(p, home string) string {
+func ExpandHome(p, home string) string {
 	s := strings.TrimSpace(p)
 	if s == "" {
 		return home
@@ -69,9 +69,9 @@ func expandHome(p, home string) string {
 // NormalizePath prefers the real path so symlinked / trailing-slash spellings
 // do not create duplicate workspaces.
 func NormalizePath(p, home string) string {
-	abs, err := filepath.Abs(expandHome(p, home))
+	abs, err := filepath.Abs(ExpandHome(p, home))
 	if err != nil {
-		abs = expandHome(p, home)
+		abs = ExpandHome(p, home)
 	}
 	if real, err := filepath.EvalSymlinks(abs); err == nil {
 		return real
@@ -79,26 +79,26 @@ func NormalizePath(p, home string) string {
 	return abs
 }
 
-// cleanAbs expands ~, makes p absolute and cleans it without resolving
+// CleanAbs expands ~, makes p absolute and cleans it without resolving
 // symlinks, so a path typed into the UI can be compared with the canonical
 // form that stores use.
-func cleanAbs(p, home string) string {
-	abs, err := filepath.Abs(expandHome(p, home))
+func CleanAbs(p, home string) string {
+	abs, err := filepath.Abs(ExpandHome(p, home))
 	if err != nil {
-		abs = expandHome(p, home)
+		abs = ExpandHome(p, home)
 	}
 	return filepath.Clean(abs)
 }
 
 // canonicalDir resolves symlinks (e.g. /tmp -> /private/tmp on macOS) and
-// falls back to cleanAbs when the target does not exist yet.
+// falls back to CleanAbs when the target does not exist yet.
 func canonicalDir(p, home string) string {
 	return NormalizePath(p, home)
 }
 
-// sameWorkspace reports whether a and b denote the same directory, treating
+// SameWorkspace reports whether a and b denote the same directory, treating
 // the symlinked and canonical spellings as equal.
-func sameWorkspace(a, b, home string) bool {
+func SameWorkspace(a, b, home string) bool {
 	if a == b {
 		return true
 	}
@@ -109,7 +109,7 @@ func sameWorkspace(a, b, home string) bool {
 	return filepath.Clean(ca) == filepath.Clean(cb)
 }
 
-func isDir(p string) bool {
+func IsDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
 }
@@ -264,7 +264,7 @@ func (s *Store) WorkspaceViews(st WorkspaceState) ([]WorkspaceView, []string) {
 		out = append(out, WorkspaceView{
 			Path:     w.Path,
 			AddedAt:  w.AddedAt,
-			Exists:   isDir(w.Path),
+			Exists:   IsDir(w.Path),
 			Pinned:   w.Pinned,
 			PinnedAt: w.PinnedAt,
 		})
@@ -458,7 +458,7 @@ func (s *Store) AuditTail(limit int) []map[string]any {
 
 // ---------------------------------------------------------------- uploads
 
-var uploadExt = map[string]string{
+var UploadExt = map[string]string{
 	"image/png":  "png",
 	"image/jpeg": "jpg",
 	"image/gif":  "gif",
@@ -467,7 +467,7 @@ var uploadExt = map[string]string{
 
 func (s *Store) SaveUpload(data []byte, contentType string) (name, path string, err error) {
 	ct := strings.TrimSpace(strings.Split(contentType, ";")[0])
-	ext, ok := uploadExt[strings.ToLower(ct)]
+	ext, ok := UploadExt[strings.ToLower(ct)]
 	if !ok {
 		return "", "", errors.New("只支持 PNG/JPEG/GIF/WebP 图片")
 	}
@@ -592,7 +592,7 @@ func (s *Store) ListFiles(ctx context.Context, rawCwd, query string) (map[string
 	if rawCwd == "" {
 		root = NormalizePath(s.DefaultCWD, s.Home)
 	}
-	if !isDir(root) {
+	if !IsDir(root) {
 		return nil, errors.New("目录不存在")
 	}
 	all, err := s.fileIndex(ctx, root)
@@ -735,7 +735,7 @@ func walkFiles(ctx context.Context, root, dir string, depth int, out *[]string, 
 	}
 }
 
-var lookPath = exec.LookPath
+var LookPath = exec.LookPath
 
 type localCapabilitySnapshot struct {
 	editor string
@@ -769,7 +769,7 @@ func probeLocalCapabilities() localCapabilitySnapshot {
 }
 
 func lookPathOK(name string) bool {
-	_, err := lookPath(name)
+	_, err := LookPath(name)
 	return err == nil
 }
 
@@ -783,11 +783,11 @@ func localCapabilitiesSnapshot() localCapabilitySnapshot {
 	return localCapabilities
 }
 
-func warmLocalCapabilities() {
+func WarmLocalCapabilities() {
 	localCapabilitiesSnapshot()
 }
 
-func resetLocalCapabilitiesForTest() {
+func ResetLocalCapabilitiesForTest() {
 	localCapabilitiesMu.Lock()
 	localCapabilitiesLoaded = false
 	localCapabilities = localCapabilitySnapshot{}

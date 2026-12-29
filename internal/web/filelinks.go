@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/yujinping/cdx/internal/kernel"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 
 const (
 	maxFileLinkCandidates = 200
-	maxFileLinkPathBytes   = 4096
+	maxFileLinkPathBytes  = 4096
 )
 
 type fileLinkCandidate struct {
@@ -48,8 +49,8 @@ func (s *Server) handleFileLinksResolve(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, "候选路径无效")
 		return
 	}
-	cwd := NormalizePath(req.Cwd, s.store.Home)
-	if !isDir(cwd) {
+	cwd := kernel.NormalizePath(req.Cwd, s.store.Home)
+	if !kernel.IsDir(cwd) {
 		fail(w, http.StatusBadRequest, "目录不存在")
 		return
 	}

@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"bytes"
@@ -28,7 +28,7 @@ const (
 	gitBinaryProbe     = 8000
 )
 
-var errNotGitRepo = errors.New("当前工作区不是 Git 仓库")
+var ErrNotGitRepo = errors.New("当前工作区不是 Git 仓库")
 
 type gitFile struct {
 	Path       string `json:"path"`
@@ -98,7 +98,7 @@ func runGit(ctx context.Context, dir string, args ...string) (stdout []byte, std
 	return raw, strings.TrimSpace(errBuf.String()), code, err
 }
 
-func gitError(stderr string, err error) error {
+func GitError(stderr string, err error) error {
 	if stderr != "" {
 		return errors.New(stderr)
 	}
@@ -109,7 +109,7 @@ func gitError(stderr string, err error) error {
 }
 
 // detectGitRepo resolves the repository containing root. It returns
-// errNotGitRepo when root is not tracked by any repository.
+// ErrNotGitRepo when root is not tracked by any repository.
 func detectGitRepo(ctx context.Context, root string) (*gitRepoInfo, error) {
 	out, stderr, code, err := runGit(ctx, root, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -119,13 +119,13 @@ func detectGitRepo(ctx context.Context, root string) (*gitRepoInfo, error) {
 		// 128 also covers real problems (dubious ownership, unreadable .git);
 		// only the explicit message means "this is simply not a repository".
 		if strings.Contains(stderr, "not a git repository") {
-			return nil, errNotGitRepo
+			return nil, ErrNotGitRepo
 		}
-		return nil, gitError(stderr, nil)
+		return nil, GitError(stderr, nil)
 	}
 	top := strings.TrimSpace(string(out))
 	if top == "" {
-		return nil, errNotGitRepo
+		return nil, ErrNotGitRepo
 	}
 	// macOS temp dirs (and many workspaces) live behind /var -> /private/var
 	// symlinks; resolve both sides before computing the workspace prefix.
@@ -343,10 +343,10 @@ func countUntracked(path string) (add int, binary bool, read int) {
 	return add, false, read
 }
 
-// gitStatus is the payload for GET /api/git/status.
-func gitStatus(ctx context.Context, root string) (map[string]any, error) {
+// GitStatus is the payload for GET /api/git/status.
+func GitStatus(ctx context.Context, root string) (map[string]any, error) {
 	info, err := detectGitRepo(ctx, root)
-	if errors.Is(err, errNotGitRepo) {
+	if errors.Is(err, ErrNotGitRepo) {
 		return map[string]any{"ok": true, "repo": false, "cwd": root, "files": []gitFile{}}, nil
 	}
 	if err != nil {
@@ -357,7 +357,7 @@ func gitStatus(ctx context.Context, root string) (map[string]any, error) {
 		return nil, runErr
 	}
 	if code != 0 {
-		return nil, gitError(stderr, nil)
+		return nil, GitError(stderr, nil)
 	}
 	files := parsePorcelainV2(info, out)
 
@@ -439,11 +439,11 @@ func gitStatus(ctx context.Context, root string) (map[string]any, error) {
 	}, nil
 }
 
-// gitBranches lists local branches for the composer branch picker. A workspace
+// GitBranches lists local branches for the composer branch picker. A workspace
 // outside a repository returns repo=false instead of an error.
-func gitBranches(ctx context.Context, root string) (map[string]any, error) {
+func GitBranches(ctx context.Context, root string) (map[string]any, error) {
 	info, err := detectGitRepo(ctx, root)
-	if errors.Is(err, errNotGitRepo) {
+	if errors.Is(err, ErrNotGitRepo) {
 		return map[string]any{"ok": true, "repo": false, "cwd": root, "branches": []gitBranchInfo{}}, nil
 	}
 	if err != nil {
@@ -455,7 +455,7 @@ func gitBranches(ctx context.Context, root string) (map[string]any, error) {
 		return nil, runErr
 	}
 	if code != 0 {
-		return nil, gitError(stderr, nil)
+		return nil, GitError(stderr, nil)
 	}
 	branches := []gitBranchInfo{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -484,12 +484,12 @@ func gitBranches(ctx context.Context, root string) (map[string]any, error) {
 	}, nil
 }
 
-// gitCheckout switches the repository to an existing local branch. The branch
+// GitCheckout switches the repository to an existing local branch. The branch
 // name is validated with check-ref-format so it cannot be parsed as a flag.
-func gitCheckout(ctx context.Context, root, branch string) (map[string]any, error) {
+func GitCheckout(ctx context.Context, root, branch string) (map[string]any, error) {
 	info, err := detectGitRepo(ctx, root)
-	if errors.Is(err, errNotGitRepo) {
-		return nil, errNotGitRepo
+	if errors.Is(err, ErrNotGitRepo) {
+		return nil, ErrNotGitRepo
 	}
 	if err != nil {
 		return nil, err
@@ -511,7 +511,7 @@ func gitCheckout(ctx context.Context, root, branch string) (map[string]any, erro
 		return nil, runErr
 	}
 	if code != 0 {
-		return nil, gitError(stderr, nil)
+		return nil, GitError(stderr, nil)
 	}
 	next, err := detectGitRepo(ctx, info.Root)
 	if err != nil {
@@ -520,7 +520,7 @@ func gitCheckout(ctx context.Context, root, branch string) (map[string]any, erro
 	return map[string]any{"ok": true, "branch": next.Branch, "detached": next.Detached}, nil
 }
 
-func safeWorkspaceRel(root, rel string) (string, error) {
+func SafeWorkspaceRel(root, rel string) (string, error) {
 	if rel == "" || strings.ContainsRune(rel, 0) {
 		return "", errors.New("缺少文件路径")
 	}
@@ -585,15 +585,15 @@ func untrackedDiff(abs, rel string) (string, bool, bool, error) {
 	return b.String(), false, truncated, nil
 }
 
-// gitFileDiff is the payload for GET /api/git/diff.
-func gitFileDiff(ctx context.Context, root, rel, oldRel string, staged, untracked bool) (map[string]any, error) {
-	clean, err := safeWorkspaceRel(root, rel)
+// GitFileDiff is the payload for GET /api/git/diff.
+func GitFileDiff(ctx context.Context, root, rel, oldRel string, staged, untracked bool) (map[string]any, error) {
+	clean, err := SafeWorkspaceRel(root, rel)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := detectGitRepo(ctx, root); err != nil {
-		if errors.Is(err, errNotGitRepo) {
-			return nil, errNotGitRepo
+		if errors.Is(err, ErrNotGitRepo) {
+			return nil, ErrNotGitRepo
 		}
 		return nil, err
 	}
@@ -613,7 +613,7 @@ func gitFileDiff(ctx context.Context, root, rel, oldRel string, staged, untracke
 	}
 	paths := []string{clean}
 	if oldRel != "" && oldRel != rel {
-		if oldClean, err := safeWorkspaceRel(root, oldRel); err == nil && oldClean != clean {
+		if oldClean, err := SafeWorkspaceRel(root, oldRel); err == nil && oldClean != clean {
 			// Rename detection needs both sides of the move in the pathspec.
 			paths = append(paths, oldClean)
 		}
@@ -626,7 +626,7 @@ func gitFileDiff(ctx context.Context, root, rel, oldRel string, staged, untracke
 	}
 	// 1 means "diff exists", which is the normal case here.
 	if code != 0 && code != 1 {
-		return nil, gitError(stderr, nil)
+		return nil, GitError(stderr, nil)
 	}
 	diff := string(out)
 	truncated := false
@@ -643,11 +643,11 @@ func gitFileDiff(ctx context.Context, root, rel, oldRel string, staged, untracke
 	return res, nil
 }
 
-func gitCwd(raw string, store *Store) (string, bool) {
+func GitCwd(raw string, store *Store) (string, bool) {
 	cwd := strings.TrimSpace(raw)
 	if cwd == "" {
 		cwd = store.DefaultCWD
 	}
 	cwd = NormalizePath(cwd, store.Home)
-	return cwd, isDir(cwd)
+	return cwd, IsDir(cwd)
 }

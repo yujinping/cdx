@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/kernel"
 )
 
 const fakeCodex = `#!/usr/bin/env python3
@@ -736,7 +737,7 @@ func TestWorkspaceRemoveSymlinkAlias(t *testing.T) {
 		if h == link {
 			hasRaw = true
 		}
-		if h == NormalizePath(real, "") {
+		if h == kernel.NormalizePath(real, "") {
 			hasCanonical = true
 		}
 	}
@@ -821,7 +822,7 @@ func TestWorkspacePinLimitAndReorder(t *testing.T) {
 		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
 			t.Fatal(err)
 		}
-		dirs[i] = NormalizePath(dirs[i], s.store.Home)
+		dirs[i] = kernel.NormalizePath(dirs[i], s.store.Home)
 	}
 	post := func(body map[string]any) map[string]any {
 		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))
@@ -1315,7 +1316,7 @@ func TestDefaultPermissionSetting(t *testing.T) {
 	if disk["defaultPermission"] != "read-only" {
 		t.Fatalf("settings.json defaultPermission = %#v", disk["defaultPermission"])
 	}
-	reloaded := NewStore(state, t.TempDir(), "vi").LoadSettings()
+	reloaded := kernel.NewStore(state, t.TempDir(), "vi").LoadSettings()
 	if reloaded.DefaultPermission != "read-only" {
 		t.Fatalf("重启后 defaultPermission = %q", reloaded.DefaultPermission)
 	}
@@ -1368,7 +1369,7 @@ func TestDefaultPermissionUnknownFallsBack(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(state, "settings.json"), []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := NewStore(state, t.TempDir(), "vi").LoadSettings().DefaultPermission; got != "workspace-write" {
+		if got := kernel.NewStore(state, t.TempDir(), "vi").LoadSettings().DefaultPermission; got != "workspace-write" {
 			t.Fatalf("%s 的 defaultPermission = %q", raw, got)
 		}
 	}
@@ -1382,7 +1383,7 @@ func TestSettingsLowerPinnedMaxTrimsOldest(t *testing.T) {
 		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
 			t.Fatal(err)
 		}
-		dirs[i] = NormalizePath(dirs[i], s.store.Home)
+		dirs[i] = kernel.NormalizePath(dirs[i], s.store.Home)
 	}
 	post := func(body map[string]any) map[string]any {
 		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))

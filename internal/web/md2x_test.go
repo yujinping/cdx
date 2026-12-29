@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"github.com/yujinping/cdx/internal/kernel"
 	"io"
 	"net/http"
 	"net/url"
@@ -147,9 +148,9 @@ func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
 					`printf '%s' "${MD2X_CHROME-}" > "$MD2X_CHROME_FILE"`+"\n"+
 					md2xResultScript(`<!doctype html><html><body>ok</body></html>`)))
 
-			oldLookPath := lookPath
+			oldLookPath := kernel.LookPath
 			calls := 0
-			lookPath = func(name string) (string, error) {
+			kernel.LookPath = func(name string) (string, error) {
 				calls++
 				if tc.hasD2 && name == "d2" {
 					return "/fake/d2", nil
@@ -159,7 +160,7 @@ func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
 				}
 				return "", os.ErrNotExist
 			}
-			t.Cleanup(func() { lookPath = oldLookPath })
+			t.Cleanup(func() { kernel.LookPath = oldLookPath })
 			oldExists := md2xPathExists
 			md2xPathExists = func(string) bool { return false }
 			t.Cleanup(func() { md2xPathExists = oldExists })
@@ -206,15 +207,15 @@ func TestMd2xRenderCapabilitiesAreCachedAndForwarded(t *testing.T) {
 func TestMd2xBinPathCachesMissAndCanReset(t *testing.T) {
 	s, _, _ := newServer(t)
 	t.Setenv("MD2X_BIN", "")
-	oldLookPath := lookPath
+	oldLookPath := kernel.LookPath
 	calls := 0
-	lookPath = func(name string) (string, error) {
+	kernel.LookPath = func(name string) (string, error) {
 		if name == "md2x" {
 			calls++
 		}
 		return "", os.ErrNotExist
 	}
-	t.Cleanup(func() { lookPath = oldLookPath })
+	t.Cleanup(func() { kernel.LookPath = oldLookPath })
 
 	for i := 0; i < 3; i++ {
 		if _, ok := s.md2xBinPath(); ok {

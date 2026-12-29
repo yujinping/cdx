@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import "embed"
 
@@ -17,7 +17,7 @@ var browserIconBrands = map[string]bool{
 	"vivaldi":  true,
 }
 
-func builtinBrowserIcon(brand string) ([]byte, bool) {
+func BuiltinBrowserIcon(brand string) ([]byte, bool) {
 	name := "generic"
 	if browserIconBrands[brand] {
 		name = brand
