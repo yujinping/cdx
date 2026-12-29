@@ -1,6 +1,7 @@
 'use strict';
 
 import { escapeHtml as esc, renderMarkdown, renderDiff, ansiToHtml } from './md.js';
+import { appendCommandOutput, trimCommandOutput } from './cmdcap.js';
 import { createLruCache, markdownCacheKey } from './mdcache.js';
 import { diagSnapshot } from './diag.js';
 import { renderMarkdownPreview } from './mdpreview.js';
@@ -2034,10 +2035,43 @@ function syncLoadEarlierButton() {
   else box.insertAdjacentHTML('afterbegin', html);
 }
 
+/* 消息区 id → Element 索引：流式绘制/滚动热路径不再按属性扫描整棵消息树。 */
+const messageNodes = new Map();
+
+function registerMessageNode(id, node) {
+  if (id && node) messageNodes.set(id, node);
+  return node;
+}
+
+/** 索引未命中时兜底查一次并写回，保证别的路径新建的节点也能找到。 */
+function messageNode(id) {
+  if (!id) return null;
+  let node = messageNodes.get(id);
+  if (node && !node.isConnected) {
+    messageNodes.delete(id);
+    node = null;
+  }
+  if (node) return node;
+  node = $(`#messages .item[data-id="${cssEsc(id)}"]`);
+  if (node) messageNodes.set(id, node);
+  return node;
+}
+
+function removeMessageNode(id) {
+  const node = messageNode(id);
+  if (node) node.remove();
+  messageNodes.delete(id);
+}
+
+function clearMessageNodes() {
+  messageNodes.clear();
+}
+
 /** 把一页更早的轮次增量前插到消息区顶部；不整窗重建。 */
 function prependTurns(entries) {
   const box = $('#messages');
   if (!box || !entries.length) return;
+  invalidateRailModel();
   const existing = new Set(box.children);
   const beforeOrderLen = state.order.length;
   for (const entry of entries) {
@@ -2064,7 +2098,7 @@ function prependTurns(entries) {
 function dropTurns(ids) {
   const gone = new Set(ids.filter(Boolean));
   if (!gone.size) return;
-  const box = $('#messages');
+  invalidateRailModel();
   const goneItems = new Set();
   for (const id of state.order) {
     const it = state.items.get(id);
@@ -2084,7 +2118,7 @@ function dropTurns(ids) {
   }
   for (const id of goneItems) {
     state.pendingPaint.delete(id);
-    if (box) for (const node of box.querySelectorAll(`[data-id="${cssEsc(id)}"]`)) node.remove();
+    removeMessageNode(id);
     for (const key of [...openState.keys()]) {
       if (key === id || key.endsWith(':' + id) || key.startsWith(id + ':')) openState.delete(key);
     }
@@ -2325,6 +2359,7 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
+  invalidateRailModel();
   convoView.mode = 'chat';
   applyConvoView();
   refreshArtifacts();
@@ -6417,6 +6452,7 @@ const EMPTY_HTML = `
 
 function showEmpty() {
   $('#messages').innerHTML = EMPTY_HTML;
+  clearMessageNodes();
   updateTurnCount();
   scheduleRailRender();
 }
@@ -6500,10 +6536,12 @@ function rebuildFromThread(thread, { preserveScroll = false, progressive = false
   const rawTurns = Array.isArray(thread.turns) ? thread.turns : [];
   syncHistoryTurns(rawTurns);
   rebuilding = true;
+  invalidateRailModel();
   state.items.clear();
   state.absorbed.clear();
   state.order = [];
   if (box) box.innerHTML = '';
+  clearMessageNodes();
   if (state.historyCursor && box) box.insertAdjacentHTML('beforeend', loadEarlierHtml());
 
   const turns = windowedEntries(rawTurns);
@@ -6661,6 +6699,11 @@ function mergeItem(prev, item, final) {
       copy.summaryText = (item.summary || []).join('\n');
       copy.contentText = (item.content || []).join('\n');
     }
+    if (item.type === 'commandExecution') {
+      const trimmed = trimCommandOutput(item.aggregatedOutput || '', { omitted: item._outputOmitted || 0 });
+      copy.aggregatedOutput = trimmed.text;
+      copy._outputOmitted = trimmed.omitted;
+    }
     copy._streaming = item.status === 'inProgress' || (final === false && item.type === 'agentMessage');
     return copy;
   }
@@ -6673,7 +6716,12 @@ function mergeItem(prev, item, final) {
   if (item.type === 'commandExecution') {
     const a = prev.aggregatedOutput || '';
     const b = item.aggregatedOutput || '';
-    next.aggregatedOutput = b.length >= a.length ? b : a;
+    const picked = b.length >= a.length ? b : a;
+    const trimmed = trimCommandOutput(picked, {
+      omitted: picked === a && a.length ? (prev._outputOmitted || 0) : (item._outputOmitted || 0),
+    });
+    next.aggregatedOutput = trimmed.text;
+    next._outputOmitted = trimmed.omitted;
   }
   if (item.type === 'reasoning') {
     const s = (item.summary || []).join('\n');
@@ -6705,6 +6753,7 @@ function teamBlockFor(turnId, create) {
       const node = document.createElement('div');
       node.className = 'item team';
       node.dataset.id = id;
+      registerMessageNode(id, node);
       $('#messages').appendChild(node);
       updateEmpty();
       paintTeam(block, true);
@@ -7329,6 +7378,7 @@ function closeAgentView() {
 
 function upsertItem(rawItem, { final = false, turnId = null } = {}) {
   if (!rawItem || !rawItem.id) return;
+  invalidateRailModel();
   // 历史记录与 app-server 的字段风格不同（PascalCase/snake_case vs camelCase），
   // 统一在入口归一化一次，后面只处理一种形状。
   const item = normalizeThreadItem(rawItem);
@@ -7356,6 +7406,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
       const node = document.createElement('div');
       node.className = 'item';
       node.dataset.id = item.id;
+      registerMessageNode(item.id, node);
       $('#messages').appendChild(node);
       updateEmpty();
       paintItem(merged, true);
@@ -7378,6 +7429,7 @@ function upsertItem(rawItem, { final = false, turnId = null } = {}) {
 }
 
 function applyDelta(itemId, field, delta, type, tail = false) {
+  invalidateRailModel();
   let it = state.items.get(itemId);
   const roleBefore = it ? itemRole(it) : 'skip';
   if (!it) {
@@ -7390,16 +7442,23 @@ function applyDelta(itemId, field, delta, type, tail = false) {
       const node = document.createElement('div');
       node.className = 'item';
       node.dataset.id = itemId;
+      registerMessageNode(itemId, node);
       $('#messages').appendChild(node);
       updateEmpty();
     }
   }
-  it[field] = (it[field] || '') + (delta || '');
+  if (field === 'aggregatedOutput') {
+    const capped = appendCommandOutput(it.aggregatedOutput || '', it._outputOmitted || 0, delta || '');
+    it.aggregatedOutput = capped.text;
+    it._outputOmitted = capped.omitted;
+  } else {
+    it[field] = (it[field] || '') + (delta || '');
+  }
   it._streaming = true;
   schedulePaint(it);
   if (roleBefore === 'skip' && itemRole(it) === 'process') scheduleActivityLayout();
   if (tail) {
-    const node = $(`#messages [data-id="${cssEsc(itemId)}"] pre.out`);
+    const node = messageNode(itemId)?.querySelector('pre.out');
     if (node) node.scrollTop = node.scrollHeight;
   }
   if (!rebuilding) scheduleScroll();
@@ -7438,17 +7497,24 @@ function reconcileMessageNodes() {
   const wanted = new Set(state.order);
   for (const node of [...box.children]) {
     const id = node.dataset && node.dataset.id;
-    if (id ? !wanted.has(id) : !node.classList.contains('history-more')) node.remove();
+    if (id ? !wanted.has(id) : !node.classList.contains('history-more')) {
+      node.remove();
+      if (id) messageNodes.delete(id);
+    }
+  }
+  for (const [id, node] of [...messageNodes]) {
+    if (!node.isConnected || !wanted.has(id)) messageNodes.delete(id);
   }
   const more = box.querySelector('.history-more');
   let cursor = more ? more.nextSibling : box.firstChild;
   for (const id of state.order) {
     if (!state.items.has(id)) continue;
-    let node = box.querySelector(`[data-id="${cssEsc(id)}"]`);
+    let node = messageNode(id);
     if (!node) {
       node = document.createElement('div');
       node.className = 'item';
       node.dataset.id = id;
+      registerMessageNode(id, node);
     }
     if (node === cursor) { cursor = cursor.nextSibling; continue; }
     box.insertBefore(node, cursor);
@@ -7514,7 +7580,7 @@ function fillFileDiff(row) {
 
 function paintItem(it, force = false) {
   if (paintSuspended()) { markPendingPaint(it.id); return; }
-  const node = $(`#messages .item[data-id="${cssEsc(it.id)}"]`);
+  const node = messageNode(it.id);
   if (!node) return;
   switch (it.type) {
     case 'team': {
@@ -7569,7 +7635,11 @@ function paintItem(it, force = false) {
       const dur = it.durationMs != null ? `${(it.durationMs / 1000).toFixed(1)}s` : '';
       const out = it.aggregatedOutput || '';
       const MAX = 150000;
-      const shown = out.length > MAX ? `…（前 ${out.length - MAX} 字符已省略）\n` + out.slice(-MAX) : out;
+      const viewOmitted = out.length > MAX ? out.length - MAX : 0;
+      const totalOmitted = (it._outputOmitted || 0) + viewOmitted;
+      const shown = totalOmitted > 0
+        ? `…（前 ${totalOmitted} 字符已省略）\n` + out.slice(-Math.min(out.length, MAX))
+        : out;
       const lines = shown ? shown.split('\n') : [];
       const cmdOpen = isOpen(`cmd:${it.id}`, running);
       const cwdKey = (p) => String(p || '').replace(/^file:\/\//, '').replace(/\/+$/, '');
@@ -7917,7 +7987,7 @@ function layoutActivity() {
   let runningAny = false;
 
   groups.forEach((g, idx) => {
-    const first = $(`#messages .item[data-id="${cssEsc(g.itemIds[0])}"]`);
+    const first = messageNode(g.itemIds[0]);
     if (!first) return;
     let head = headMap.get(g.key);
     if (!head) {
@@ -7949,7 +8019,7 @@ function layoutActivity() {
       ? null
       : (runningGroup && mode === 'auto' && active ? new Set([active.id]) : new Set());
     for (const id of g.itemIds) {
-      const n = $(`#messages .item[data-id="${cssEsc(id)}"]`);
+      const n = messageNode(id);
       if (!n) continue;
       if (show && !show.has(id)) n.dataset.actOff = '1';
       else delete n.dataset.actOff;
@@ -8544,6 +8614,7 @@ function updateLatest(dist = null) {
 /* 一轮一条横线：悬停显示这一轮的提问/回答预览，点击跳到该轮。 */
 let railSig = '';
 let railActive = -1;
+let railGroupsCache = null;
 let railRaf = 0;
 let railActiveRaf = 0;
 let railTops = { sig: '', tops: [] };
@@ -8552,7 +8623,12 @@ function invalidateRailPositions() {
   railTops = { sig: '', tops: [] };
 }
 
+function invalidateRailModel() {
+  railGroupsCache = null;
+}
+
 function turnGroups() {
+  if (railGroupsCache) return railGroupsCache;
   const groups = [];
   for (const id of state.order) {
     const it = state.items.get(id);
@@ -8565,11 +8641,12 @@ function turnGroups() {
       if (!g.answer) g.answer = (it.text || '').replace(/\s+/g, ' ').trim();
     }
   }
+  railGroupsCache = groups;
   return groups;
 }
 
 function railNode(id) {
-  return $(`#messages .item[data-id="${cssEsc(id)}"]`);
+  return messageNode(id);
 }
 
 function railArtifactText(names) {
@@ -9216,7 +9293,7 @@ async function steerQueueItem(i) {
 
 /* ------------------------------------------------------- @文件补全 */
 
-const filePop = { open: false, items: [], index: 0, timer: 0, seq: 0 };
+const filePop = { open: false, items: [], index: 0, timer: 0, seq: 0, ac: null };
 
 function fileToken() {
   const input = $('#input');
@@ -9229,6 +9306,7 @@ function fileToken() {
 
 function closeFilePop() {
   filePop.open = false; filePop.items = []; filePop.index = 0;
+  if (filePop.ac) { filePop.ac.abort(); filePop.ac = null; }
   const box = $('#file-pop');
   if (box) { box.hidden = true; box.innerHTML = ''; }
 }
@@ -9260,15 +9338,24 @@ function updateFilePop() {
   if (!ctx) return closeFilePop();
   closeSkillPop();
   clearTimeout(filePop.timer);
+  if (filePop.ac) { filePop.ac.abort(); filePop.ac = null; }
   const seq = ++filePop.seq;
   filePop.timer = setTimeout(async () => {
+    if (filePop.ac) { filePop.ac.abort(); filePop.ac = null; }
+    const ac = new AbortController();
+    filePop.ac = ac;
     try {
-      const r = await fetch(withBase(`/api/files?cwd=${encodeURIComponent(state.cwd || '')}&q=${encodeURIComponent(ctx.query)}`), { credentials: 'same-origin' });
+      const r = await fetch(withBase(`/api/files?cwd=${encodeURIComponent(state.cwd || '')}&q=${encodeURIComponent(ctx.query)}`), { credentials: 'same-origin', signal: ac.signal });
       if (seq !== filePop.seq) return;
+      if (filePop.ac === ac) filePop.ac = null;
       const j = await r.json();
       if (!j.ok) return closeFilePop();
       renderFilePop(j.files || []);
-    } catch { closeFilePop(); }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (filePop.ac === ac) filePop.ac = null;
+      if (seq === filePop.seq) closeFilePop();
+    }
   }, 120);
 }
 
@@ -10699,7 +10786,9 @@ function wireUI() {
       // 输出可能被折叠/截断，优先从状态里拿完整文本
       const cmd = it ? commandText(it) : (card?.querySelector('.cmd-inline')?.textContent || '');
       const out = it ? (it.aggregatedOutput || '') : (card?.querySelector('.out')?.textContent || '');
-      copyText([cmd, out].filter(Boolean).join('\n')).then(() => toast('已复制'));
+      copyText([cmd, out].filter(Boolean).join('\n')).then(() => {
+        toast(it && it._outputOmitted > 0 ? '输出过长，已省略中间部分' : '已复制');
+      });
       return;
     }
     const img = e.target.closest('img.msg-img');

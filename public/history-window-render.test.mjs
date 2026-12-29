@@ -42,7 +42,7 @@ test('窗口裁剪会清掉 state、DOM、团队块与 Markdown 缓存', async (
   assert.match(drop, /state\.absorbed\.delete\(itemId\)/);
   assert.match(drop, /artifactCache\.delete\(turnId\)/);
   assert.match(drop, /markdownHtmlCache\.deleteWhere\(/);
-  assert.match(drop, /node\.remove\(\)/);
+  assert.match(drop, /removeMessageNode\(id\)/);
   assert.match(drop, /state\.pendingPaint\.delete\(id\)/);
 });
 

@@ -25,11 +25,24 @@ type Store struct {
 	Home       string
 	Editor     string
 	mu         sync.Mutex
+
+	filesMu    sync.Mutex
+	filesCache map[string]fileIndexEntry
+	filesTTL   time.Duration
+}
+
+type fileIndexEntry struct {
+	at    time.Time
+	files []string
 }
 
 func NewStore(stateDir, defaultCWD, editor string) *Store {
 	home, _ := os.UserHomeDir()
-	return &Store{StateDir: stateDir, DefaultCWD: defaultCWD, Home: home, Editor: editor}
+	return &Store{
+		StateDir: stateDir, DefaultCWD: defaultCWD, Home: home, Editor: editor,
+		filesCache: map[string]fileIndexEntry{},
+		filesTTL:   10 * time.Second,
+	}
 }
 
 func (s *Store) ensureDir() {
@@ -573,7 +586,8 @@ var skipDirs = map[string]bool{
 }
 
 // ListFiles powers @-file completion: prefer the git index, then a bounded walk.
-func (s *Store) ListFiles(rawCwd, query string) (map[string]any, error) {
+// 索引按规范化 cwd 缓存（TTL 内复用，最多 32 个 cwd），过滤/排序/前 50 在内存上完成。
+func (s *Store) ListFiles(ctx context.Context, rawCwd, query string) (map[string]any, error) {
 	root := NormalizePath(rawCwd, s.Home)
 	if rawCwd == "" {
 		root = NormalizePath(s.DefaultCWD, s.Home)
@@ -581,27 +595,9 @@ func (s *Store) ListFiles(rawCwd, query string) (map[string]any, error) {
 	if !isDir(root) {
 		return nil, errors.New("目录不存在")
 	}
-	all := make([]string, 0, 600)
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard").Output()
-	cancel()
-	if err == nil {
-		if len(out) > 4*1024*1024 {
-			out = out[:4*1024*1024]
-		}
-		for _, line := range strings.Split(string(out), "\n") {
-			line = strings.TrimSpace(line)
-			if line != "" {
-				all = append(all, line)
-			}
-			if len(all) >= 4000 {
-				break
-			}
-		}
-	}
-	if len(all) == 0 {
-		started := time.Now()
-		walkFiles(root, root, 0, &all, started)
+	all, err := s.fileIndex(ctx, root)
+	if err != nil {
+		return nil, err
 	}
 	q := strings.ToLower(query)
 	hits := make([]string, 0, 50)
@@ -633,8 +629,84 @@ func (s *Store) ListFiles(rawCwd, query string) (map[string]any, error) {
 	return map[string]any{"cwd": root, "files": hits, "total": len(all)}, nil
 }
 
-func walkFiles(root, dir string, depth int, out *[]string, started time.Time) {
-	if len(*out) >= 600 || depth > 4 || time.Since(started) > 400*time.Millisecond {
+const (
+	fileIndexTTL     = 10 * time.Second
+	fileIndexMaxCWDs = 32
+)
+
+func (s *Store) fileIndex(ctx context.Context, root string) ([]string, error) {
+	ttl := s.filesTTL
+	if ttl <= 0 {
+		ttl = fileIndexTTL
+	}
+	s.filesMu.Lock()
+	if entry, ok := s.filesCache[root]; ok && time.Since(entry.at) < ttl {
+		files := entry.files
+		s.filesMu.Unlock()
+		return files, nil
+	}
+	s.filesMu.Unlock()
+
+	files, err := buildFileIndex(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	s.filesMu.Lock()
+	if s.filesCache == nil {
+		s.filesCache = map[string]fileIndexEntry{}
+	}
+	s.filesCache[root] = fileIndexEntry{at: time.Now(), files: files}
+	for len(s.filesCache) > fileIndexMaxCWDs {
+		oldestKey := ""
+		var oldest time.Time
+		for k, e := range s.filesCache {
+			if oldestKey == "" || e.at.Before(oldest) {
+				oldestKey, oldest = k, e.at
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.filesCache, oldestKey)
+	}
+	s.filesMu.Unlock()
+	return files, nil
+}
+
+func buildFileIndex(ctx context.Context, root string) ([]string, error) {
+	all := make([]string, 0, 600)
+	gctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	out, err := exec.CommandContext(gctx, "git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard").Output()
+	cancel()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil {
+		if len(out) > 4*1024*1024 {
+			out = out[:4*1024*1024]
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" {
+				all = append(all, line)
+			}
+			if len(all) >= 4000 {
+				break
+			}
+		}
+	}
+	if len(all) == 0 {
+		started := time.Now()
+		walkFiles(ctx, root, root, 0, &all, started)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return all, nil
+}
+
+func walkFiles(ctx context.Context, root, dir string, depth int, out *[]string, started time.Time) {
+	if ctx.Err() != nil || len(*out) >= 600 || depth > 4 || time.Since(started) > 400*time.Millisecond {
 		return
 	}
 	entries, err := os.ReadDir(dir)
@@ -642,7 +714,7 @@ func walkFiles(root, dir string, depth int, out *[]string, started time.Time) {
 		return
 	}
 	for _, e := range entries {
-		if len(*out) >= 600 {
+		if len(*out) >= 600 || ctx.Err() != nil {
 			return
 		}
 		name := e.Name()
@@ -651,7 +723,7 @@ func walkFiles(root, dir string, depth int, out *[]string, started time.Time) {
 		}
 		p := filepath.Join(dir, name)
 		if e.IsDir() {
-			walkFiles(root, p, depth+1, out, started)
+			walkFiles(ctx, root, p, depth+1, out, started)
 			continue
 		}
 		if e.Type().IsRegular() || e.Type()&os.ModeSymlink != 0 {

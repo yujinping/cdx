@@ -1,8 +1,11 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -81,6 +84,19 @@ type Server struct {
 	changesMu    sync.Mutex
 	changesCache map[string]threadChangesCache
 	rpcCall      func(ctx context.Context, method string, params any, timeout time.Duration) (json.RawMessage, error)
+
+	staticMu     sync.Mutex
+	staticAssets map[string]*staticAsset
+}
+
+// staticAsset 是嵌入静态资源的进程内缓存（资源只读，哈希与 gzip 惰性生成）。
+type staticAsset struct {
+	data        []byte
+	etag        string
+	contentType string
+	gzMu        sync.Mutex
+	gz          []byte
+	gzReady     bool
 }
 
 type skillsCacheEntry struct {
@@ -101,6 +117,7 @@ func New(cfg Config) *Server {
 		skills:           map[string]skillsCacheEntry{},
 		terminalLauncher: launchSystemTerminal,
 		changesCache:     map[string]threadChangesCache{},
+		staticAssets:     map[string]*staticAsset{},
 	}
 	if cfg.Client != nil {
 		s.rpcCall = cfg.Client.Call
@@ -397,23 +414,140 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 		s.serveManifest(w, r)
 		return
 	}
-	data, err := fs.ReadFile(s.cfg.Public, name)
+	asset, err := s.staticAsset(name)
 	if err != nil {
 		sendText(w, 404, "Not found", "")
 		return
-	}
-	ct := mimeTypes[strings.ToLower(path.Ext(name))]
-	if ct == "" {
-		ct = "application/octet-stream"
 	}
 	securityHeaders(w)
 	if name == "index.html" {
 		w.Header().Set("Content-Security-Policy", pageCSP)
 	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(200)
-	_, _ = w.Write(data)
+	h := w.Header()
+	h.Set("Content-Type", asset.contentType)
+	h.Set("Cache-Control", "no-cache")
+	h.Set("ETag", asset.etag)
+	h.Set("Vary", "Accept-Encoding")
+	if etagMatches(r.Header.Get("If-None-Match"), asset.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	body := asset.data
+	if len(body) >= 1024 && compressibleType(asset.contentType) && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if gz := s.gzipped(asset); gz != nil {
+			body = gz
+			h.Set("Content-Encoding", "gzip")
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+// staticAsset 首次访问时读取嵌入资源并计算内容哈希，之后复用。
+func (s *Server) staticAsset(name string) (*staticAsset, error) {
+	s.staticMu.Lock()
+	if a, ok := s.staticAssets[name]; ok {
+		s.staticMu.Unlock()
+		return a, nil
+	}
+	s.staticMu.Unlock()
+
+	data, err := fs.ReadFile(s.cfg.Public, name)
+	if err != nil {
+		return nil, err
+	}
+	ct := mimeTypes[strings.ToLower(path.Ext(name))]
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	sum := sha256.Sum256(data)
+	a := &staticAsset{
+		data:        data,
+		etag:        `W/"` + hex.EncodeToString(sum[:8]) + `"`,
+		contentType: ct,
+	}
+	s.staticMu.Lock()
+	defer s.staticMu.Unlock()
+	if s.staticAssets == nil {
+		s.staticAssets = map[string]*staticAsset{}
+	}
+	if existing, ok := s.staticAssets[name]; ok {
+		return existing, nil
+	}
+	s.staticAssets[name] = a
+	return a, nil
+}
+
+func (s *Server) gzipped(asset *staticAsset) []byte {
+	asset.gzMu.Lock()
+	defer asset.gzMu.Unlock()
+	if asset.gzReady {
+		return asset.gz
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(asset.data); err == nil {
+		if err := zw.Close(); err == nil {
+			asset.gz = buf.Bytes()
+		}
+	}
+	asset.gzReady = true
+	return asset.gz
+}
+
+func etagMatches(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	target := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
+	for _, part := range strings.Split(header, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		if strings.TrimPrefix(p, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+func compressibleType(ct string) bool {
+	base := strings.ToLower(strings.TrimSpace(strings.Split(ct, ";")[0]))
+	if strings.HasPrefix(base, "text/") {
+		return true
+	}
+	switch base {
+	case "application/javascript", "application/json", "application/xml",
+		"application/manifest+json", "image/svg+xml":
+		return true
+	}
+	return false
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		fields := strings.Split(strings.TrimSpace(part), ";")
+		name := strings.ToLower(strings.TrimSpace(fields[0]))
+		if name != "gzip" && name != "*" {
+			continue
+		}
+		q := 1.0
+		for _, p := range fields[1:] {
+			p = strings.TrimSpace(p)
+			if strings.HasPrefix(p, "q=") {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(p[2:]), 64); err == nil {
+					q = v
+				}
+			}
+		}
+		if q > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // serveManifest renders the PWA manifest so Chrome can install the page as a
@@ -800,7 +934,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
-	res, err := s.store.ListFiles(r.URL.Query().Get("cwd"), r.URL.Query().Get("q"))
+	res, err := s.store.ListFiles(r.Context(), r.URL.Query().Get("cwd"), r.URL.Query().Get("q"))
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
 		return
