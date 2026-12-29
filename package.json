@@ -1,0 +1,12 @@
+{
+  "name": "cdx-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CDX Web E2E 测试装置（仅 devDependencies，前端保持零构建）",
+  "scripts": {
+    "e2e:web": "playwright test -c e2e/web/playwright.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0"
+  }
+}

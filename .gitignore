@@ -7,3 +7,10 @@ audit.jsonl
 /cdx
 dist/
 /.superpowers/
+
+# E2E (Playwright / 假 codex 临时产物)
+node_modules/
+e2e/web/test-results/
+e2e/web/playwright-report/
+e2e/web/.last-run.json
+__pycache__/
