@@ -1,0 +1,311 @@
+// Package ui renders desktop/app.State with Viva. Every screen is a projection
+// of the state model: clicks call app.State methods, and nothing here talks to
+// the daemon except through the app.Backend seam.
+package ui
+
+import (
+	"context"
+	"time"
+
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	vui "github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/command"
+
+	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/platform"
+)
+
+// Model is the root page model: the app state, the backend seam, the Viva
+// Delivery that carries background updates to the window thread, and the
+// widget state that must survive a frame.
+type Model struct {
+	S     *app.State
+	B     app.Backend
+	D     *vapp.Delivery
+	Local *platform.LocalConfig
+
+	ctx context.Context
+
+	theme   gfx.Theme
+	toaster vui.Toaster
+
+	// Layout: splitter positions in pixels (sidebar width, right panel width).
+	sideSplit  vui.SplitterState
+	rightSplit vui.SplitterState
+	// sideSpan and rightSpan remember the room each splitter had last frame so
+	// a window resize is told apart from a drag (only a drag is persisted).
+	sideSpan  float32
+	rightSpan float32
+
+	// Composer binding. The TextArea writes m.draft directly; draftFor is the
+	// thread key the text belongs to, so switching threads reloads it.
+	draft    string
+	draftFor string
+
+	// Command palette (Cmd+K).
+	paletteOpen bool
+	palette     command.State
+	paletteIDs  []string
+
+	// Overlays whose visibility survives a frame.
+	searchOpen   bool
+	settingsOpen bool
+	diagOpen     bool
+}
+
+// New builds the page model from the loaded local config. It does no I/O.
+func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalConfig) *Model {
+	m := &Model{S: s, B: b, D: d, Local: local, ctx: context.Background()}
+	if m.Local == nil && s != nil {
+		m.Local = s.Local
+	}
+	if s != nil && s.Reconnect == nil && b != nil {
+		s.Reconnect = func(ctx context.Context) error { return s.LoadBootstrap(ctx) }
+	}
+	m.sideSplit.Pos = m.sideWidth()
+	if s != nil && local != nil && local.RightPanelOpen {
+		s.Panel.Open = true
+	}
+	m.applyTheme(m.themeName())
+	m.draft = s.Draft()
+	m.draftFor = m.threadKey()
+	m.palette = command.State{
+		Options: command.Options{Placeholder: "搜索会话…"}.Dialog(),
+		Filter:  m.fillPalette,
+		Choose:  m.choosePalette,
+	}
+	return m
+}
+
+// PageConfig is the Viva page this model draws: the view function and the
+// theme it paints with.
+func (m *Model) PageConfig() vui.PageConfig {
+	return vui.PageConfig{View: m.page, Theme: &m.theme}
+}
+
+// Start subscribes to /api/events for the lifetime of ctx, loads the first
+// screen, and hands every update to the window thread through the Viva
+// Delivery.
+func (m *Model) Start(ctx context.Context) {
+	if m.B == nil || m.D == nil || m.S == nil {
+		return
+	}
+	m.ctx = ctx
+	// Post refuses updates until the window loop is bound, and these goroutines
+	// start before the window exists: wait for it rather than touching the
+	// model from the wrong thread.
+	post := func(fn func()) {
+		for !m.D.Post(fn) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}
+	go func() {
+		err := m.B.Events(ctx, func(ev app.Event) {
+			post(func() { m.S.ApplyEvent(ev) })
+		}, func(st app.ConnStatus) {
+			post(func() { m.S.SetConn(st) })
+		})
+		if err != nil && ctx.Err() == nil {
+			post(func() { m.S.PushBanner("事件流已断开："+err.Error(), m.S.Reconnect) })
+		}
+	}()
+	go post(func() {
+		_ = m.S.LoadBootstrap(ctx)
+	})
+}
+
+// Context is the lifetime context used by click handlers.
+func (m *Model) Context() context.Context {
+	if m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
+}
+
+// ---------------------------------------------------------------- theme
+
+func (m *Model) themeName() string {
+	if m.Local != nil && m.Local.Theme == "dark" {
+		return "dark"
+	}
+	return "light"
+}
+
+func (m *Model) applyTheme(name string) {
+	if name == "dark" {
+		m.theme = gfx.DarkTheme()
+		return
+	}
+	m.theme = gfx.LightTheme()
+}
+
+// Dark reports whether the dark palette is active.
+func (m *Model) Dark() bool { return m.theme.Background == gfx.DarkTheme().Background }
+
+// ToggleTheme flips light/dark and persists the choice locally.
+func (m *Model) ToggleTheme() {
+	if m.Dark() {
+		m.SetTheme("light")
+		return
+	}
+	m.SetTheme("dark")
+}
+
+// SetTheme applies "light" or "dark" and saves it to the local config.
+func (m *Model) SetTheme(name string) {
+	if name != "dark" {
+		name = "light"
+	}
+	m.applyTheme(name)
+	if m.Local != nil {
+		m.Local.Theme = name
+		_ = m.Local.Save()
+	}
+}
+
+// ---------------------------------------------------------------- layout sizes
+
+func (m *Model) sideWidth() float32 {
+	if m.Local != nil && m.Local.SidebarWidth >= platform.MinSidebarWidth {
+		return m.Local.SidebarWidth
+	}
+	return platform.DefaultSidebarWidth
+}
+
+func (m *Model) rightWidth() float32 {
+	if m.Local != nil && m.Local.RightPanelWidth >= platform.MinRightPanelWidth {
+		return m.Local.RightPanelWidth
+	}
+	return platform.DefaultRightPanelWidth
+}
+
+// ---------------------------------------------------------------- shortcuts
+
+// shortcuts declares the page-level keyboard shortcuts. They run during the
+// paint that sees the key, before any widget.
+func (m *Model) shortcuts() {
+	if vui.Shortcut(vui.Primary, "n") {
+		m.newThread()
+	}
+	if vui.Shortcut(vui.Primary, "k") {
+		m.togglePalette()
+	}
+	if vui.Shortcut(vui.Primary, "f") {
+		m.toggleSearch()
+	}
+	if vui.Shortcut(vui.Primary, ".") {
+		_ = m.S.Stop(m.Context())
+	}
+	if vui.Shortcut(vui.Alt, "up") {
+		_ = m.S.MoveThread(m.Context(), -1)
+	}
+	if vui.Shortcut(vui.Alt, "down") {
+		_ = m.S.MoveThread(m.Context(), 1)
+	}
+}
+
+func (m *Model) newThread() {
+	m.S.NewThread()
+	m.syncDraft()
+}
+
+// toggleSearch opens or closes the in-conversation search bar (Cmd+F).
+func (m *Model) toggleSearch() {
+	if m.searchOpen {
+		m.searchOpen = false
+		if m.S != nil {
+			m.S.ClearSearch()
+		}
+		return
+	}
+	m.searchOpen = true
+	if m.S != nil {
+		m.S.Search.Query = ""
+		m.S.Search.Hits = nil
+	}
+}
+
+// ---------------------------------------------------------------- palette
+
+func (m *Model) togglePalette() {
+	if m.paletteOpen {
+		m.paletteOpen = false
+		return
+	}
+	m.paletteOpen = true
+	m.palette.Query = ""
+	m.fillPalette("")
+}
+
+func (m *Model) fillPalette(query string) {
+	m.paletteIDs = m.paletteIDs[:0]
+	m.palette.Clear()
+	if m.S == nil {
+		return
+	}
+	list := app.FilterThreads(append([]app.ThreadRow(nil), m.S.Threads...), query)
+	list = app.OrderThreads(list, "updated")
+	if len(list) == 0 {
+		m.palette.Empty("没有匹配的会话")
+		return
+	}
+	for i := range list {
+		m.paletteIDs = append(m.paletteIDs, list[i].ID)
+		m.palette.Item(app.ThreadLabel(list[i]), "")
+	}
+}
+
+func (m *Model) choosePalette(index int) {
+	if index < 0 || index >= len(m.paletteIDs) {
+		return
+	}
+	id := m.paletteIDs[index]
+	m.paletteOpen = false
+	_ = m.S.OpenThread(m.Context(), id)
+}
+
+// ---------------------------------------------------------------- draft sync
+
+func (m *Model) threadKey() string {
+	if m.S == nil {
+		return ""
+	}
+	if m.S.CurrentID != "" {
+		return m.S.CurrentID
+	}
+	return "new:" + m.S.WorkDir
+}
+
+// syncDraft keeps the TextArea's text and the state's per-thread draft in
+// step: on thread switch it loads the stored draft, otherwise it pushes what
+// the user typed.
+func (m *Model) syncDraft() {
+	if m.S == nil {
+		return
+	}
+	key := m.threadKey()
+	if key != m.draftFor {
+		m.draftFor = key
+		m.draft = m.S.Draft()
+		return
+	}
+	if m.draft != m.S.Draft() {
+		m.S.SetDraft(m.draft)
+	}
+}
+
+// ---------------------------------------------------------------- toasts
+
+// toast shows a short message.
+func (m *Model) toast(msg string) {
+	if msg == "" {
+		return
+	}
+	m.toaster.Show("", msg, vui.ToastDefault)
+	m.S.Toast(msg)
+}

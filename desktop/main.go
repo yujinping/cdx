@@ -4,17 +4,22 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
-	"github.com/vivaui/viva/app"
-	"github.com/vivaui/viva/ui"
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui/desktop"
 
+	dapp "github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/cdxclient"
 	"github.com/yujinping/cdx/desktop/platform"
+	appui "github.com/yujinping/cdx/desktop/ui"
 )
 
 var version = "dev"
@@ -37,6 +42,7 @@ const usageText = `用法:
   CDX_STATE_DIR   状态目录（同 cdx，默认 ~/.codex-web）
   CDX_URL         直接指向已运行的守护进程（http://127.0.0.1:<port>/?token=…）
   CDX_BASE/CDX_TOKEN  同上，分开给
+  CDX_DESKTOP_CONFIG  桌面端本地配置文件路径（主题/窗口/侧栏宽度）
 `
 
 func parseArgs(args []string) (cliAction, error) {
@@ -62,24 +68,6 @@ func parseArgs(args []string) (cliAction, error) {
 	return actRun, nil
 }
 
-// model is the placeholder page used until the real UI model lands
-// (desktop/ui). It reports connection status and startup errors.
-type model struct {
-	status  string
-	errText string
-}
-
-func (m *model) page() {
-	ui.Column().Fill().Pad(24).Gap(12).Children(func() {
-		ui.Text("CDX").FontSize(20).Bold()
-		if m.errText != "" {
-			ui.Text(m.errText)
-			return
-		}
-		ui.Text(m.status)
-	})
-}
-
 func main() {
 	action, err := parseArgs(os.Args[1:])
 	if err != nil {
@@ -95,24 +83,71 @@ func main() {
 		return
 	}
 
-	m := &model{status: "正在连接 CDX 服务…"}
-	deps := platform.DefaultDeps()
-	if ep, ok := platform.FromEnv(deps.Getenv); ok {
-		m.status = "已连接 " + ep.Base
-	} else if ep, err := platform.Run(deps); err != nil {
-		m.errText = "CDX 启动失败: " + err.Error()
-	} else {
-		m.status = "已连接 " + ep.Base
-	}
-
-	if err := desktop.Run(app.Config{
-		Title:     "CDX",
-		Width:     1200,
-		Height:    800,
-		MinWidth:  640,
-		MinHeight: 480,
-	}, ui.PageConfig{View: m.page}); err != nil {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "cdx-desktop: "+err.Error())
 		os.Exit(1)
+	}
+}
+
+// run connects to the daemon (starting it when needed) and opens the window.
+func run() error {
+	deps := platform.DefaultDeps()
+	ep, ok := platform.FromEnv(deps.Getenv)
+	if !ok {
+		var err error
+		if ep, err = platform.Run(deps); err != nil {
+			return err
+		}
+	}
+
+	var cfgPath string
+	if p, err := platform.LocalConfigPath(deps.Getenv); err == nil {
+		cfgPath = p
+	}
+	local := platform.LoadLocalConfig(cfgPath)
+
+	delivery := new(vapp.Delivery)
+	client := cdxclient.New(ep)
+	backend := client.Backend()
+	state := dapp.New(backend, local)
+	m := appui.New(state, backend, delivery, local)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.Start(ctx)
+
+	frame := frameSaver(local)
+	cfg := vapp.Config{
+		Title: "CDX", Width: 1200, Height: 800, MinWidth: 640, MinHeight: 480,
+		Delivery:      delivery,
+		OnFrameChange: frame,
+		OnCloseRequest: func(allow func()) {
+			_ = local.Save()
+			allow()
+		},
+	}
+	if w := local.Window; w.Valid {
+		cfg.Origin = &gfx.Point{X: float32(w.X), Y: float32(w.Y)}
+		if w.W > 0 && w.H > 0 {
+			cfg.Width, cfg.Height = w.W, w.H
+		}
+	}
+
+	return desktop.Run(cfg, m.PageConfig())
+}
+
+// frameSaver remembers the window frame: every move or resize updates the
+// in-memory config, and a write happens at most once a second while the user
+// is still dragging (the window thread calls this, so no lock is needed).
+func frameSaver(local *platform.LocalConfig) func(gfx.Rect) {
+	last := time.Time{}
+	return func(frame gfx.Rect) {
+		local.Window = platform.WindowState{
+			X: int(frame.X), Y: int(frame.Y), W: int(frame.Width), H: int(frame.Height), Valid: true,
+		}
+		if now := time.Now(); now.Sub(last) >= time.Second {
+			last = now
+			_ = local.Save()
+		}
 	}
 }
