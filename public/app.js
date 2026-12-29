@@ -37,7 +37,8 @@ import {
 } from './contextmenu.js';
 import { extractPlainFileRefs, parseInlineFileRef } from './filelinks.js';
 import { relativePathForCopy } from './pathmenu.js';
-import { fileTabPath, tabHtml, tabClosable, defaultFpTab, orderFpTabs } from './fptabs.js';
+import { fileTabPath, tabHtml, defaultFpTab, orderFpTabs } from './fptabs.js';
+import { convoTabHtml, convoTabAfterClose } from './convo-tabs.js';
 import { treeRows, treeKey } from './filetree.js';
 import { conventionalFileBadge, conventionalFileRole } from './fileicons.js';
 import {
@@ -3300,7 +3301,7 @@ function openFilePanel({ persist = !isPhoneLandscape() } = {}) {
   const tab = fpTabById(fp.active) || fp.tabs[0];
   if (tab) activateFpTab(tab.id, { persist: false });
   // 右栏关闭期间不会跟随 SSE 刷新，重新打开时补一次 Git 状态，避免「变更」数字过期。
-  if (tab?.kind !== 'changes' && (fpTabById('changes') || fp.tabs.some((t) => t.kind === 'diff'))) {
+  if (tab?.kind !== 'changes' && fpTabById('changes')) {
     refreshChanges().catch(() => {});
   }
   return true;
@@ -3332,7 +3333,7 @@ function initFileTree() {
   function bindPreviewFileActions(id, kind) {
     const button = $('#' + id);
     button?.addEventListener('click', (e) => {
-      const tab = fpActiveTab();
+      const tab = activeConvoTab();
       if (tab?.kind !== kind) return;
       e.preventDefault();
       e.stopPropagation();
@@ -3434,41 +3435,11 @@ function initFileTree() {
 
   const strip = $('#fp-tabstrip');
   strip?.addEventListener('click', (e) => {
-    const close = e.target.closest('[data-close]');
-    if (close) {
-      e.stopPropagation();
-      closeFpTab(close.dataset.close);
-      return;
-    }
     const label = e.target.closest('[data-activate]');
     if (!label) return;
-    const tab = fpTabById(label.dataset.activate);
     activateFpTab(label.dataset.activate, { focus: true });
   });
-  strip?.addEventListener('auxclick', (e) => {
-    if (e.button !== 1) return;
-    const tab = e.target.closest('.fp-tab');
-    if (!tab) return;
-    e.preventDefault();
-    closeFpTab(tab.dataset.id);
-  });
-  strip?.addEventListener('contextmenu', (e) => {
-    const el = e.target.closest('.fp-tab');
-    if (!el) return;
-    const path = fileTabPath(fpTabById(el.dataset.id), state.cwd);
-    if (!path) return;
-    e.preventDefault();
-    openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
-  });
   strip?.addEventListener('keydown', (e) => {
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      const el = e.target.closest('.fp-tab');
-      const path = fileTabPath(fpTabById(el?.dataset.id), state.cwd);
-      if (!path) return;
-      e.preventDefault();
-      openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
-      return;
-    }
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     if (!fp.tabs.length) return;
     e.preventDefault();
@@ -3510,7 +3481,7 @@ function initFileTree() {
 
   $('#fp-diff-sides')?.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-side]');
-    const tab = fpTabById(fp.active);
+    const tab = activeConvoTab();
     if (!btn || !tab || tab.kind !== 'diff' || btn.dataset.side === diffView.side) return;
     tab.side = btn.dataset.side;
     diffView.side = tab.side;
@@ -3519,10 +3490,11 @@ function initFileTree() {
   });
   $('#fp-full')?.addEventListener('click', () => setFpFull(!fp.full));
   window.addEventListener('focus', () => {
+    if (convoView.mode === 'file') refreshActiveConvoTab().catch(() => {});
     if (!fp.open) return;
     const kind = fpActiveTab()?.kind;
     if (kind === 'files') revalidateFileTree();
-    else if (kind === 'changes' || kind === 'diff') refreshActiveFpTab().catch(() => {});
+    else if (kind === 'changes') refreshActiveFpTab().catch(() => {});
   });
 
   $('#messages').addEventListener('toggle', (e) => {
@@ -3737,14 +3709,14 @@ function applyChangesTabSetting({ restore = false } = {}) {
     fpRenderTabs();
     return;
   }
-  const hadDiff = fp.tabs.some((t) => t.kind === 'diff');
+  const hadDiff = convoTabs.list.some((t) => t.kind === 'diff');
   if (!hasChanges && !hadDiff) return;
   gitChanges.data = null;
   gitChanges.seq++;
-  if (hadDiff) diffView.seq++;
+  if (hadDiff) dropDiffTabs();
   const active = fpActiveTab();
-  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'changes' && t.kind !== 'diff'));
-  if (active && (active.kind === 'changes' || active.kind === 'diff')) {
+  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'changes'));
+  if (active && active.kind === 'changes') {
     fp.active = fpTabById('files') ? 'files' : (fp.tabs[0]?.id || '');
   }
   if (LS.get('fp-tab') === 'changes') LS.set('fp-tab', 'files');
@@ -3765,10 +3737,8 @@ function fpRefreshTitle() {
   if (!btn) return;
   const tab = fpTabById(fp.active);
   btn.title = tab?.kind === 'changes' ? '刷新变更'
-    : tab?.kind === 'diff' ? '刷新改动'
-      : tab?.kind === 'view' ? '刷新文件内容'
-        : tab?.kind === 'chat' ? '对话'
-          : '刷新文件';
+    : tab?.kind === 'chat' ? '对话'
+      : '刷新文件';
 }
 
 function fpRenderTabs() {
@@ -3812,25 +3782,25 @@ async function refreshActiveFpTab() {
   if (!tab || tab.kind === 'chat') return;
   if (tab.kind === 'files') await refreshFileTree(state.cwd, { force: true });
   else if (tab.kind === 'changes') await refreshChanges();
-  else if (tab.kind === 'view') await loadFileViewTab(tab, { force: true });
-  else {
-    // 先刷新工作区状态，文件可能已经被提交/撤销；数据变了再重取 diff。
-    await refreshChanges();
-    const alive = fpTabById(tab.id);
-    if (alive) await loadDiffTab(alive);
-  }
+}
+
+/* 当前停在文件预览 / 改动预览时的刷新（窗口重新获得焦点调用）。 */
+async function refreshActiveConvoTab() {
+  const tab = activeConvoTab();
+  if (!tab) return;
+  if (tab.kind === 'view') { await revalidateFileViewTab(tab); return; }
+  // 改动预览：先刷新工作区状态，文件可能已经被提交/撤销；数据变了再重取 diff。
+  await refreshChanges();
+  const alive = convoTabById(tab.id);
+  if (alive && activeConvoTab() === alive) await loadDiffTab(alive);
 }
 
 function showFpPane(kind) {
   const files = $('#fp-pane-files');
   const changes = $('#fp-pane-changes');
-  const diff = $('#fp-pane-diff');
-  const view = $('#fp-pane-view');
   const chat = $('#fp-pane-chat');
   if (files) files.hidden = kind !== 'files';
   if (changes) changes.hidden = kind !== 'changes';
-  if (diff) diff.hidden = kind !== 'diff';
-  if (view) view.hidden = kind !== 'view';
   if (chat) chat.hidden = kind !== 'chat';
   document.body.classList.toggle('fp-chat', kind === 'chat');
 }
@@ -3860,7 +3830,7 @@ function activateFpTab(id, { persist = true, focus = false } = {}) {
   fp.active = tab.id;
   showFpPane(tab.kind);
   fpRenderTabs();
-  if (persist && tab.kind !== 'diff' && tab.kind !== 'chat') LS.set('fp-tab', tab.id);
+  if (persist && tab.kind !== 'chat') LS.set('fp-tab', tab.id);
   if (focus) $('#fp-tabstrip .fp-tab.active .fp-tab-label')?.focus?.();
   let work;
   if (tab.kind === 'files') {
@@ -3868,14 +3838,10 @@ function activateFpTab(id, { persist = true, focus = false } = {}) {
     work = revalidateFileTree();
   } else if (tab.kind === 'changes') {
     work = refreshChanges();
-  } else if (tab.kind === 'view') {
-    work = loadFileViewTab(tab);
   } else if (tab.kind === 'chat') {
     // 输入区已经在 pane 里；对话 Tab 不取数，也不允许全屏。
     if (fp.full) setFpFull(false);
     work = null;
-  } else {
-    work = loadDiffTab(tab);
   }
   Promise.resolve(work).catch(() => {});
 }
@@ -4000,33 +3966,14 @@ function initPhoneLandscape() {
   applyPhoneLandscape();
 }
 
-function closeFpTab(id) {
-  const target = fpTabById(id);
-  // 文件树、变更和横屏对话是常驻页：没有关闭按钮，中键/其他入口也一并忽略。
-  if (!target || !tabClosable(target.kind)) return;
-  const i = fp.tabs.findIndex((t) => t.id === id);
-  if (i < 0) return;
-  const removed = fp.tabs.splice(i, 1)[0];
-  if (removed.kind === 'diff' && diffView.tabId === removed.id) diffView.seq++;
-  if (!fp.tabs.length) {
-    setFilePanel(false);
-    return;
-  }
-  if (fp.active === id) {
-    const next = fp.tabs[Math.min(i, fp.tabs.length - 1)];
-    activateFpTab(next.id);
-  } else {
-    fpRenderTabs();
-  }
-}
-
 function dropDiffTabs() {
-  const before = fp.tabs.length;
-  fp.tabs = orderFpTabs(fp.tabs.filter((t) => t.kind !== 'diff'));
-  if (!fpTabById(fp.active)) {
-    fp.active = fpTabById('changes') ? 'changes' : (fp.tabs[0]?.id || '');
-  }
-  if (fp.tabs.length !== before) fpRenderTabs();
+  if (!convoTabs.list.some((t) => t.kind === 'diff')) return;
+  const droppedActive = activeConvoTab()?.kind === 'diff';
+  convoTabs.list = convoTabs.list.filter((t) => t.kind !== 'diff');
+  diffView.seq++;
+  if (!droppedActive) { paintAgentTabs(); return; }
+  convoView.fileId = '';
+  setConvoView('chat');
 }
 
 /* 变更面板优先展示工作区的 Git 状态；不是仓库时退回本会话的写文件记录。 */
@@ -4247,11 +4194,14 @@ async function refreshChanges() {
 }
 
 const scheduleChangesRefresh = debounce(async () => {
-  if (!fp.open) return;
-  if (!fpTabById('changes') && !fp.tabs.some((t) => t.kind === 'diff')) return;
+  const hasDiff = convoTabs.list.some((t) => t.kind === 'diff');
+  if (!fp.open && !hasDiff) return;
+  if (!fpTabById('changes') && !hasDiff) return;
   try {
     await refreshChanges();
-    if (fpActiveTab()?.kind === 'diff') await loadDiffTab(fpActiveTab());
+    // 改动预览在会话区标签里：当前正看着它就直接重载。
+    const tab = activeConvoTab();
+    if (tab?.kind === 'diff') await loadDiffTab(tab);
   } catch {}
 }, 400);
 
@@ -4480,15 +4430,44 @@ function isImageFile(p) {
 
 function openFileViewTab(absPath, line = null) {
   if (!absPath) return;
-  if (!fp.open && !openFilePanel()) return;
   const id = 'view:' + absPath;
-  let tab = fpTabById(id);
+  let tab = convoTabById(id);
   if (!tab) {
     tab = { id, kind: 'view', title: fileBaseName(absPath), path: absPath };
-    fp.tabs = orderFpTabs([...fp.tabs, tab]);
+    convoTabs.list.push(tab);
   }
   tab._line = Number(line) > 0 ? Number(line) : null;
-  activateFpTab(tab.id);
+  activateConvoTab(tab.id);
+}
+
+/** 打开并激活一个会话区文件标签（文件预览或改动预览）。 */
+function activateConvoTab(id, { focus = false } = {}) {
+  const tab = convoTabById(id);
+  if (!tab) return;
+  convoView.fileId = tab.id;
+  setConvoView('file');
+  if (focus) $(`#agent-tabs .agent-tab-file[data-id="${cssEsc(tab.id)}"] .agent-tab-label`)?.focus?.();
+  if (tab.kind === 'diff') {
+    loadDiffTab(tab).catch(() => {});
+    return;
+  }
+  loadFileViewTab(tab).catch(() => {});
+  // 缓存超过 10 秒：先显示旧内容，再在后台重读（同文件树 revalidate 的思路）。
+  if (tab._text != null && Date.now() - (tab._loadedAt || 0) > 10000) revalidateFileViewTab(tab).catch(() => {});
+}
+
+/** 关闭会话区文件标签：关的是当前标签就选邻居，没有邻居回「会话」。 */
+function closeConvoTab(id) {
+  const i = convoTabs.list.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const [removed] = convoTabs.list.splice(i, 1);
+  if (removed.kind === 'diff' && diffView.tabId === removed.id) diffView.seq++;
+  const wasActive = convoView.mode === 'file' && convoView.fileId === id;
+  if (!wasActive) { paintAgentTabs(); return; }
+  const next = convoTabAfterClose(convoTabs.list, i);
+  if (next) { activateConvoTab(next); return; }
+  convoView.fileId = '';
+  setConvoView('chat');
 }
 
 function highlightEditorLine(ed, line) {
@@ -4628,7 +4607,7 @@ async function upgradeToMd2x(tab, body, seq) {
   const type = res.headers.get('content-type') || '';
   try { res.body?.cancel?.(); } catch { /* preflight 不读 body，iframe 再取一次（服务端已缓存） */ }
   if (!res.ok || !type.includes('text/html')) return;
-  if (seq !== viewRenderSeq || fpActiveTab() !== tab || tab.raw) return;
+  if (seq !== viewRenderSeq || activeConvoTab() !== tab || tab.raw) return;
   const frame = document.createElement('iframe');
   frame.className = 'fp-md2x-frame';
   frame.setAttribute('sandbox', md2xSandbox());
@@ -4694,14 +4673,14 @@ async function loadFileViewTab(tab, { force = false } = {}) {
   try {
     j = await api('/api/file?cwd=' + encodeURIComponent(state.cwd) + '&path=' + encodeURIComponent(tab.path));
   } catch (err) {
-    if (seq === viewSeq) {
+    if (seq === viewSeq && activeConvoTab() === tab) {
       body.classList.remove('has-cm', 'has-src', 'has-md2x');
       body.innerHTML = fileViewErrorHtml(err.message || '读取文件失败', tab.path);
       markUnpreviewable(tab.path);
     }
     return;
   }
-  if (seq !== viewSeq || fpActiveTab() !== tab) return;
+  if (seq !== viewSeq || activeConvoTab() !== tab) return;
   if (!j || !j.ok) {
     body.classList.remove('has-cm', 'has-src', 'has-md2x');
     body.innerHTML = fileViewErrorHtml(j?.error?.message || '读取文件失败', tab.path);
@@ -4709,16 +4688,40 @@ async function loadFileViewTab(tab, { force = false } = {}) {
     return;
   }
   tab._text = j.text || '';
+  tab._loadedAt = Date.now();
   body.scrollTop = 0;
   renderFileViewBody(tab, tab._text);
+}
+
+/* 后台重读当前文件：内容没变不动 DOM；变了按原来的滚动位置重渲染。
+ * 窗口重新获得焦点、或缓存超过 10 秒再切回来时调用。 */
+async function revalidateFileViewTab(tab) {
+  if (!tab || tab.kind !== 'view' || isImageFile(tab.path)) return;
+  const seq = ++viewSeq;
+  let j;
+  try {
+    j = await api('/api/file?cwd=' + encodeURIComponent(state.cwd) + '&path=' + encodeURIComponent(tab.path));
+  } catch {
+    return;
+  }
+  if (seq !== viewSeq || activeConvoTab() !== tab) return;
+  if (!j || !j.ok) return;
+  const text = j.text || '';
+  tab._loadedAt = Date.now();
+  if (text === tab._text) return;
+  tab._text = text;
+  const body = $('#fp-view-body');
+  if (!body) return;
+  const top = body.scrollTop;
+  renderFileViewBody(tab, text);
+  requestAnimationFrame(() => { if (activeConvoTab() === tab) body.scrollTop = top; });
 }
 
 function openDiffTab(relPath, side = 'worktree') {
   const file = (gitChanges.data?.files || []).find((f) => f.path === relPath);
   if (!file) { toast('这项改动已不在变更列表里，刷新后再试'); return; }
-  if (!fp.open && !openFilePanel()) return;
   const id = 'diff:' + file.path;
-  let tab = fpTabById(id);
+  let tab = convoTabById(id);
   if (!tab) {
     const sides = diffSides(file);
     tab = {
@@ -4728,11 +4731,11 @@ function openDiffTab(relPath, side = 'worktree') {
       path: file.path,
       side: side === 'staged' && sides.staged ? 'staged' : (sides.worktree ? 'worktree' : 'staged'),
     };
-    fp.tabs = orderFpTabs([...fp.tabs, tab]);
+    convoTabs.list.push(tab);
   } else if (side === 'staged' && diffSides(file).staged) {
     tab.side = 'staged';
   }
-  activateFpTab(tab.id);
+  activateConvoTab(tab.id);
 }
 
 async function loadDiffTab(tab) {
@@ -4778,7 +4781,7 @@ async function loadDiff(file, tab) {
     if (seq === diffView.seq) body.innerHTML = `<div class="fp-empty">${esc(err.message || '读取改动失败')}</div>`;
     return;
   }
-  if (seq !== diffView.seq || fp.active !== tab.id) return;
+  if (seq !== diffView.seq || activeConvoTab() !== tab) return;
   if (!j.ok) {
     body.innerHTML = `<div class="fp-empty">${esc(j.error?.message || '读取改动失败')}</div>`;
     return;
@@ -5769,15 +5772,40 @@ const artDock = {
 
 function artStorageKey(id) { return 'art:' + id; }
 
-/* 内容区视图：'chat' | 'artifacts'；子智能体回放用 agentViewer.open 表示，与两者互斥。 */
-const convoView = { mode: 'chat' };
+/* 内容区视图：'chat' | 'artifacts' | 'file'（文件预览 / 改动预览）；子智能体回放用
+ * agentViewer.open 表示，与三者互斥。file 模式下看哪个标签记在 convoView.fileId。 */
+const convoView = { mode: 'chat', fileId: '' };
+
+/* 会话区 tab 栏里的文件标签（view:<绝对路径> / diff:<相对路径>），与「会话」「产物」
+ * 同一个 tab 栏，可关闭。文件属于工作区不属于会话：切会话不清空。 */
+const convoTabs = { list: [] };
+
+function convoTabById(id) {
+  return convoTabs.list.find((t) => t.id === id) || null;
+}
+
+function activeConvoTab() {
+  return convoView.mode === 'file' ? convoTabById(convoView.fileId) : null;
+}
+
+/* #file-view 里的两个 pane：文件预览与改动预览，按当前标签的 kind 二选一。 */
+function showFilePane(kind) {
+  const diff = $('#fp-pane-diff');
+  const view = $('#fp-pane-view');
+  if (diff) diff.hidden = kind !== 'diff';
+  if (view) view.hidden = kind !== 'view';
+}
 
 function applyConvoView() {
   const art = convoView.mode === 'artifacts';
+  const file = convoView.mode === 'file';
   const view = $('#artifact-view');
   if (view) view.hidden = !art;
+  const fileView = $('#file-view');
+  if (fileView) fileView.hidden = !file;
+  if (file) showFilePane(activeConvoTab()?.kind);
   const messages = $('#messages');
-  if (messages) messages.hidden = art || agentViewer.open;
+  if (messages) messages.hidden = art || file || agentViewer.open;
   if (art) paintArtifactView();
   invalidateRailPositions();
   hideRailPreview();
@@ -5786,7 +5814,8 @@ function applyConvoView() {
 
 function setConvoView(mode) {
   if (mode === 'artifacts' && !artifactTotal()) mode = 'chat';
-  if (mode === 'artifacts' && agentViewer.open) closeAgentView();
+  if (mode === 'file' && !convoTabById(convoView.fileId)) mode = 'chat';
+  if ((mode === 'artifacts' || mode === 'file') && agentViewer.open) closeAgentView();
   convoView.mode = mode;
   applyConvoView();
   paintAgentTabs();
@@ -6502,7 +6531,7 @@ function rebuildFromThread(thread, { preserveScroll = false, progressive = false
     scheduleRailRender();
     scheduleActivityLayout();
     paintAgentTabs();
-    if (fp.open) scheduleChangesRefresh();
+    scheduleChangesRefresh();
   };
 
   const renderTurn = (entry) => {
@@ -6622,7 +6651,7 @@ function mergeFromThread(thread, { onlyTurns = null } = {}) {
   scheduleRailRender();
   scheduleActivityLayout();
   paintAgentTabs();
-  if (fp.open) scheduleChangesRefresh();
+  scheduleChangesRefresh();
 }
 
 function mergeItem(prev, item, final) {
@@ -6971,6 +7000,7 @@ function paintAgentTabs() {
   const open = menuOpen();
   const total = artifactTotal();
   const onArt = convoView.mode === 'artifacts';
+  const onFile = convoView.mode === 'file';
   const turns = sessionTurnCount();
   const turnLabel = turnCountText(turns, hasMoreTurns());
   const chatCount = `<span class="agent-tab-count"${turns ? '' : ' hidden'}>${turnLabel}</span>`;
@@ -6981,8 +7011,8 @@ function paintAgentTabs() {
     dot = `<span class="agent-dot" data-state="waiting" title="${agg.waiting} 个任务等待中" aria-hidden="true"></span>`;
   }
   // 「会话」文字恒定：选中子智能体时不改文案，切换信息交给菜单与回放面包屑
-  const chatTab = `<button type="button" class="agent-tab${onArt ? '' : ' is-active'}" role="tab" data-act="tab-main"
-      aria-selected="${onArt ? 'false' : 'true'}" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
+  const chatTab = `<button type="button" class="agent-tab${onArt || onFile ? '' : ' is-active'}" role="tab" data-act="tab-main"
+      aria-selected="${onArt || onFile ? 'false' : 'true'}" ${has ? 'aria-haspopup="menu"' : ''} aria-expanded="${open && has}"
       title="${has ? '切换会话 / 子智能体' : '会话'}">
       <span class="agent-tab-text">会话</span>${chatCount}${dot}${has ? '<span class="agent-tab-caret" aria-hidden="true">›</span>' : ''}
     </button>`;
@@ -6992,7 +7022,12 @@ function paintAgentTabs() {
         <span class="agent-tab-text">产物</span><span class="agent-tab-count">${total}</span>
       </button>`
     : '';
-  box.innerHTML = chatTab + artTab;
+  // 文件预览 / 改动预览标签：排在最前两类标签之后，按打开先后追加，可关闭。
+  const fileTabs = convoTabs.list.map((t) => convoTabHtml(t, {
+    active: onFile && convoView.fileId === t.id,
+  })).join('');
+  box.innerHTML = chatTab + artTab + fileTabs;
+  box.querySelector('.agent-tab.is-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   syncTopbarHeight();
   if (open) paintTaskMenu();
   scheduleTaskPoll();
@@ -7450,7 +7485,7 @@ function flushPendingPaint() {
     scheduleRailRender();
     scheduleActivityLayout();
     scheduleScroll();
-    if (fp.open) scheduleChangesRefresh();
+    scheduleChangesRefresh();
   };
   step();
 }
@@ -8543,7 +8578,7 @@ function railArtifactText(names) {
   return names.length > 6 ? `${shown} 等 ${names.length} 个文件` : shown;
 }
 
-/** 步骤条跟随内容区视图：会话看轮次，产物看实际渲染的产物分组。 */
+/** 步骤条跟随内容区视图：会话看轮次，产物看实际渲染的产物分组，预览没有刻度。 */
 function railModel() {
   if (convoView.mode === 'artifacts') {
     return {
@@ -8557,6 +8592,9 @@ function railModel() {
       })),
       node: (id) => $(`#artifact-view .ap-group[data-turn-id="${cssEsc(id)}"]`),
     };
+  }
+  if (convoView.mode === 'file') {
+    return { kind: 'file', scroller: null, groups: [], node: () => null };
   }
   return {
     kind: 'chat',
@@ -8954,7 +8992,7 @@ async function handleSlash(text) {
 }
 
 async function send() {
-  if (convoView.mode === 'artifacts') setConvoView('chat');
+  if (convoView.mode !== 'chat') setConvoView('chat');
   closeFilePop(); closeSkillPop();
   const inputEl = $('#input');
   let text = inputEl.value.trim();
@@ -9601,7 +9639,7 @@ function textOffsetWithin(root, node, offset) {
 }
 
 function sourceSelectionAt(e) {
-  const tab = fpActiveTab();
+  const tab = activeConvoTab();
   const body = $('#fp-view-body');
   if (!tab || tab.kind !== 'view' || !body) return null;
   if (body.classList.contains('has-cm')) {
@@ -9774,7 +9812,18 @@ function bindAgentTabs() {
   const box = $('#agent-tabs');
   if (!box) return;
   box.addEventListener('click', (e) => {
+    const close = e.target.closest('[data-close]');
+    if (close) {
+      e.stopPropagation();
+      closeConvoTab(close.dataset.close);
+      return;
+    }
     const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'tab-file') {
+      e.stopPropagation();
+      activateConvoTab(e.target.closest('[data-act]').dataset.id);
+      return;
+    }
     if (act === 'tab-artifacts') {
       e.stopPropagation();
       setConvoView('artifacts');
@@ -9789,7 +9838,31 @@ function bindAgentTabs() {
     // 鼠标点开不抢焦点；键盘触发（Enter / Space）的 detail 为 0，把焦点放进菜单
     if (menuOpen()) closeTaskMenu(); else openTaskMenu({ focus: e.detail === 0 });
   });
+  // 文件标签中键关闭；右键复用统一的文件操作菜单（不激活、不关闭）。
+  box.addEventListener('auxclick', (e) => {
+    if (e.button !== 1) return;
+    const tab = e.target.closest('.agent-tab-file');
+    if (!tab) return;
+    e.preventDefault();
+    closeConvoTab(tab.dataset.id);
+  });
+  box.addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.agent-tab-file');
+    if (!el) return;
+    const path = fileTabPath(convoTabById(el.dataset.id), state.cwd);
+    if (!path) return;
+    e.preventDefault();
+    openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
+  });
   box.addEventListener('keydown', (e) => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      const el = e.target.closest('.agent-tab-file');
+      const path = fileTabPath(convoTabById(el?.dataset.id), state.cwd);
+      if (!path) return;
+      e.preventDefault();
+      openCtxMenuAtEvent(e, el, fileMenuItems(path, { terminal: true }));
+      return;
+    }
     if (e.key !== 'ArrowDown') return;
     if (!e.target.closest('[data-act="tab-main"]')) return;
     e.preventDefault();
@@ -10181,7 +10254,7 @@ function wireUI() {
     }
   });
   $('#fp-view-mode')?.addEventListener('click', () => {
-    const tab = fpActiveTab();
+    const tab = activeConvoTab();
     if (!tab || tab.kind !== 'view' || tab._text == null) return;
     if (tab._line) { tab._line = null; tab.raw = false; }
     else tab.raw = !tab.raw;

@@ -23,9 +23,12 @@ test('相对文件标签离开工作区、上跳或路径缺失时不猜文件',
 
 test('文件标签右键复用文件菜单，不触发激活或关闭', () => {
   const js = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
-  const at = js.indexOf("strip?.addEventListener('contextmenu'");
-  const block = js.slice(at, js.indexOf("strip?.addEventListener('keydown'", at));
-  assert.match(block, /fileTabPath\(fpTabById/);
+  // 文件预览 / 改动预览标签在会话区 tab 栏（bindAgentTabs）里右键
+  const fn = js.slice(js.indexOf('function bindAgentTabs('));
+  const at = fn.indexOf("box.addEventListener('contextmenu'");
+  assert.ok(at >= 0, '缺少会话区 tab 栏的右键绑定');
+  const block = fn.slice(at, fn.indexOf("box.addEventListener('keydown'", at));
+  assert.match(block, /fileTabPath\(convoTabById/);
   assert.match(block, /fileMenuItems\(path, \{ terminal: true \}\)/);
-  assert.doesNotMatch(block, /activateFpTab|closeFpTab/);
+  assert.doesNotMatch(block, /activateConvoTab|closeConvoTab/);
 });

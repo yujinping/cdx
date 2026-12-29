@@ -1,5 +1,5 @@
-// 右侧栏标签页的 HTML。文件树、变更和横屏对话都是常驻页，
-// 不给关闭按钮；文件预览按需打开，可关闭。
+// 右侧栏标签页的 HTML。右栏只剩常驻页（文件、变更、横屏对话），没有可关闭标签；
+// 文件预览 / 改动预览已经搬到会话区 tab 栏（见 convo-tabs.js）。
 
 import { escapeHtml as esc } from './md.js';
 
@@ -13,21 +13,14 @@ export function fileTabPath(tab, cwd = '') {
   return `${String(cwd).replace(/[\\/]+$/, '')}/${path.replace(/^\.\/+/, '')}`;
 }
 
-export function tabClosable(kind) {
-  // 文件树、变更与横屏「对话」都是常驻页：没有关闭按钮，中键等入口也忽略。
-  return kind !== 'files' && kind !== 'changes' && kind !== 'chat';
-}
-
 const FP_FIXED_KINDS = ['chat', 'changes', 'files'];
 
-/* 固定标签按「对话、变更、文件」排列，预览连续排在后面；各组内部保持原有顺序。 */
+/* 固定标签按「对话、变更、文件」排列；其它意外来的标签接在后面。 */
 export function orderFpTabs(tabs) {
   const list = Array.isArray(tabs) ? tabs : [];
-  const isPreview = (tab) => tab?.kind === 'view' || tab?.kind === 'diff';
   const fixed = FP_FIXED_KINDS.flatMap((kind) => list.filter((tab) => tab?.kind === kind));
-  const previews = list.filter(isPreview);
-  const others = list.filter((tab) => !FP_FIXED_KINDS.includes(tab?.kind) && !isPreview(tab));
-  return [...fixed, ...previews, ...others];
+  const others = list.filter((tab) => !FP_FIXED_KINDS.includes(tab?.kind));
+  return [...fixed, ...others];
 }
 
 /**
@@ -38,14 +31,9 @@ export function tabHtml(tab, { active = false, count = 0 } = {}) {
   const badge = tab.kind === 'changes'
     ? `<span id="fp-change-count" class="fp-count"${count ? '' : ' hidden'}>${Number(count) || 0}</span>`
     : '';
-  const close = tabClosable(tab.kind)
-    ? `
-      <button type="button" class="fp-tab-x" data-close="${esc(tab.id)}"
-              title="关闭 ${esc(tab.title)}" aria-label="关闭 ${esc(tab.title)}">✕</button>`
-    : '';
-  return `<div class="fp-tab${active ? ' active' : ''}${tabClosable(tab.kind) ? '' : ' no-x'}" data-id="${esc(tab.id)}" role="tab" aria-selected="${active}">
+  return `<div class="fp-tab${active ? ' active' : ''} no-x" data-id="${esc(tab.id)}" role="tab" aria-selected="${active}">
       <button type="button" class="fp-tab-label" data-activate="${esc(tab.id)}" title="${esc(tab.title)}"
-              tabindex="${active ? '0' : '-1'}">${esc(tab.title)}${badge}</button>${close}
+              tabindex="${active ? '0' : '-1'}">${esc(tab.title)}${badge}</button>
     </div>`;
 }
 

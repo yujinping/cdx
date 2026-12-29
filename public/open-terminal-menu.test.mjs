@@ -45,10 +45,13 @@ test('文件树和文件标签右键显式启用终端项', async () => {
   assert.match(treeMenu, /dirMenuItems\(row\.dataset\.path, false, \{ terminal: true \}\)/);
   assert.match(treeMenu, /fileMenuItems\(row\.dataset\.path, \{ terminal: true \}\)/);
 
-  const tabMenu = between(js, "strip?.addEventListener('contextmenu'", "strip?.addEventListener('keydown'");
+  // 文件预览 / 改动预览标签已经搬到会话区 tab 栏：右键菜单在 bindAgentTabs 里
+  const box = between(js, 'function bindAgentTabs(', '\nfunction ');
+  const tabMenu = between(box, "box.addEventListener('contextmenu'", "box.addEventListener('keydown'");
+  assert.match(tabMenu, /fileTabPath\(convoTabById/);
   assert.match(tabMenu, /fileMenuItems\(path, \{ terminal: true \}\)/);
-  assert.doesNotMatch(tabMenu, /activateFpTab|closeFpTab/);
-  const tabKeys = between(js, "strip?.addEventListener('keydown'", "if (e.key !== 'ArrowLeft'");
+  assert.doesNotMatch(tabMenu, /activateConvoTab|closeConvoTab/);
+  const tabKeys = between(box, "box.addEventListener('keydown'", "// 外部关闭");
   assert.match(tabKeys, /fileMenuItems\(path, \{ terminal: true \}\)/);
 });
 

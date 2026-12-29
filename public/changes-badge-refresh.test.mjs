@@ -17,8 +17,9 @@ test('打开右栏在非变更标签时拉取一次 Git 状态更新徽标', asy
   const fn = between(js, 'function openFilePanel(', 'function setFilePanel(');
   assert.match(fn, /tab\?\.kind !== 'changes'/);
   assert.match(fn, /fpTabById\('changes'\)/);
-  assert.match(fn, /kind === 'diff'/);
   assert.match(fn, /refreshChanges\(\)/);
+  // 改动预览已不在右栏 fp.tabs 里
+  assert.doesNotMatch(fn, /kind === 'diff'/);
 });
 
 test('切换到变更标签继续刷新变更数据', async () => {

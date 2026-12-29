@@ -45,5 +45,5 @@ test('app.js 有横屏进入/退出与幂等媒体查询', async () => {
 
 test('chat 标签不写入 fp-tab 持久化', async () => {
   const js = await read('app.js');
-  assert.match(js, /kind !== 'diff' && tab\.kind !== 'chat'/);
+  assert.match(js, /if \(persist && tab\.kind !== 'chat'\) LS\.set\('fp-tab', tab\.id\)/);
 });

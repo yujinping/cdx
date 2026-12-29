@@ -1057,7 +1057,12 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   margin: 6px 0 6px;
   padding: 0;
   min-width: 0;
+  /* 文件标签多了横向滚动，不换行也不撑破顶栏 */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.agent-tabs::-webkit-scrollbar { display: none; }
 .agent-tabs-spacer { flex: 1; min-width: 0; }
 .agent-tab {
   position: relative;
@@ -1106,6 +1111,49 @@ button.agent-row:focus-visible { outline: 2px solid var(--accent); outline-offse
   transform: rotate(90deg);
   transition: transform 0.12s;
 }
+
+/* 会话区 tab 栏里的文件标签（文件预览 / 改动预览）：与 .agent-tab 同款，可关闭 */
+.agent-tab-file { padding: 0 2px 0 0; gap: 0; }
+.agent-tab-label {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  max-width: 170px;
+  padding: 0 4px 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.agent-tab-label:hover { color: var(--text); }
+.agent-tab-label:focus-visible { outline: none; box-shadow: var(--ring); }
+.agent-tab-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-tab-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-2);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.agent-tab-x:hover { color: var(--text); background: var(--hover); }
+.agent-tab-x:focus-visible { outline: none; box-shadow: var(--ring); }
 
 /* tab 上的状态点：六态，文字与颜色双编码 */
 .agent-dot[data-state="pending"],
@@ -2845,6 +2893,17 @@ a.artifact-ref:has(> code) { border-bottom-color: transparent; }
   user-select: none;
 }
 .artifact-view[hidden] { display: none; }
+
+/* 会话区的预览视图（文件预览 / 改动预览，一级 tab）：撑满主栏，与消息 / 产物 / 回放互斥 */
+.file-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.file-view[hidden] { display: none; }
+
 .artifact-view * {
   -webkit-user-select: none;
   user-select: none;
@@ -3158,13 +3217,6 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .fp-tab-label:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 5px; }
-.fp-tab-x {
-  flex: none; border: 0; background: none; color: var(--muted-2);
-  width: 18px; height: 18px; padding: 0; border-radius: 5px;
-  font-size: 10px; line-height: 18px; opacity: 0.55;
-}
-.fp-tab:hover .fp-tab-x, .fp-tab.active .fp-tab-x { opacity: 1; }
-.fp-tab-x:hover { color: var(--text); background: rgba(255, 255, 255, 0.1); }
 .fp-count {
   min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
   font-size: 10px; line-height: 16px; text-align: center;
@@ -3194,6 +3246,7 @@ body.resizing { cursor: col-resize; -webkit-user-select: none; user-select: none
 
 .fp-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .fp-pane[hidden] { display: none; }
+.file-view > .fp-pane { background: var(--bg); }
 .fp-note { font-size: 10.5px; color: var(--muted-2); white-space: nowrap; }
 
 .fp-head {
