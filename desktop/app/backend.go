@@ -57,6 +57,7 @@ type Backend interface {
 	Health(ctx context.Context) (api.Health, error)
 	Bootstrap(ctx context.Context) (api.Bootstrap, error)
 	Pending(ctx context.Context) (api.PendingResponse, error)
+	CodexVersion(ctx context.Context) (api.CodexVersionResponse, error)
 
 	Threads(ctx context.Context, q ThreadsQuery) (api.ThreadsResponse, error)
 	ThreadSearch(ctx context.Context, threadID, query string, limit int) (api.ThreadSearchResponse, error)

@@ -133,6 +133,31 @@ func TestDraftIsolationAndImages(t *testing.T) {
 	}
 }
 
+// 附件 chip 显示上传时的原始文件名，而不是服务端按内容哈希落盘的名字；
+// 重复上传同一张图时保留第一张的名字。
+func TestDraftImageNamePreservesOriginalName(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	b.uploadFn = func(context.Context, string, []byte) (UploadResponse, error) {
+		return UploadResponse{OK: true, Path: "/uploads/64e855f.png"}, nil
+	}
+	if _, err := s.UploadAndAttach(context.Background(), "shot.png", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DraftImageName("/uploads/64e855f.png"); got != "shot.png" {
+		t.Fatalf("DraftImageName = %q, want shot.png", got)
+	}
+	if _, err := s.UploadAndAttach(context.Background(), "later.png", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.DraftImageName("/uploads/64e855f.png"); got != "shot.png" {
+		t.Fatalf("duplicate changed name to %q, want shot.png", got)
+	}
+	if got := s.DraftImageName("/uploads/other.png"); got != "other.png" {
+		t.Fatalf("fallback DraftImageName = %q, want other.png", got)
+	}
+}
+
 func TestSendStartsNewThreadAndTurn(t *testing.T) {
 	b := &fakeBackend{}
 	s := newTestState(t, b)

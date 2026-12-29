@@ -390,6 +390,74 @@ func TestExportThread(t *testing.T) {
 	}
 }
 
+func TestExportThreadJSON(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Now = func() time.Time { return time.Date(2026, 12, 29, 7, 4, 5, 0, time.UTC) }
+	b.rpcFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		if method == "thread/turns/list" {
+			return mustJSON(map[string]any{
+				"data": []any{map[string]any{
+					"id": "turn1",
+					"items": []any{
+						map[string]any{"id": "i1", "type": "agentMessage", "text": "回答"},
+					},
+				}},
+			}), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	s.CurrentID = "t1"
+	s.Current = &Conversation{ThreadID: "t1", Title: "会话A", Cwd: "/work"}
+
+	out, err := s.ExportThreadJSON(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		Cwd        string `json:"cwd"`
+		ExportedAt string `json:"exportedAt"`
+		Items      []Item `json:"items"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("exported JSON: %v\n%s", err, out)
+	}
+	if got.ID != "t1" || got.Name != "会话A" || got.Cwd != "/work" {
+		t.Fatalf("exported thread = %+v", got)
+	}
+	if got.ExportedAt != "2026-12-29T07:04:05Z" {
+		t.Fatalf("exportedAt = %q", got.ExportedAt)
+	}
+	if len(got.Items) != 1 || got.Items[0].Text != "回答" {
+		t.Fatalf("exported items = %+v", got.Items)
+	}
+
+	// Another thread exports only its id and an empty item list.
+	out, err = s.ExportThreadJSON(context.Background(), "t2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var other map[string]any
+	if err := json.Unmarshal(out, &other); err != nil {
+		t.Fatal(err)
+	}
+	if other["id"] != "t2" {
+		t.Fatalf("other id = %v", other["id"])
+	}
+	if items, ok := other["items"].([]any); !ok || len(items) != 0 {
+		t.Fatalf("other items = %v", other["items"])
+	}
+	if _, hasName := other["name"]; hasName {
+		t.Fatalf("other thread should not carry a title: %s", out)
+	}
+
+	if out, err := s.ExportThreadJSON(context.Background(), ""); err != nil || out != nil {
+		t.Fatalf("empty export = %v %v", out, err)
+	}
+}
+
 func TestEditAndResend(t *testing.T) {
 	b := &fakeBackend{}
 	s := newTestState(t, b)

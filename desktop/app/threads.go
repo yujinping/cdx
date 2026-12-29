@@ -27,6 +27,53 @@ type ThreadRow struct {
 	Unread   bool `json:"-"`
 }
 
+// UnmarshalJSON decodes one app-server thread record. The app-server sends
+// timestamps as (fractional) Unix seconds while rows we build locally use
+// milliseconds; both are accepted and normalised to milliseconds with the
+// same heuristic as the Web UI's relTime (anything below 1e12 is seconds).
+func (t *ThreadRow) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID             string          `json:"id"`
+		Name           string          `json:"name"`
+		Preview        string          `json:"preview"`
+		Cwd            string          `json:"cwd"`
+		CreatedAt      json.Number     `json:"createdAt"`
+		UpdatedAt      json.Number     `json:"updatedAt"`
+		FirstMessageAt json.Number     `json:"firstMessageAt"`
+		Status         json.RawMessage `json:"status"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = ThreadRow{
+		ID:             raw.ID,
+		Name:           raw.Name,
+		Preview:        raw.Preview,
+		Cwd:            raw.Cwd,
+		CreatedAt:      threadTimeMs(raw.CreatedAt),
+		UpdatedAt:      threadTimeMs(raw.UpdatedAt),
+		FirstMessageAt: threadTimeMs(raw.FirstMessageAt),
+		Status:         raw.Status,
+	}
+	return nil
+}
+
+// threadTimeMs converts an app-server timestamp (Unix seconds, possibly
+// fractional) or one of our millisecond timestamps into milliseconds.
+func threadTimeMs(n json.Number) int64 {
+	if n == "" {
+		return 0
+	}
+	v, err := n.Float64()
+	if err != nil || v <= 0 {
+		return 0
+	}
+	if v < 1e12 {
+		v *= 1000
+	}
+	return int64(v)
+}
+
 // ThreadActivityTime is the max of the three timestamps; 0 when unknown.
 func ThreadActivityTime(t ThreadRow) int64 {
 	max := int64(0)

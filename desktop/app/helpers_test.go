@@ -41,6 +41,7 @@ type fakeBackend struct {
 	healthFn     func(context.Context) (api.Health, error)
 	bootstrapFn  func(context.Context) (api.Bootstrap, error)
 	pendingFn    func(context.Context) (api.PendingResponse, error)
+	codexVerFn   func(context.Context) (api.CodexVersionResponse, error)
 	threadsFn    func(context.Context, ThreadsQuery) (api.ThreadsResponse, error)
 	searchFn     func(context.Context, string, string, int) (api.ThreadSearchResponse, error)
 	usageFn      func(context.Context, string) (api.ThreadUsageResponse, error)
@@ -110,6 +111,13 @@ func (f *fakeBackend) Pending(ctx context.Context) (api.PendingResponse, error) 
 		return f.pendingFn(ctx)
 	}
 	return api.PendingResponse{OK: true}, nil
+}
+
+func (f *fakeBackend) CodexVersion(ctx context.Context) (api.CodexVersionResponse, error) {
+	if f.codexVerFn != nil {
+		return f.codexVerFn(ctx)
+	}
+	return api.CodexVersionResponse{}, nil
 }
 
 func (f *fakeBackend) Threads(ctx context.Context, q ThreadsQuery) (api.ThreadsResponse, error) {

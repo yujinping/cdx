@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -477,6 +478,16 @@ func (s *State) DraftImages() []string {
 	return nil
 }
 
+// DraftImageName is the name an attachment was uploaded under, which the
+// composer shows on its chip the way the Web UI shows File.name. Images that
+// did not come through UploadAndAttach fall back to their stored file name.
+func (s *State) DraftImageName(path string) string {
+	if name := s.imageNames[path]; name != "" {
+		return name
+	}
+	return filepath.Base(path)
+}
+
 // SetDraftImages replaces the pending attachments.
 func (s *State) SetDraftImages(paths []string) {
 	key := s.draftKey()
@@ -533,7 +544,14 @@ func (s *State) UploadAndAttach(ctx context.Context, name string, data []byte) (
 		s.Toast("上传失败")
 		return "", errNoUploadPath
 	}
-	s.AddDraftImage(res.Path)
+	if s.AddDraftImage(res.Path) {
+		if s.imageNames == nil {
+			s.imageNames = map[string]string{}
+		}
+		if name != "" {
+			s.imageNames[res.Path] = name
+		}
+	}
 	return res.Path, nil
 }
 

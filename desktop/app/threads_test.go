@@ -29,6 +29,38 @@ func TestThreadLabelAndActivityTime(t *testing.T) {
 	}
 }
 
+// app-server 的 thread 记录把时间写成 Unix 秒（可带小数），而本地行用毫秒；
+// 两种都要解出来，否则 decodeThreadRow 拿不到 ID，新会话直接失败。
+func TestThreadRowUnmarshalTimestamps(t *testing.T) {
+	var row ThreadRow
+	raw := `{"id":"t1","name":"x","createdAt":1798571616.602116,"updatedAt":1798571617.25,"firstMessageAt":1798571618}`
+	if err := json.Unmarshal([]byte(raw), &row); err != nil {
+		t.Fatalf("unmarshal seconds: %v", err)
+	}
+	if row.ID != "t1" {
+		t.Fatalf("id = %q, want t1", row.ID)
+	}
+	if row.CreatedAt != 1798571616602 || row.UpdatedAt != 1798571617250 || row.FirstMessageAt != 1798571618000 {
+		t.Fatalf("seconds timestamps = %d %d %d", row.CreatedAt, row.UpdatedAt, row.FirstMessageAt)
+	}
+
+	var ms ThreadRow
+	if err := json.Unmarshal([]byte(`{"id":"t2","updatedAt":1700000000123}`), &ms); err != nil {
+		t.Fatalf("unmarshal milliseconds: %v", err)
+	}
+	if ms.UpdatedAt != 1700000000123 {
+		t.Fatalf("millisecond timestamp = %d", ms.UpdatedAt)
+	}
+
+	var empty ThreadRow
+	if err := json.Unmarshal([]byte(`{"id":"t3","createdAt":null}`), &empty); err != nil {
+		t.Fatalf("unmarshal null: %v", err)
+	}
+	if empty.CreatedAt != 0 {
+		t.Fatalf("null timestamp = %d, want 0", empty.CreatedAt)
+	}
+}
+
 func TestOrderThreadsUpdatedAndTitle(t *testing.T) {
 	list := []ThreadRow{
 		{ID: "a", Name: "会话 10", UpdatedAt: 1},

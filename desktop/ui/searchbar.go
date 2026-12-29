@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 
+	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 )
 
@@ -15,7 +16,13 @@ func (m *Model) searchBarView() {
 	t := vui.PageTheme()
 	vui.Column().FillWidth().PadX(12).PadY(7).Gap(6).Background(t.Card).Children(func() {
 		vui.Row().FillWidth().Gap(8).Children(func() {
-			field := vui.TextField(&m.S.Search.Query, "会话内搜索", "搜索当前会话…").Grow(1)
+			field := vui.TextField(&m.S.Search.Query, "会话内搜索", "搜索当前会话…").Grow(1).OnKey(func(event gfx.KeyEvent) gfx.EventResult {
+				if event.Key == gfx.KeyEscape {
+					m.toggleSearch()
+					return gfx.EventResult{Handled: true, Repaint: true}
+				}
+				return gfx.EventResult{}
+			})
 			if field.Changed() || field.Submitted() {
 				if err := m.S.SearchThread(m.Context(), m.S.Search.Query); err != nil {
 					m.toast("搜索失败：" + err.Error())
@@ -47,11 +54,28 @@ func (m *Model) searchBarView() {
 		for i := range hits {
 			vui.KeyInt(i)
 			hit := hits[i]
-			if vui.Button(hit.Snippet).Small().Link().Clicked() {
-				m.jumpToSearchHit(i)
-			}
+			vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
+				vui.Text(searchHitRole(hit.Role)).Small().Muted()
+				if vui.Button(hit.Snippet).Small().Link().Clicked() {
+					m.jumpToSearchHit(i)
+				}
+			})
 		}
 	})
+}
+
+// searchHitRole is the role label the Web results show before each snippet.
+func searchHitRole(role string) string {
+	switch role {
+	case "user":
+		return "你"
+	case "assistant":
+		return "AI"
+	case "":
+		return "消息"
+	default:
+		return role
+	}
 }
 
 func (m *Model) jumpToSearchHit(index int) {

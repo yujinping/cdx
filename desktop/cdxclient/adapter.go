@@ -25,6 +25,10 @@ func (b *backend) Pending(ctx context.Context) (api.PendingResponse, error) {
 	return b.c.Pending(ctx)
 }
 
+func (b *backend) CodexVersion(ctx context.Context) (api.CodexVersionResponse, error) {
+	return b.c.CodexVersion(ctx)
+}
+
 func (b *backend) Threads(ctx context.Context, q app.ThreadsQuery) (api.ThreadsResponse, error) {
 	return b.c.Threads(ctx, ThreadsQuery{
 		Search:   q.Search,

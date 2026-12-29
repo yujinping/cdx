@@ -20,9 +20,10 @@ type State struct {
 	// Now is the clock seam (tests inject a fake).
 	Now func() time.Time
 
-	Conn    ConnStatus
-	Version string
-	Boot    *api.Bootstrap
+	Conn         ConnStatus
+	Version      string
+	CodexVersion string
+	Boot         *api.Bootstrap
 
 	Settings       api.Settings
 	SettingsLoaded bool
@@ -87,6 +88,7 @@ type State struct {
 	usageByThread  map[string]api.UsageSnapshot
 	drafts         map[string]string
 	draftImages    map[string][]string
+	imageNames     map[string]string
 }
 
 // New builds a State with defaults taken from the local config.
@@ -106,6 +108,7 @@ func New(b Backend, local *platform.LocalConfig) *State {
 		usageByThread:  map[string]api.UsageSnapshot{},
 		drafts:         map[string]string{},
 		draftImages:    map[string][]string{},
+		imageNames:     map[string]string{},
 	}
 	if s.SortMode != "title" {
 		s.SortMode = "updated"
@@ -147,6 +150,9 @@ func (s *State) LoadBootstrap(ctx context.Context) error {
 	s.Boot = &boot
 	if boot.Version != "" {
 		s.Version = boot.Version
+	}
+	if v, err := s.Backend.CodexVersion(ctx); err == nil && v.Version != "" {
+		s.CodexVersion = v.Version
 	}
 	if s.WorkDir == "" {
 		s.WorkDir = boot.CWD

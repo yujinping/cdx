@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/yujinping/cdx/api"
 )
@@ -247,6 +248,35 @@ func (s *State) ExportThread(ctx context.Context, id string) (string, error) {
 		}
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// ExportThreadJSON renders the conversation as the JSON file the Web UI
+// writes: the open thread carries its title, cwd and flattened items; any
+// other thread exports just its id and an empty item list.
+func (s *State) ExportThreadJSON(ctx context.Context, id string) ([]byte, error) {
+	if id == "" {
+		return nil, nil
+	}
+	out := map[string]any{
+		"id":         id,
+		"exportedAt": s.now().UTC().Format(time.RFC3339),
+	}
+	items := []Item{}
+	if id == s.CurrentID {
+		if turns, err := s.fetchAllTurns(ctx, id); err == nil {
+			for _, t := range turns {
+				items = append(items, t.Items...)
+			}
+		} else if s.Current != nil {
+			for _, t := range s.Current.Turns {
+				items = append(items, t.Items...)
+			}
+		}
+		out["name"] = s.CurrentTitle()
+		out["cwd"] = s.CurrentCwd()
+	}
+	out["items"] = items
+	return json.MarshalIndent(out, "", "  ")
 }
 
 // fetchAllTurns pages through thread/turns/list (up to 30 pages of 100),

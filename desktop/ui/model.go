@@ -37,6 +37,13 @@ type Model struct {
 	// a window resize is told apart from a drag (only a drag is persisted).
 	sideSpan  float32
 	rightSpan float32
+	// sideSettle is the frame after the sidebar width was set from outside the
+	// splitter (a double click restoring the default), when the stale Pos must
+	// not be read as a drag.
+	sideSettle bool
+	// rightSettle is the frame after the splitter was given a new span, when
+	// the splitter may clamp Pos to the room it has.
+	rightSettle bool
 
 	// Composer binding. The TextArea edits draftField (a Field owns the
 	// editor's undo history and selection, which the native Edit menu drives);
@@ -230,12 +237,34 @@ func (m *Model) shortcuts() {
 	if vui.Shortcut(vui.Primary, ".") {
 		_ = m.S.Stop(m.Context())
 	}
+	if vui.Shortcut(vui.Primary, "enter") {
+		m.submitComposer()
+	}
 	if vui.Shortcut(vui.Alt, "up") {
 		_ = m.S.MoveThread(m.Context(), -1)
 	}
 	if vui.Shortcut(vui.Alt, "down") {
 		_ = m.S.MoveThread(m.Context(), 1)
 	}
+	if vui.Shortcut(0, "escape") {
+		m.handleEscape()
+	}
+}
+
+// handleEscape runs Escape in the Web shortcut order: close the search strip
+// first, then decline the top-most approval Escape can answer. Widgets call
+// it when the keyboard focus is a text field, where a page Shortcut does not
+// act; the page Shortcut covers the rest.
+func (m *Model) handleEscape() bool {
+	if m.searchOpen {
+		m.toggleSearch()
+		return true
+	}
+	if m.S == nil {
+		return false
+	}
+	denied, _ := m.S.DenyFirstEsc(m.Context())
+	return denied
 }
 
 func (m *Model) newThread() {

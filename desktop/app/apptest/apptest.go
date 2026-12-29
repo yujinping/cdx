@@ -44,37 +44,38 @@ type FSCall struct {
 type Fake struct {
 	Mu sync.Mutex
 
-	HealthFn     func(context.Context) (api.Health, error)
-	BootstrapFn  func(context.Context) (api.Bootstrap, error)
-	PendingFn    func(context.Context) (api.PendingResponse, error)
-	ThreadsFn    func(context.Context, app.ThreadsQuery) (api.ThreadsResponse, error)
-	SearchFn     func(context.Context, string, string, int) (api.ThreadSearchResponse, error)
-	UsageFn      func(context.Context, string) (api.ThreadUsageResponse, error)
-	ChangesFn    func(context.Context, string) (api.ThreadChangesResponse, error)
-	ActionFn     func(context.Context, string, string, map[string]any) (json.RawMessage, error)
-	SettingsFn   func(context.Context) (api.SettingsResponse, error)
-	SaveSetFn    func(context.Context, map[string]any) (api.SettingsResponse, error)
-	WorkspacesFn func(context.Context) (api.WorkspacesResponse, error)
-	WsOpFn       func(context.Context, string, string) (api.WorkspacesResponse, error)
-	GitStatusFn  func(context.Context, string) (api.GitStatusResponse, error)
-	GitDiffFn    func(context.Context, app.GitDiffQuery) (api.GitDiffResponse, error)
-	GitBranchFn  func(context.Context, string) (api.GitBranchesResponse, error)
-	GitCheckFn   func(context.Context, string, string) (api.GitBranchesResponse, error)
-	FSFn         func(context.Context, string, bool) (api.FSResponse, error)
-	FilesFn      func(context.Context, string, string) (api.FilesResponse, error)
-	FileFn       func(context.Context, string, string) (api.FileViewResponse, error)
-	SkillsFn     func(context.Context, string) (api.SkillsResponse, error)
-	CostFn       func(context.Context) (api.CostResponse, error)
-	CostApplyFn  func(context.Context, []string) (api.CostResponse, error)
-	DiagFn       func(context.Context) (api.DiagResponse, error)
-	RPCFn        func(context.Context, string, any, int) (json.RawMessage, error)
-	RespondFn    func(context.Context, json.RawMessage, any, any) error
-	UploadFn     func(context.Context, string, []byte) (app.UploadResponse, error)
-	ImageFn      func(context.Context, string) ([]byte, error)
-	OpenFn       func(context.Context, app.OpenRequest) error
-	RevealFn     func(context.Context, string) error
-	TerminalFn   func(context.Context, string) error
-	EventsFn     func(context.Context, func(app.Event), func(app.ConnStatus)) error
+	HealthFn       func(context.Context) (api.Health, error)
+	BootstrapFn    func(context.Context) (api.Bootstrap, error)
+	PendingFn      func(context.Context) (api.PendingResponse, error)
+	CodexVersionFn func(context.Context) (api.CodexVersionResponse, error)
+	ThreadsFn      func(context.Context, app.ThreadsQuery) (api.ThreadsResponse, error)
+	SearchFn       func(context.Context, string, string, int) (api.ThreadSearchResponse, error)
+	UsageFn        func(context.Context, string) (api.ThreadUsageResponse, error)
+	ChangesFn      func(context.Context, string) (api.ThreadChangesResponse, error)
+	ActionFn       func(context.Context, string, string, map[string]any) (json.RawMessage, error)
+	SettingsFn     func(context.Context) (api.SettingsResponse, error)
+	SaveSetFn      func(context.Context, map[string]any) (api.SettingsResponse, error)
+	WorkspacesFn   func(context.Context) (api.WorkspacesResponse, error)
+	WsOpFn         func(context.Context, string, string) (api.WorkspacesResponse, error)
+	GitStatusFn    func(context.Context, string) (api.GitStatusResponse, error)
+	GitDiffFn      func(context.Context, app.GitDiffQuery) (api.GitDiffResponse, error)
+	GitBranchFn    func(context.Context, string) (api.GitBranchesResponse, error)
+	GitCheckFn     func(context.Context, string, string) (api.GitBranchesResponse, error)
+	FSFn           func(context.Context, string, bool) (api.FSResponse, error)
+	FilesFn        func(context.Context, string, string) (api.FilesResponse, error)
+	FileFn         func(context.Context, string, string) (api.FileViewResponse, error)
+	SkillsFn       func(context.Context, string) (api.SkillsResponse, error)
+	CostFn         func(context.Context) (api.CostResponse, error)
+	CostApplyFn    func(context.Context, []string) (api.CostResponse, error)
+	DiagFn         func(context.Context) (api.DiagResponse, error)
+	RPCFn          func(context.Context, string, any, int) (json.RawMessage, error)
+	RespondFn      func(context.Context, json.RawMessage, any, any) error
+	UploadFn       func(context.Context, string, []byte) (app.UploadResponse, error)
+	ImageFn        func(context.Context, string) ([]byte, error)
+	OpenFn         func(context.Context, app.OpenRequest) error
+	RevealFn       func(context.Context, string) error
+	TerminalFn     func(context.Context, string) error
+	EventsFn       func(context.Context, func(app.Event), func(app.ConnStatus)) error
 
 	RPCCalls       []RPCCall
 	RespondCalls   []RespondCall
@@ -113,6 +114,14 @@ func (f *Fake) Pending(ctx context.Context) (api.PendingResponse, error) {
 		return f.PendingFn(ctx)
 	}
 	return api.PendingResponse{OK: true}, nil
+}
+
+// CodexVersion implements app.Backend.
+func (f *Fake) CodexVersion(ctx context.Context) (api.CodexVersionResponse, error) {
+	if f.CodexVersionFn != nil {
+		return f.CodexVersionFn(ctx)
+	}
+	return api.CodexVersionResponse{OK: true, Version: "0.1.0"}, nil
 }
 
 // Threads implements app.Backend.

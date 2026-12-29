@@ -10,24 +10,48 @@ import (
 // the whole window from the model, and nothing declared here is kept past the
 // frame.
 func (m *Model) page() {
+	m.syncRightSplit()
 	m.shortcuts()
+	// The /export slash command asks for the open conversation to be saved as
+	// Markdown; there is no menu for it, so the page consumes the request.
+	if m.S != nil && m.S.ExportRequested {
+		m.S.ExportRequested = false
+		m.exportThreadMarkdown(m.S.CurrentID)
+	}
 
 	vui.Column().Fill().Children(func() {
 		m.topBarView()
 		m.bannerView()
 		vui.Row().FillWidth().Grow(1).Children(func() {
 			m.sidebarView()
-			vui.Column().Grow(1).FillHeight().Children(func() {
-				m.searchBarView()
-				m.chatView()
-				m.approvalCardsView()
-				m.composerView()
+			vui.Row().FillWidth().Grow(1).Children(func() {
+				m.conversationColumn()
+				m.rightPanelView()
 			})
-			m.rightPanelView()
 		})
 	})
 	m.overlaysView()
 	vui.Toasts(&m.toaster)
+}
+
+// conversationColumn is the middle pane. While the right panel is open the
+// right splitter sizes this pane (its Pos is the pane before the divider), and
+// the panel takes the rest.
+func (m *Model) conversationColumn() {
+	col := vui.Column().FillHeight().Shrink(0)
+	if m.S.Panel.Open && m.rightSplit.Pos > 0 {
+		col = col.Width(m.rightSplit.Pos)
+	} else {
+		// A zero basis keeps the pane's content from deciding its width before
+		// the splitter has a span to place it in.
+		col = col.Width(0).Grow(1)
+	}
+	col.Children(func() {
+		m.searchBarView()
+		m.chatView()
+		m.approvalCardsView()
+		m.composerView()
+	})
 }
 
 // topBarView is the window toolbar: the product name, the conversation title,

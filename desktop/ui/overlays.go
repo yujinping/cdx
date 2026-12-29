@@ -13,6 +13,7 @@ func (m *Model) overlaysView() {
 	m.paletteModal()
 	m.settingsModal()
 	m.diagModal()
+	m.sidebarOverlays()
 	m.imagePreviewView()
 }
 
