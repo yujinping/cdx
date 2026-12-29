@@ -18,7 +18,9 @@ func (m *Model) page() {
 		vui.Row().FillWidth().Grow(1).Children(func() {
 			m.sidebarView()
 			vui.Column().Grow(1).FillHeight().Children(func() {
+				m.searchBarView()
 				m.chatView()
+				m.approvalCardsView()
 				m.composerView()
 			})
 			m.rightPanelView()

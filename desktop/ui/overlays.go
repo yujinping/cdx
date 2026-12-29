@@ -1,68 +1,74 @@
 package ui
 
 import (
+	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/command"
+	"github.com/vivaui/viva/ui/imagepreview"
+
+	"github.com/yujinping/cdx/desktop/app"
 )
 
 // overlaysView declares everything that floats above the three-pane shell.
-// The full settings panel, approval cards, image preview and diagnostics body
-// arrive with the overlays task; the palette and search work already.
 func (m *Model) overlaysView() {
 	m.paletteModal()
-	m.searchBar()
 	m.settingsModal()
 	m.diagModal()
+	m.imagePreviewView()
 }
 
-// paletteModal is the Cmd+K thread switcher.
+// paletteModal is the Cmd+K thread switcher. The query is a real TextField so
+// the modal's first control is the filter itself; Enter opens the highlighted
+// thread and Escape closes the modal through the shared Modal behavior.
 func (m *Model) paletteModal() {
-	vui.Modal(&m.paletteOpen, "切换会话", vui.ModalSpec{Width: 560}, func() {
-		command.View("Command", &m.palette).Height(320)
+	vui.Modal(&m.paletteOpen, "切换会话", vui.ModalSpec{Width: 560, Height: 430}, func() {
+		vui.Column().FillWidth().Height(320).Gap(6).Children(func() {
+			field := vui.TextField(&m.paletteQuery, "Command", "搜索会话…").OnKey(func(event gfx.KeyEvent) gfx.EventResult {
+				switch event.Key {
+				case gfx.KeyDown:
+					m.movePaletteSelection(1)
+					return gfx.EventResult{Handled: true, Repaint: true}
+				case gfx.KeyUp:
+					m.movePaletteSelection(-1)
+					return gfx.EventResult{Handled: true, Repaint: true}
+				case gfx.KeyEnter:
+					m.choosePaletteSelected()
+					return gfx.EventResult{Handled: true, Repaint: true}
+				}
+				return gfx.EventResult{}
+			})
+			if field.Changed() {
+				m.paletteSelected = 0
+				m.fillPalette(m.paletteQuery)
+			}
+			if len(m.paletteThreads) == 0 {
+				vui.Text("没有匹配的会话").Muted()
+				return
+			}
+			for i := range m.paletteThreads {
+				vui.KeyInt(i)
+				thread := m.paletteThreads[i]
+				button := vui.Button(app.ThreadLabel(thread)).Ghost().Small().FillWidth()
+				if i == m.paletteSelected {
+					button = button.Secondary()
+				}
+				if button.Clicked() {
+					m.choosePalette(i)
+				}
+			}
+		})
 	}, nil)
 }
 
-// searchBar is the in-conversation search (Cmd+F).
-func (m *Model) searchBar() {
-	if !m.searchOpen {
+// imagePreviewView keeps the imagepreview control's own modal alive. The
+// component owns Escape/close and remembers zoom and pan in its Preview.
+func (m *Model) imagePreviewView() {
+	if m.viewer.preview == nil || !m.viewer.preview.IsOpen() {
 		return
 	}
-	t := vui.PageTheme()
-	vui.Row().FillWidth().PadX(12).PadY(6).Gap(8).Background(t.Card).Children(func() {
-		field := vui.TextField(&m.S.Search.Query, "会话内搜索", "搜索当前会话…").Grow(1)
-		if field.Changed() || field.Submitted() {
-			_ = m.S.SearchThread(m.Context(), m.S.Search.Query)
-		}
-		if vui.Button("关闭搜索").Small().Clicked() {
-			m.toggleSearch()
-		}
+	m.viewer.preview.View(imagepreview.Spec{
+		Bitmap: m.viewer.bitmap,
+		Title:  m.viewer.title,
+		Width:  640,
+		Height: 420,
 	})
-}
-
-// openSettings shows the settings panel.
-func (m *Model) openSettings() {
-	m.settingsOpen = true
-	_ = m.S.LoadSettings(m.Context())
-}
-
-func (m *Model) settingsModal() {
-	vui.Modal(&m.settingsOpen, "设置", vui.ModalSpec{Width: 640}, func() {
-		vui.Text("设置面板")
-	}, nil)
-}
-
-// openDiag shows runtime diagnostics.
-func (m *Model) openDiag() {
-	m.diagOpen = true
-	_ = m.S.LoadDiag(m.Context())
-}
-
-func (m *Model) diagModal() {
-	vui.Modal(&m.diagOpen, "诊断", vui.ModalSpec{Width: 560}, func() {
-		if m.S.Diag == nil {
-			vui.Text("加载中…")
-			return
-		}
-		vui.Text("诊断数据已加载")
-	}, nil)
 }

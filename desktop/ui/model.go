@@ -10,7 +10,7 @@ import (
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
-	"github.com/vivaui/viva/ui/command"
+	"github.com/vivaui/viva/ui/imagepreview"
 
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/platform"
@@ -44,14 +44,22 @@ type Model struct {
 	draftFor string
 
 	// Command palette (Cmd+K).
-	paletteOpen bool
-	palette     command.State
-	paletteIDs  []string
+	paletteOpen     bool
+	paletteQuery    string
+	paletteSelected int
+	paletteThreads  []app.ThreadRow
 
 	// Overlays whose visibility survives a frame.
 	searchOpen   bool
 	settingsOpen bool
 	diagOpen     bool
+
+	// Overlay state that must survive a frame: settings drafts and cost
+	// selections, approval form values, and the image preview.
+	settingsTab string
+	settings    settingsState
+	approvals   approvalState
+	viewer      imageViewer
 
 	// Per-pane widget state; each pane's file owns its type and its fields.
 	chat     chatState
@@ -74,13 +82,12 @@ func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalCon
 		s.Panel.Open = true
 	}
 	m.applyTheme(m.themeName())
+	m.settingsTab = settingsTabGeneral
+	m.settings.syncFrom(s, m.Local)
+	m.approvals.questions = map[string]*questionDraft{}
+	m.viewer.preview = imagepreview.New()
 	m.draft = s.Draft()
 	m.draftFor = m.threadKey()
-	m.palette = command.State{
-		Options: command.Options{Placeholder: "搜索会话…"}.Dialog(),
-		Filter:  m.fillPalette,
-		Choose:  m.choosePalette,
-	}
 	return m
 }
 
@@ -244,35 +251,46 @@ func (m *Model) togglePalette() {
 		return
 	}
 	m.paletteOpen = true
-	m.palette.Query = ""
+	m.paletteQuery = ""
+	m.paletteSelected = 0
 	m.fillPalette("")
 }
 
 func (m *Model) fillPalette(query string) {
-	m.paletteIDs = m.paletteIDs[:0]
-	m.palette.Clear()
+	m.paletteThreads = m.paletteThreads[:0]
 	if m.S == nil {
 		return
 	}
 	list := app.FilterThreads(append([]app.ThreadRow(nil), m.S.Threads...), query)
 	list = app.OrderThreads(list, "updated")
-	if len(list) == 0 {
-		m.palette.Empty("没有匹配的会话")
-		return
-	}
-	for i := range list {
-		m.paletteIDs = append(m.paletteIDs, list[i].ID)
-		m.palette.Item(app.ThreadLabel(list[i]), "")
+	m.paletteThreads = append(m.paletteThreads, list...)
+	if m.paletteSelected >= len(m.paletteThreads) || m.paletteSelected < 0 {
+		m.paletteSelected = 0
 	}
 }
 
 func (m *Model) choosePalette(index int) {
-	if index < 0 || index >= len(m.paletteIDs) {
+	if index < 0 || index >= len(m.paletteThreads) {
 		return
 	}
-	id := m.paletteIDs[index]
+	id := m.paletteThreads[index].ID
 	m.paletteOpen = false
 	_ = m.S.OpenThread(m.Context(), id)
+}
+
+func (m *Model) choosePaletteSelected() {
+	if len(m.paletteThreads) == 0 {
+		return
+	}
+	m.choosePalette(m.paletteSelected)
+}
+
+func (m *Model) movePaletteSelection(delta int) {
+	n := len(m.paletteThreads)
+	if n == 0 {
+		return
+	}
+	m.paletteSelected = (m.paletteSelected + delta + n) % n
 }
 
 // ---------------------------------------------------------------- draft sync
