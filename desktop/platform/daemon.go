@@ -1,11 +1,10 @@
-package main
+package platform
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"os"
@@ -16,39 +15,39 @@ import (
 	"time"
 )
 
-// runDeps are the side-effecting dependencies of run, so tests never touch a
+// Deps are the side-effecting dependencies of Run, so tests never touch a
 // real cdx process, network or clock.
-type runDeps struct {
-	getenv   func(string) string
-	home     func() (string, error)
-	exeDir   string
-	isExec   func(string) bool
-	lookPath func(string) (string, error)
-	environ  func() []string
-	runCmd   func(dir, name string, args []string, env []string) (stdout, stderr string, err error)
-	client   *http.Client
-	sleep    func(time.Duration)
-	timeout  time.Duration
-	poll     time.Duration
+type Deps struct {
+	Getenv   func(string) string
+	Home     func() (string, error)
+	ExeDir   string
+	IsExec   func(string) bool
+	LookPath func(string) (string, error)
+	Environ  func() []string
+	RunCmd   func(dir, name string, args []string, env []string) (stdout, stderr string, err error)
+	Client   *http.Client
+	Sleep    func(time.Duration)
+	Timeout  time.Duration
+	Poll     time.Duration
 }
 
-func defaultDeps() runDeps {
+func DefaultDeps() Deps {
 	exeDir := ""
 	if exe, err := os.Executable(); err == nil {
 		exeDir = filepath.Dir(exe)
 	}
-	return runDeps{
-		getenv:   os.Getenv,
-		home:     os.UserHomeDir,
-		exeDir:   exeDir,
-		isExec:   isExecutable,
-		lookPath: exec.LookPath,
-		environ:  os.Environ,
-		runCmd:   execRun,
-		client:   &http.Client{Timeout: 800 * time.Millisecond},
-		sleep:    time.Sleep,
-		timeout:  5 * time.Second,
-		poll:     200 * time.Millisecond,
+	return Deps{
+		Getenv:   os.Getenv,
+		Home:     os.UserHomeDir,
+		ExeDir:   exeDir,
+		IsExec:   isExecutable,
+		LookPath: exec.LookPath,
+		Environ:  os.Environ,
+		RunCmd:   execRun,
+		Client:   &http.Client{Timeout: 800 * time.Millisecond},
+		Sleep:    time.Sleep,
+		Timeout:  5 * time.Second,
+		Poll:     200 * time.Millisecond,
 	}
 }
 
@@ -112,10 +111,6 @@ func findCDX(getenv func(string) string, exeDir string, isExec func(string) bool
 		}
 	}
 	return "", errors.New("找不到 cdx 可执行文件；请先安装 cdx，或用 CDX_BIN 指定路径")
-}
-
-func buildURL(port int, token string) string {
-	return fmt.Sprintf("http://127.0.0.1:%d/?token=%s", port, strings.TrimSpace(token))
 }
 
 func healthOrigin(port int) string {
@@ -261,64 +256,36 @@ func runStart(runCmd func(dir, name string, args []string, env []string) (stdout
 	return fmt.Errorf("启动 CDX 失败: %w\n%s", err, detail)
 }
 
-// run resolves the state dir and cdx, ensures the service is up, and returns
-// the page URL to load.
-func run(deps runDeps) (string, error) {
-	stateDir, err := resolveStateDir(deps.getenv, deps.home)
+// Run resolves the state dir and cdx, ensures the service is up, and returns
+// the endpoint the clients should talk to.
+func Run(deps Deps) (Endpoint, error) {
+	stateDir, err := resolveStateDir(deps.Getenv, deps.Home)
 	if err != nil {
-		return "", fmt.Errorf("解析状态目录失败: %w", err)
+		return Endpoint{}, fmt.Errorf("解析状态目录失败: %w", err)
 	}
 	homeDir := ""
-	if deps.home != nil {
-		if h, herr := deps.home(); herr == nil {
+	if deps.Home != nil {
+		if h, herr := deps.Home(); herr == nil {
 			homeDir = h
 		}
 	}
-	cdxPath, err := findCDX(deps.getenv, deps.exeDir, deps.isExec, deps.lookPath)
+	cdxPath, err := findCDX(deps.Getenv, deps.ExeDir, deps.IsExec, deps.LookPath)
 	if err != nil {
-		return "", err
+		return Endpoint{}, err
 	}
 	baseEnv := []string(nil)
-	if deps.environ != nil {
-		baseEnv = deps.environ()
+	if deps.Environ != nil {
+		baseEnv = deps.Environ()
 	}
-	if err := runStart(deps.runCmd, cdxPath, cdxEnv(baseEnv, homeDir), homeDir); err != nil {
-		return "", err
+	if err := runStart(deps.RunCmd, cdxPath, cdxEnv(baseEnv, homeDir), homeDir); err != nil {
+		return Endpoint{}, err
 	}
 	port, token, err := readPortToken(stateDir)
 	if err != nil {
-		return "", err
+		return Endpoint{}, err
 	}
-	if err := waitHealthy(context.Background(), deps.client, healthOrigin(port), token, deps.timeout, deps.poll, deps.sleep); err != nil {
-		return "", err
+	if err := waitHealthy(context.Background(), deps.Client, healthOrigin(port), token, deps.Timeout, deps.Poll, deps.Sleep); err != nil {
+		return Endpoint{}, err
 	}
-	return buildURL(port, token), nil
-}
-
-// errPageHTML is the inline error page shown when cdx-app cannot start.
-func errPageHTML(err error) string {
-	msg := html.EscapeString(err.Error())
-	return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>CDX 启动失败</title>
-<style>
-  :root { color-scheme: dark; }
-  html, body { height: 100%; margin: 0; }
-  body { display: grid; place-items: center; background: #1e1e1e; color: #e5e5e5; font: 14px/1.6 -apple-system, "PingFang SC", sans-serif; }
-  main { max-width: 560px; padding: 24px; }
-  h1 { font-size: 16px; margin: 0 0 12px; }
-  pre { white-space: pre-wrap; word-break: break-word; background: #2a2a2a; border: 1px solid #3a3a3a; border-radius: 8px; padding: 12px; margin: 0 0 12px; }
-  p { color: #a3a3a3; margin: 0; }
-</style>
-</head>
-<body>
-<main>
-  <h1>CDX 启动失败</h1>
-  <pre>` + msg + `</pre>
-  <p>修复后重新打开 cdx-desktop 应用。</p>
-</main>
-</body>
-</html>`
+	return Endpoint{Base: healthOrigin(port), Token: token, Port: port}, nil
 }

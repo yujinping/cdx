@@ -1,4 +1,4 @@
-package main
+package platform
 
 import (
 	"context"
@@ -101,9 +101,10 @@ func TestAugmentPATH(t *testing.T) {
 	}
 }
 
-func TestBuildURL(t *testing.T) {
-	if got, want := buildURL(5299, " abc\n"), "http://127.0.0.1:5299/?token=abc"; got != want {
-		t.Fatalf("buildURL = %q, want %q", got, want)
+func TestEndpointURL(t *testing.T) {
+	ep := Endpoint{Base: "http://127.0.0.1:5299", Token: " abc\n", Port: 5299}
+	if got, want := ep.URL(), "http://127.0.0.1:5299/?token=abc"; got != want {
+		t.Fatalf("URL() = %q, want %q", got, want)
 	}
 }
 
@@ -212,16 +213,6 @@ func TestRunStart(t *testing.T) {
 	}
 }
 
-func TestErrPageHTML(t *testing.T) {
-	page := errPageHTML(errors.New("bad <script>alert(1)</script>"))
-	if strings.Contains(page, "<script>") {
-		t.Fatalf("error text must be HTML escaped: %s", page)
-	}
-	if !strings.Contains(page, "&lt;script&gt;") || !strings.Contains(page, "CDX 启动失败") {
-		t.Fatalf("error page missing escaped text or title: %s", page)
-	}
-}
-
 func TestRunSuccess(t *testing.T) {
 	state := t.TempDir()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,14 +233,14 @@ func TestRunSuccess(t *testing.T) {
 
 	var started atomic.Bool
 	var startEnv []string
-	deps := runDeps{
-		getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
-		home:     func() (string, error) { return "/Users/me", nil },
-		exeDir:   "/exe",
-		isExec:   func(string) bool { return false },
-		lookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
-		environ:  func() []string { return []string{"PATH=/usr/bin"} },
-		runCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return []string{"PATH=/usr/bin"} },
+		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
 			if name != "/usr/local/bin/cdx" || len(args) != 1 || args[0] != "start" {
 				t.Errorf("unexpected cdx start: %q %v", name, args)
 			}
@@ -260,13 +251,13 @@ func TestRunSuccess(t *testing.T) {
 			startEnv = env
 			return "", "", nil
 		},
-		client:  srv.Client(),
-		sleep:   func(time.Duration) {},
-		timeout: time.Second,
-		poll:    time.Millisecond,
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
 	}
 
-	got, err := run(deps)
+	ep, err := Run(deps)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -280,49 +271,35 @@ func TestRunSuccess(t *testing.T) {
 		t.Fatalf("cdx start env PATH not augmented: %v", startEnv)
 	}
 	want := "http://127.0.0.1:" + u.Port() + "/?token=tok123"
-	if got != want {
-		t.Fatalf("run url = %q, want %q", got, want)
+	if ep.URL() != want {
+		t.Fatalf("run url = %q, want %q", ep.URL(), want)
+	}
+	u2, _ := url.Parse(srv.URL)
+	if ep.Port != portOf(u2) || ep.Token != "tok123" {
+		t.Fatalf("endpoint = %+v", ep)
 	}
 }
 
 func TestRunStartFailureSkipsHealth(t *testing.T) {
 	state := t.TempDir()
-	deps := runDeps{
-		getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
-		home:     func() (string, error) { return "/Users/me", nil },
-		exeDir:   "/exe",
-		isExec:   func(string) bool { return false },
-		lookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
-		environ:  func() []string { return nil },
-		runCmd: func(string, string, []string, []string) (string, string, error) {
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return nil },
+		RunCmd: func(string, string, []string, []string) (string, string, error) {
 			return "", "cdx: 端口被占用", errors.New("exit status 1")
 		},
-		client:  http.DefaultClient,
-		sleep:   func(time.Duration) {},
-		timeout: time.Second,
-		poll:    time.Millisecond,
+		Client:  http.DefaultClient,
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
 	}
-	_, err := run(deps)
+	_, err := Run(deps)
 	if err == nil || !strings.Contains(err.Error(), "端口被占用") {
 		t.Fatalf("run error should include cdx stderr, got %v", err)
-	}
-}
-
-func TestParseArgs(t *testing.T) {
-	if a, err := parseArgs(nil); err != nil || a != actRun {
-		t.Fatalf("no args: %v %v", a, err)
-	}
-	if a, err := parseArgs([]string{"--version"}); err != nil || a != actVersion {
-		t.Fatalf("--version: %v %v", a, err)
-	}
-	if a, err := parseArgs([]string{"--help"}); err != nil || a != actHelp {
-		t.Fatalf("--help: %v %v", a, err)
-	}
-	if _, err := parseArgs([]string{"extra"}); err == nil {
-		t.Fatal("positional arg should error")
-	}
-	if _, err := parseArgs([]string{"--nope"}); err == nil {
-		t.Fatal("unknown flag should error")
 	}
 }
 

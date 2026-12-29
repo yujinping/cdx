@@ -1,5 +1,6 @@
-// Command cdx-app opens the CDX web UI in a native macOS window (mygo /
-// WKWebView), ensuring the cdx service is running first.
+// Command cdx-desktop is the native CDX desktop application built with Viva.
+// It ensures the cdx daemon is running and then drives the whole UI over the
+// daemon's HTTP + SSE protocol (see desktop/cdxclient).
 package main
 
 import (
@@ -8,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
-	"sync/atomic"
 
-	"github.com/egoist/mygo"
+	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
+
+	"github.com/yujinping/cdx/desktop/platform"
 )
 
 var version = "dev"
@@ -25,17 +28,19 @@ const (
 )
 
 const usageText = `用法:
-  cdx-app            启动 CDX 桌面窗口（自动确保 cdx 服务在跑）
-  cdx-app --version  打印版本
-  cdx-app --help     打印本用法
+  cdx-desktop            启动 CDX 桌面窗口（自动确保 cdx 服务在跑）
+  cdx-desktop --version  打印版本
+  cdx-desktop --help     打印本用法
 
 环境变量:
   CDX_BIN         指定 cdx 可执行文件路径（默认依次：同目录 cdx → PATH）
   CDX_STATE_DIR   状态目录（同 cdx，默认 ~/.codex-web）
+  CDX_URL         直接指向已运行的守护进程（http://127.0.0.1:<port>/?token=…）
+  CDX_BASE/CDX_TOKEN  同上，分开给
 `
 
 func parseArgs(args []string) (cliAction, error) {
-	fs := flag.NewFlagSet("cdx-app", flag.ContinueOnError)
+	fs := flag.NewFlagSet("cdx-desktop", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	showVersion := fs.Bool("version", false, "")
 	showHelp := fs.Bool("help", false, "")
@@ -57,75 +62,57 @@ func parseArgs(args []string) (cliAction, error) {
 	return actRun, nil
 }
 
-func main() {
-	if runtime.GOOS != "darwin" {
-		fmt.Fprintln(os.Stderr, "cdx-app 仅支持 macOS")
-		os.Exit(2)
-	}
+// model is the placeholder page used until the real UI model lands
+// (desktop/ui). It reports connection status and startup errors.
+type model struct {
+	status  string
+	errText string
+}
 
+func (m *model) page() {
+	ui.Column().Fill().Pad(24).Gap(12).Children(func() {
+		ui.Text("CDX").FontSize(20).Bold()
+		if m.errText != "" {
+			ui.Text(m.errText)
+			return
+		}
+		ui.Text(m.status)
+	})
+}
+
+func main() {
 	action, err := parseArgs(os.Args[1:])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "cdx-app: %v\n\n%s", err, usageText)
+		fmt.Fprintf(os.Stderr, "cdx-desktop: %v\n\n%s", err, usageText)
 		os.Exit(2)
 	}
 	switch action {
 	case actVersion:
-		fmt.Println("cdx-app " + version)
+		fmt.Println("cdx-desktop " + version)
 		return
 	case actHelp:
 		fmt.Print(usageText)
 		return
 	}
 
-	mygo.App.SetName("CDX")
-	if !mygo.App.RequestSingleInstanceLock() {
-		return
+	m := &model{status: "正在连接 CDX 服务…"}
+	deps := platform.DefaultDeps()
+	if ep, ok := platform.FromEnv(deps.Getenv); ok {
+		m.status = "已连接 " + ep.Base
+	} else if ep, err := platform.Run(deps); err != nil {
+		m.errText = "CDX 启动失败: " + err.Error()
+	} else {
+		m.status = "已连接 " + ep.Base
 	}
 
-	var win atomic.Pointer[mygo.Window]
-	mygo.App.OnSecondInstance(func(args []string, workingDir string) {
-		if w := win.Load(); w != nil {
-			w.Show()
-			w.Restore()
-			w.Focus()
-		}
-	})
-
-	var fatal atomic.Bool
-	mygo.App.WhenReady(func() {
-		go func() {
-			url, err := run(defaultDeps())
-			if err != nil {
-				fatal.Store(true)
-				fmt.Fprintln(os.Stderr, "cdx-app: "+err.Error())
-				w := mygo.NewWindow(mygo.WindowOptions{
-					Title:     "CDX — 启动失败",
-					Width:     720,
-					Height:    420,
-					MinWidth:  480,
-					MinHeight: 320,
-				})
-				w.Page().LoadHTML(errPageHTML(err), "")
-				return
-			}
-			w := mygo.NewWindow(mygo.WindowOptions{
-				Title:     "CDX",
-				URL:       url,
-				Width:     1400,
-				Height:    900,
-				MinWidth:  640,
-				MinHeight: 480,
-				StateKey:  "main",
-			})
-			win.Store(w)
-		}()
-	})
-
-	if err := mygo.App.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "cdx-app: "+err.Error())
-		os.Exit(1)
-	}
-	if fatal.Load() {
+	if err := desktop.Run(app.Config{
+		Title:     "CDX",
+		Width:     1200,
+		Height:    800,
+		MinWidth:  640,
+		MinHeight: 480,
+	}, ui.PageConfig{View: m.page}); err != nil {
+		fmt.Fprintln(os.Stderr, "cdx-desktop: "+err.Error())
 		os.Exit(1)
 	}
 }
