@@ -54,7 +54,7 @@
 - **Ruling 5（共享 wire 类型）**：新建公开包 `api/`（`github.com/yujinping/cdx/api`），只放数据结构与常量，不放逻辑；`internal/web` 用它编码，`desktop` 用它解码。`desktop` 仍是独立 Go module，通过 `replace github.com/yujinping/cdx => ../` 引用（同 motty 对 viva 的做法）。
 - **Ruling 6（`desktop/` 是完整功能对齐，不是 MVP）**：Viva 桌面端必须逐条实现 §7.4 的功能清单（以 `docs/usage.md` 为准）。PWA 安装、Service Worker、触屏响应式等 Web-only 项不复刻。
 - **Ruling 7（依赖约束）**：内核不新增第三方依赖；新增依赖仅 `github.com/vivaui/viva`（桌面端，`go.mod` 锁定版本），移除 `github.com/egoist/mygo`。
-- **Ruling 8（测试策略）**：内核抽取以现有 `internal/web` 测试为契约（保持它们不改语义地通过）；桌面端用 Viva 的 headless 测试（`vivahead`）+ `viva vet` + 对真实守护进程的契约测试 + 按 `docs/usage.md` 的手工验收清单。
+- **Ruling 8（等价与测试策略）**：Stage 1 必须**行为等价**（现有 `internal/web` 测试 + `/api/*` 契约 + Web E2E 基线在重构前后原样通过）；Stage 2 桌面端必须**功能等价**于 Web UI（等价矩阵 `e2e/parity.md`，每条行为 Web 与 Desktop 两侧各有一条 E2E 用例，缺一不算完成）。自动化界面测试统一叫 **E2E**（端到端界面测试，进 CI）；人工验收叫 **UAT**（用户验收测试，`docs/uat.md`）。两者都要，不可互相替代。详见 §9。
 - **Ruling 9（阶段可独立合并）**：Stage 1（内核抽取）不改行为，可单独验收；Stage 2（Viva 桌面）替换 mygo；Stage 3 收尾。三个阶段都在 `refactor/kernel-viva` 上顺序提交。
 
 ## 4. 目标架构
@@ -192,14 +192,14 @@ Web-only（不复刻）：PWA 安装、Service Worker、manifest、触屏/移动
 1. 建 `internal/kernel`（按 §5 的服务划分）与 `api/`。
 2. 逐个把 `internal/web` 的领域文件搬进 `internal/kernel`（连带它们的测试），把 `internal/web` 的 handler 改成调用内核；`hub.go` 归 `kernel/events`，`security.go` 留下。
 3. 生成 `api/` 的 wire 类型与 golden JSON；`internal/web` 契约测试；`desktop` 之后才用。
-4. **验收**：`go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`（497 项）全绿；`cdx run` + 浏览器功能抽查与改前一致；`/api/*` 响应形状逐字段不变。
+4. **验收**：`go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`（497 项）全绿；**Web E2E 基线（§9.3）重构前后原样通过（用例零改动）**；`/api/*` 响应形状逐字段不变；`cdx run` 行为不变。
 
 ### Stage 2 — Viva 原生桌面（完整实现）
 
 1. `desktop/` 重写：`cdxclient`（协议客户端 + 重连）→ `app`（模型）→ `ui`（§7.4 全部功能）→ `platform`（单实例/窗口/菜单/拉起守护进程）。
 2. 删除 mygo 依赖与 WKWebView 相关代码；保留并移植 `service.go`/`service_test.go` 的守护进程拉起逻辑。
 3. 打包脚本与 workflow 切到 Viva 构建；`test.yml` 增加 desktop 测试。
-4. **验收**：`go vet ./...`、`go test ./...`（含 `viva vet`、headless 测试）通过；按 `docs/usage.md` 逐条手工验收 §7.4 清单；`VERSION=x.y.z ./desktop/package-dmg.sh` 产出 dmg 并在 macOS 12 上安装、启动、连上本机 `cdx` 守护进程；记录体积。
+4. **验收**：`go vet ./...`、`go test ./...`（含 `viva vet`、headless 测试）通过；**Desktop E2E 全绿、等价矩阵 `e2e/parity.md` 所有条目 Web/Desktop 两侧通过**；`VERSION=x.y.z ./desktop/package-dmg.sh` 产出 dmg 并在 macOS 12 上安装、启动、连上本机 `cdx` 守护进程；记录体积；UAT 清单交用户逐条确认。
 
 ### Stage 3 — 收尾
 
@@ -207,15 +207,49 @@ Web-only（不复刻）：PWA 安装、Service Worker、manifest、触屏/移动
 - `internal/web` 清理遗留的领域代码；确认已无 mygo 引用。
 - 更新 `docs/development.md`（模块结构与构建命令）。
 
-## 9. 测试与验收标准（总）
+## 9. 等价性与界面测试（E2E + UAT）
 
-1. `go vet ./...`、`go test ./...` 全绿（含内核新增测试、web 契约测试）。
-2. `node --test public/*.test.mjs` 497 项全绿。
-3. `cd desktop && go vet ./... && go test ./...` 全绿；`viva vet` 无告警。
-4. `/api/*` 与 `/api/events` 契约不变（契约测试 + 手工抽查）。
-5. §7.4 功能清单逐条手工验收通过（对照 `docs/usage.md`）。
-6. `cdx` 二进制体积不显著变化（±5%）；桌面 dmg 实测记录。
-7. 现有 `cdx start/stop/restart/status/run/version` 行为不变。
+### 9.1 等价性要求（硬性）
+
+- **重构等价（Stage 1）**：行为等价、对外契约不变——`/api/*` 与 `/api/events` 的 JSON/SSE 形状、CLI 命令与输出、Web UI 交互与文案、状态目录文件布局、环境变量。等价必须由**同一套测试在重构前后都通过**证明：Stage 1 开工前先建立 Web E2E 基线，抽取完成后用例不加不减、原样通过。
+- **桌面端等价（Stage 2）**：Viva 桌面端对 Web UI 的**功能等价**——`docs/usage.md` 的每条行为对应「等价矩阵」一个条目（唯一 ID），每条在 Web 与 Desktop 两侧各有一条自动化 E2E 用例（或引用下层测试并注明为什么等价），缺一条不算完成。
+- 等价不等于像素级一致：视觉用 Viva 主题体系，但**交互语义**（快捷键、状态、文案含义、数据来源、边界提示）必须一致。
+
+### 9.2 名词与分层：E2E 还是 UAT
+
+两者**都要**，名字分开用：
+
+| 层 | 名称 | 范围 | 自动化 | 落地 |
+| --- | --- | --- | --- | --- |
+| 1 | 单元 / 静态测试 | Go 测试、`node --test public/*.test.mjs`（497 项） | 是 | 现有，保留 |
+| 2 | **E2E（端到端界面测试）** | 起真实 cdx 守护进程 + 假 codex（`CODEX_BIN`）+ 真实界面（Web：无头浏览器；Desktop：Viva headless），模拟点击/键盘/输入，断言屏幕与 `/api` 状态 | 是，进 CI | 本 spec 新增 |
+| 3 | **UAT（用户验收测试）** | 发布前人工按清单逐条勾验（真 codex、真窗口） | 否 | 本 spec 新增 |
+
+- **E2E = 自动化的界面端到端测试**；**UAT = 人工的用户验收测试**。E2E 每次提交跑，UAT 发版前由用户做，二者不可互相替代。
+
+### 9.3 等价矩阵与 E2E 装置
+
+- **等价矩阵**：`e2e/parity.md`——一行一条行为：ID（如 `CHAT-01`）、`docs/usage.md` 出处、Web 用例、Desktop 用例、级别（P0/P1）。§7.4 的 18 组全部要落到矩阵里。
+- **假 app-server**：`e2e/fake-codex`（由 `internal/web/server_test.go` 里的 `fakeCodex` 演进为独立脚本），按场景脚本输出（正常回答/流式/审批/工具调用/命令输出/错误/搜索）；测试用临时 `CDX_STATE_DIR`、临时端口、`CODEX_BIN` 指向它。
+- **Web E2E**：`e2e/web/`，Playwright（headless Chromium）+ 真 `cdx` 守护进程；`package.json` 只用于 E2E（`npm ci` 只在 CI 用），前端仍保持零构建。
+- **Desktop E2E**：`desktop/e2e/`，Viva headless（`-tags vivahead`、`VIVA_HEADLESS=1`）：驱动真实页面模型的点击/输入/焦点/滚动 + `layout`/`tree`/`expect` 断言画面，同时连真的 `cdx` 守护进程 + 假 codex（走 HTTP + SSE，与正式运行同一条路）。
+- **P0 必有用例（起步集，最终以矩阵为准）**：`CHAT-01` 新会话发送→流式→完成；`CHAT-02` 排队/停止（Cmd+.）；`CHAT-03` @ 补全插入；`CHAT-04` 编辑重发（分叉）；`APPROVAL-01` 审批→允许一次/拒绝；`TABS-01` 打开/关闭文件与改动标签（相邻切换、中键）；`FILES-01` 文件树展开+预览+右键菜单；`CHANGES-01` 变更分组+diff 标签+版本切换；`GIT-01` 分支显示/切换；`SEARCH-01` 会话内搜索跳转；`SWITCH-01` Cmd+K 切换会话；`SETTINGS-01` 设置开关持久化；`IMG-01` 粘贴/拖入图片附件；`ERR-01` 错误条+重试；`THEME-01` 深浅切换；`DIAG-01` 诊断。
+- **只能 UAT 的部分**（明确不进 E2E）：中文输入法、真实窗口管理（最小化/全屏/多屏/窗口状态恢复）、系统通知、Dock 徽标、真实 GPU 渲染观感、真实 codex 模型的回答质量。
+
+### 9.4 UAT 清单
+
+- `docs/uat.md`：每条含「前置条件 / 步骤 / 预期」，按 §7.4 的 18 组组织 + Stage 1 的 Web 回归项。
+- 发布前由用户逐条勾选；未勾完不发版（对应 AGENTS.md「本地测试确认前不得提交推送发版」）。
+
+### 9.5 验收标准（总）
+
+1. `go vet ./...`、`go test ./...` 全绿；`node --test public/*.test.mjs` 497 项全绿。
+2. 契约测试：`/api/*`、`/api/events` 形状不变（`api/` golden 对比）。
+3. **Web E2E 与 Desktop E2E 在 CI 全绿**，等价矩阵每一行两侧都有用例并通过。
+4. Stage 1 重构前后，同一套 Web E2E 基线用例原样通过（用例零改动）。
+5. UAT 清单由用户逐条确认。
+6. `cdx` 体积变化 ≤ ±5%；桌面 dmg 实测记录（目标 ≤ 40 MiB）。
+7. `cdx start/stop/restart/status/run/version` 行为不变。
 
 ## 10. 文件级改动
 
@@ -229,7 +263,11 @@ Web-only（不复刻）：PWA 安装、Service Worker、manifest、触屏/移动
 | `desktop/**` | Viva 重写（`main.go`、`cdxclient/`、`app/`、`ui/`、`platform/`），删除 mygo 相关；保留守护进程拉起逻辑 |
 | `desktop/go.mod`, `desktop/go.sum` | 去 mygo，加 viva 与根模块 replace |
 | `desktop/build-app.sh`, `desktop/package-dmg.sh` | Viva 构建命令、lipo/vtool/icon/Info.plist/签名 |
-| `.github/workflows/*.yml` | desktop/release/test 流水线适配 |
+| `e2e/**` | 新建：等价矩阵 `e2e/parity.md`、假 app-server `e2e/fake-codex`、Web E2E（Playwright） |
+| `desktop/e2e/**` | 新建：Desktop E2E（Viva headless，用例按等价矩阵 ID 命名） |
+| `package.json`, `package-lock.json` | 新建：仅 E2E 的 Playwright 依赖（不进前端构建） |
+| `docs/uat.md` | 新建：UAT 手工验收清单（按 §7.4 的 18 组） |
+| `.github/workflows/*.yml` | desktop/release/test 流水线适配；test 增加 Web E2E 与 Desktop E2E job |
 | `docs/usage.md`, `docs/development.md`, `README*`, `AGENTS.md`, `CHANGELOG.md` | 文档更新 |
 
 ## 11. 风险与回退
