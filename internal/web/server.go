@@ -58,7 +58,6 @@ type Server struct {
 	k      *kernel.Kernel
 	store  *kernel.Store
 	port   int
-	start  time.Time
 	http   *http.Server
 	stop   chan struct{}
 	stopMu sync.Once
@@ -90,7 +89,6 @@ func New(cfg Config) *Server {
 			Client:   cfg.Client,
 		}),
 		store:        kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
-		start:        time.Now(),
 		stop:         make(chan struct{}),
 		staticAssets: map[string]*staticAsset{},
 	}
@@ -253,7 +251,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && p == "/api/thread-changes":
 		s.handleThreadChanges(w, r)
 	case r.Method == http.MethodGet && p == "/api/pending":
-		pending := s.cfg.Client.PendingRequests()
+		pending := s.k.PendingRequests()
 		sendJSON(w, 200, map[string]any{"ok": true, "pending": pending})
 	case r.Method == http.MethodGet && p == "/api/state":
 		s.handleState(w, r)
@@ -566,11 +564,11 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, _ := w.(http.Flusher)
 	_, _ = io.WriteString(w, "retry: 2000\n\n")
 
-	pending := s.cfg.Client.PendingRequests()
+	pending := s.k.PendingRequests()
 	if pending == nil {
 		pending = []appserver.Request{}
 	}
-	hello, _ := json.Marshal(map[string]any{"type": "hello", "version": s.cfg.Version, "pending": pending})
+	hello, _ := json.Marshal(map[string]any{"type": "hello", "version": s.k.Version(), "pending": pending})
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", hello)
 	if flusher != nil {
 		flusher.Flush()
@@ -607,7 +605,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
-	info, err := s.cfg.Client.EnsureReady(ctx)
+	info, err := s.k.EnsureReady(ctx)
 	if err != nil {
 		fail(w, 502, "codex app-server 启动失败: "+err.Error())
 		return
@@ -625,7 +623,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			cctx, ccancel := context.WithTimeout(ctx, 20*time.Second)
 			defer ccancel()
-			raw, err := s.cfg.Client.Call(cctx, method, map[string]any{}, 20*time.Second)
+			raw, err := s.k.CallAppServer(cctx, method, map[string]any{}, 20*time.Second)
 			if err == nil {
 				results[i].raw = raw
 			}
@@ -703,7 +701,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	st := s.store.LoadWorkspaces()
 	views, hidden := s.store.WorkspaceViews(st)
-	pending := s.cfg.Client.PendingRequests()
+	pending := s.k.PendingRequests()
 	if pending == nil {
 		pending = []appserver.Request{}
 	}
@@ -714,7 +712,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	sendJSON(w, 200, map[string]any{
 		"ok":                 true,
-		"version":            s.cfg.Version,
+		"version":            s.k.Version(),
 		"node":               runtime.Version(),
 		"platform":           runtime.GOOS + " " + runtime.GOARCH,
 		"home":               s.store.Home,
@@ -761,8 +759,8 @@ func (s *Server) handleCodexVersion(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, map[string]any{
-		"ok": true, "version": s.cfg.Version, "appServer": s.cfg.Client.Status(),
-		"pending": len(s.cfg.Client.PendingRequests()), "uptimeSec": int(time.Since(s.start).Seconds()),
+		"ok": true, "version": s.k.Version(), "appServer": s.k.Status(),
+		"pending": len(s.k.PendingRequests()), "uptimeSec": int(time.Since(s.k.StartedAt()).Seconds()),
 	})
 }
 
@@ -1260,14 +1258,14 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 // docs/superpowers/specs/2026-12-16-cdx-attention-state.md).
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
-	if s.cfg.Client.Status() != "ready" {
+	if s.k.Status() != "ready" {
 		sendJSON(w, 200, map[string]any{
 			"ok": false, "worst": "unknown", "updated_at": now,
 			"sessions": []appserver.ThreadState{},
 		})
 		return
 	}
-	sessions := s.cfg.Client.ThreadStates()
+	sessions := s.k.ThreadStates()
 	worst := appserver.StateIdle
 	if len(sessions) > 0 {
 		worst = sessions[0].State
@@ -1298,11 +1296,11 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := s.cfg.Client.EnsureReady(ctx); err != nil {
+	if _, err := s.k.EnsureReady(ctx); err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
 		return
 	}
-	raw, err := s.cfg.Client.Call(ctx, "thread/list", params, 30*time.Second)
+	raw, err := s.k.CallAppServer(ctx, "thread/list", params, 30*time.Second)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
 		return
@@ -1333,7 +1331,7 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	_, err = s.cfg.Client.EnsureReady(ctx)
+	_, err = s.k.EnsureReady(ctx)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
 		return
@@ -1346,7 +1344,7 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "名称不能为空")
 			return
 		}
-		result, err = s.cfg.Client.Call(ctx, "thread/name/set", map[string]any{"threadId": threadID, "name": name}, 20*time.Second)
+		result, err = s.k.CallAppServer(ctx, "thread/name/set", map[string]any{"threadId": threadID, "name": name}, 20*time.Second)
 		s.store.Audit("thread.rename", map[string]any{"threadId": threadID, "name": name})
 	case "archive":
 		archived := truthy(body["archived"])
@@ -1354,21 +1352,21 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 		if archived {
 			method = "thread/archive"
 		}
-		result, err = s.cfg.Client.Call(ctx, method, map[string]any{"threadId": threadID}, 20*time.Second)
+		result, err = s.k.CallAppServer(ctx, method, map[string]any{"threadId": threadID}, 20*time.Second)
 		kind := "thread.unarchive"
 		if archived {
 			kind = "thread.archive"
 		}
 		s.store.Audit(kind, map[string]any{"threadId": threadID})
 	case "delete":
-		result, err = s.cfg.Client.Call(ctx, "thread/delete", map[string]any{"threadId": threadID}, 30*time.Second)
+		result, err = s.k.CallAppServer(ctx, "thread/delete", map[string]any{"threadId": threadID}, 30*time.Second)
 		s.store.Audit("thread.delete", map[string]any{"threadId": threadID})
 	case "fork":
 		params := map[string]any{"threadId": threadID, "lastTurnId": body["lastTurnId"]}
 		if v, ok := body["lastTurnId"]; !ok || string(v) == "null" {
 			params["lastTurnId"] = nil
 		}
-		result, err = s.cfg.Client.Call(ctx, "thread/fork", params, 60*time.Second)
+		result, err = s.k.CallAppServer(ctx, "thread/fork", params, 60*time.Second)
 		newID := ""
 		var forked map[string]any
 		if json.Unmarshal(result, &forked) == nil {
@@ -1378,7 +1376,7 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 		}
 		s.store.Audit("thread.fork", map[string]any{"threadId": threadID, "newThreadId": newID})
 	case "compact":
-		result, err = s.cfg.Client.Call(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, 60*time.Second)
+		result, err = s.k.CallAppServer(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, 60*time.Second)
 		s.store.Audit("thread.compact", map[string]any{"threadId": threadID})
 	default:
 		fail(w, 404, "未知操作: "+action)
@@ -1432,7 +1430,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeout)*time.Millisecond)
 	defer cancel()
-	if _, err := s.cfg.Client.EnsureReady(ctx); err != nil {
+	if _, err := s.k.EnsureReady(ctx); err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error(), "method": method}})
 		return
 	}
@@ -1444,26 +1442,9 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, map[string]any{"ok": true, "result": raw})
 }
 
-// callRPC 兜底处理 app-server 重启后的 turn/start：
-// 新进程还没把旧会话加载进内存时，先 thread/resume 再重试一次。
-// 这样即使浏览器仍缓存着旧前端，也不会再报 thread not found。
+// callRPC 兜底处理 app-server 重启后的 turn/start（见 kernel.RPC）。
 func (s *Server) callRPC(ctx context.Context, method string, params json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
-	raw, err := s.cfg.Client.Call(ctx, method, params, timeout)
-	if err == nil || method != "turn/start" || !strings.Contains(err.Error(), "thread not found") {
-		return raw, err
-	}
-	var p map[string]any
-	if json.Unmarshal(params, &p) != nil {
-		return raw, err
-	}
-	threadID := str(p["threadId"])
-	if threadID == "" {
-		return raw, err
-	}
-	if _, rerr := s.cfg.Client.Call(ctx, "thread/resume", map[string]any{"threadId": threadID}, 30*time.Second); rerr != nil {
-		return raw, err
-	}
-	return s.cfg.Client.Call(ctx, method, params, timeout)
+	return s.k.RPC(ctx, method, params, timeout)
 }
 
 func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
@@ -1477,19 +1458,10 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少 id")
 		return
 	}
-	req, err := s.cfg.Client.Respond(id, body["result"], body["error"])
-	if err != nil {
+	if err := s.k.Respond(s.store, id, body["result"], body["error"]); err != nil {
 		fail(w, 409, err.Error())
 		return
 	}
-	params := map[string]any{}
-	_ = json.Unmarshal(req.Params, &params)
-	s.store.Audit("approval", map[string]any{
-		"id": json.RawMessage(id), "method": req.Method, "threadId": req.ThreadID,
-		"decision": summarizeDecision(body["result"], body["error"]),
-		"command":  params["command"], "cwd": firstNonNil(params["cwd"], params["grantRoot"]),
-		"reason": params["reason"],
-	})
 	sendJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -1870,15 +1842,6 @@ func orEmptyMap(v any) any {
 	return v
 }
 
-func firstNonNil(v ...any) any {
-	for _, x := range v {
-		if x != nil {
-			return x
-		}
-	}
-	return nil
-}
-
 func firstNonNilStr(v ...string) string {
 	for _, x := range v {
 		if x != "" {
@@ -1886,34 +1849,6 @@ func firstNonNilStr(v ...string) string {
 		}
 	}
 	return ""
-}
-
-func summarizeDecision(result, errRaw json.RawMessage) string {
-	if len(errRaw) > 0 && string(errRaw) != "null" {
-		return "error"
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(result, &obj); err != nil || obj == nil {
-		return "empty"
-	}
-	if v, ok := obj["decision"]; ok && v != nil {
-		b, _ := json.Marshal(v)
-		return "decision:" + string(b)
-	}
-	if v, ok := obj["action"]; ok && v != nil {
-		return "action:" + str(v)
-	}
-	if _, ok := obj["answers"]; ok {
-		return "answered"
-	}
-	if _, ok := obj["permissions"]; ok {
-		scope := "turn"
-		if s := str(obj["scope"]); s != "" {
-			scope = s
-		}
-		return "permissions:" + scope
-	}
-	return "responded"
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -1996,7 +1931,7 @@ func (s *Server) shutdown() {
 		_ = s.http.Shutdown(ctx)
 		cancel()
 	}
-	s.cfg.Client.Close()
+	s.k.Close()
 }
 
 func (s *Server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
