@@ -20,7 +20,7 @@ Git 仓库从 0.2.1 基线起步，提交按 `feat/fix/perf/docs` 分组，便�
 （MIT License）。只沿用设计语言与 token 取值，未拷贝其前端代码；深色映射写在 `public/style.css` 顶部注释里。
 
 右栏代码高亮使用 [CodeMirror 5](https://codemirror.net/5/)（MIT License），源码与许可证随二进制内嵌在
-`public/vendor/codemirror/`，不依赖 CDN，离线也能用。
+`public/vendor/codemirror/`（含所用语言 mode 及依赖的 addon，如 `addon/mode/simple.js`），不依赖 CDN，离线也能用。
 
 ## 目录
 
@@ -39,7 +39,7 @@ codex-web/
 │   ├── app.js              # 前端状态 / SSE / 渲染 / 审批 / 会话管理
 │   ├── md.js               # Markdown / diff / ANSI 纯函数渲染器
 │   ├── filecm.js           # 右栏代码预览：按需加载本地 CodeMirror 5
-│   ├── vendor/codemirror/  # CodeMirror 5.65.16（MIT），仅内嵌所用语言 mode
+│   ├── vendor/codemirror/  # CodeMirror 5.65.16（MIT），内嵌所用语言 mode 与 addon
 │   ├── changes.js          # 会话文件变更汇总（纯函数）
 │   ├── permissions.js      # 权限三档预设与 sandbox/approval 映射
 │   └── sse-worker.js       # 多标签共享一条 EventSource

@@ -16,6 +16,13 @@ const MODE_DEPS = {
   php: ['xml', 'clike', 'htmlmixed'],
 };
 
+/* 某些 mode 依赖 CodeMirror addon，例如 rust / dockerfile 用 defineSimpleMode。
+   插件必须先于 mode 文件执行，否则 mode 注册时会直接抛错。 */
+const MODE_ADDONS = {
+  rust: ['simple'],
+  dockerfile: ['simple'],
+};
+
 /* 语言 → 用到哪个 mode 文件、以什么 MIME 交给 CodeMirror。 */
 const SPECS = {
   javascript: { mode: 'javascript', mime: 'text/javascript' },
@@ -146,6 +153,7 @@ const LANG_ALIASES = {
 let corePromise = null;
 let runModePromise = null;
 const modePromises = new Map();
+const addonPromises = new Map();
 
 function loadScript(src) {
   return new Promise((resolve, reject) => {
@@ -178,9 +186,19 @@ function loadMode(name) {
   if (modePromises.has(name)) return modePromises.get(name);
   const work = (async () => {
     for (const dep of MODE_DEPS[name] || []) await loadMode(dep);
+    for (const addon of MODE_ADDONS[name] || []) await loadAddon(addon);
     await loadScript(new URL(`mode/${name}.js`, BASE).href);
   })().catch((err) => { modePromises.delete(name); throw err; });
   modePromises.set(name, work);
+  return work;
+}
+
+function loadAddon(name) {
+  if (addonPromises.has(name)) return addonPromises.get(name);
+  const work = (async () => {
+    await loadScript(new URL(`addon/mode/${name}.js`, BASE).href);
+  })().catch((err) => { addonPromises.delete(name); throw err; });
+  addonPromises.set(name, work);
   return work;
 }
 
