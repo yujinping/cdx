@@ -96,10 +96,10 @@ func Run(deps Deps) (Endpoint, error)      // 原 run()，返回可拼 URL 的 e
 func FromEnv(getenv func(string) string) (Endpoint, bool)   // CDX_URL=http://127.0.0.1:port/?token=... 或 CDX_BASE+CDX_TOKEN
 ```
 
-- [ ] Step 1: 写失败测试 `platform/endpoint_test.go`：`FromEnv` 解析 `CDX_URL`（含 token）与 `CDX_BASE`+`CDX_TOKEN`，`URL()` 生成带 token 的地址。
-- [ ] Step 2: `git mv` 迁移并导出；原有 `service_test.go` 用例语义不变（只改包名/导出名）。
-- [ ] Step 3: `go.mod` 加 viva + replace 根模块；`go vet ./... && go test ./... && viva vet`；`viva build --arch amd64 -o /tmp/cdx-desktop-probe` 成功。
-- [ ] Step 4: 提交 `feat(desktop): Viva 骨架与 platform/daemon 迁移`。
+- [x] Step 1: 写失败测试 `platform/endpoint_test.go`：`FromEnv` 解析 `CDX_URL`（含 token）与 `CDX_BASE`+`CDX_TOKEN`，`URL()` 生成带 token 的地址。
+- [x] Step 2: `git mv` 迁移并导出；原有 `service_test.go` 用例语义不变（只改包名/导出名）。
+- [x] Step 3: `go.mod` 加 viva + replace 根模块；`go vet ./... && go test ./... && viva vet`；`viva build --arch amd64 -o /tmp/cdx-desktop-probe` 成功。
+- [x] Step 4: 提交 `feat(desktop): Viva 骨架与 platform/daemon 迁移`。
 
 ---
 
@@ -126,10 +126,10 @@ func (c *Client) Events(ctx context.Context, onEvent func(api.Event), onStatus f
 - `Events`：GET `/api/events`（`Accept: text/event-stream`、`X-Auth-Token`），逐行解析 `data: {json}`；`api.Event` 字段见 `internal/web` 的 SSE 广播（`method`/`params`…）；断线后指数退避（200ms → 5s 上限）重连，`onStatus(Connecting|Connected|Disconnected)` 通知。
 - 错误：非 2xx 解析 `api.ErrorResponse` → `*api.Error`（含 `code`/`message`/`status`）。
 
-- [ ] Step 1: 写失败测试 `client_test.go`：`httptest.NewServer` 回放 `api/testdata/*.json` golden，逐个方法断言解码成功；错误路径断言 `*api.Error`。
-- [ ] Step 2: `sse_test.go`：httptest 推 3 条事件后断开，断言回调顺序 + 自动重连（第二次连接收到 1 条）+ 状态序列。
-- [ ] Step 3: 实现；`go vet ./... && go test ./...`。
-- [ ] Step 4: 提交 `feat(desktop): cdxclient HTTP/SSE 客户端`。
+- [x] Step 1: 写失败测试 `client_test.go`：`httptest.NewServer` 回放 `api/testdata/*.json` golden，逐个方法断言解码成功；错误路径断言 `*api.Error`。
+- [x] Step 2: `sse_test.go`：httptest 推 3 条事件后断开，断言回调顺序 + 自动重连（第二次连接收到 1 条）+ 状态序列。
+- [x] Step 3: 实现；`go vet ./... && go test ./...`。
+- [x] Step 4: 提交 `feat(desktop): cdxclient HTTP/SSE 客户端`。
 
 ---
 
@@ -174,11 +174,11 @@ func (s *State) LoadEarlier(ctx) error            // 前插更早 40 轮
 ```
 `State` 关键字段（派生数据用方法）：`Conn ConnStatus`、`Threads []ThreadRow`（含 unread/running/title/workspace/updatedAt/usage）、`Current *Conversation`（`Turns []Turn`、`HasEarlier`、`LoadedCount`、`Draft`、`Queue []string`、`Editing`）、`Pending []api.PendingRequest`、`Settings api.Settings`、`Workspaces`、`Git`、`Skills`、`Toasts`、`Banner *ErrorBanner`、`Unread int`。
 
-- [ ] Step 1: 写失败测试 `events_test.go`：从 `e2e/fake-codex` 真实事件的形状（参考 `internal/web/server_test.go` 的 fakeCodex 与 `public/*.test.mjs`）驱动 reducer：`item/agentMessage/delta` 流式追加、`item/completed` 替换、`turn/completed` 收尾并清 queue、审批请求出现/应答后消失、`skills/changed` 清缓存。
-- [ ] Step 2: 写失败测试 `threads_test.go`：排序（最近更新/按名称）、筛选（归档）、标题策略（短指令不改标题）、未读计数、Cmd+K 过滤。
-- [ ] Step 3: 写失败测试 `conversation_test.go`：分页（40 轮）、最多 120 轮裁剪（保留最新、不裁运行中）、切换竞态（后发先至只采用最后一次）。
-- [ ] Step 4: 实现；`go vet ./... && go test ./...`。
-- [ ] Step 5: 提交 `feat(desktop): app 状态模型与事件归约`。
+- [x] Step 1: 写失败测试 `events_test.go`：从 `e2e/fake-codex` 真实事件的形状（参考 `internal/web/server_test.go` 的 fakeCodex 与 `public/*.test.mjs`）驱动 reducer：`item/agentMessage/delta` 流式追加、`item/completed` 替换、`turn/completed` 收尾并清 queue、审批请求出现/应答后消失、`skills/changed` 清缓存。
+- [x] Step 2: 写失败测试 `threads_test.go`：排序（最近更新/按名称）、筛选（归档）、标题策略（短指令不改标题）、未读计数、Cmd+K 过滤。
+- [x] Step 3: 写失败测试 `conversation_test.go`：分页（40 轮）、最多 120 轮裁剪（保留最新、不裁运行中）、切换竞态（后发先至只采用最后一次）。
+- [x] Step 4: 实现；`go vet ./... && go test ./...`。
+- [x] Step 5: 提交 `feat(desktop): app 状态模型与事件归约`。
 
 ---
 
@@ -195,9 +195,9 @@ func (s *State) LoadEarlier(ctx) error            // 前插更早 40 轮
 - `search.go`: 会话内搜索（`ThreadSearch`）+ 命中跳转定位（`JumpTarget`）、Cmd+K 过滤结果。
 - `errors.go`: `Banner{Push/Retry/Dismiss}`、`Toast`（短提示）、`ConnStatus` 变化 → 断线提示。
 
-- [ ] Step 1: 每个文件先写失败测试（fake Backend 注入），覆盖：标签打开/不重复/相邻切换/中键关闭、变更分组与版本切换、`.gitignore` 开关立即生效、`Save` 调用正确 body、胶囊切换与悬停绝对值、审批应答后 Pending 清空、Esc 只拒最靠前一条、搜索命中带轮次与角色、错误条 retry 调同一动作。
-- [ ] Step 2: 实现；`go vet ./... && go test ./...`。
-- [ ] Step 3: 提交 `feat(desktop): app 侧栏/右栏/设置/用量/审批模型`。
+- [x] Step 1: 每个文件先写失败测试（fake Backend 注入），覆盖：标签打开/不重复/相邻切换/中键关闭、变更分组与版本切换、`.gitignore` 开关立即生效、`Save` 调用正确 body、胶囊切换与悬停绝对值、审批应答后 Pending 清空、Esc 只拒最靠前一条、搜索命中带轮次与角色、错误条 retry 调同一动作。
+- [x] Step 2: 实现；`go vet ./... && go test ./...`。
+- [x] Step 3: 提交 `feat(desktop): app 侧栏/右栏/设置/用量/审批模型`。
 
 ---
 
@@ -220,9 +220,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 快捷键骨架：`Cmd+N` 新会话、`Cmd+K` 命令面板、`Cmd+F` 会话搜索、`Alt+↑/↓` 相邻会话、`Cmd+Enter` 发送、`Cmd+.` 停止、`Esc` 级联（由各浮层/卡片挂 `Box.Shortcut`）。
 - 断线提示条 + 顶部错误条组件（`ui/alert` 或自绘 Row）。
 
-- [ ] Step 1: 写失败测试 `shell_test.go`：`app.NewDriver` 驱动——初始快照有「CDX」标题、侧栏/会话区/右栏容器；`Cmd+K` 打开命令面板（Modal）；`Cmd+N` 触发 `app.State.NewSession`；主题切换后 `Snapshot().Primitives` 背景色变化。
-- [ ] Step 2: 实现 + `main.go` 接线；`go vet ./... && go test ./... && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): Viva 外壳、主题与布局骨架`。
+- [x] Step 1: 写失败测试 `shell_test.go`：`app.NewDriver` 驱动——初始快照有「CDX」标题、侧栏/会话区/右栏容器；`Cmd+K` 打开命令面板（Modal）；`Cmd+N` 触发 `app.State.NewSession`；主题切换后 `Snapshot().Primitives` 背景色变化。
+- [x] Step 2: 实现 + `main.go` 接线；`go vet ./... && go test ./... && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): Viva 外壳、主题与布局骨架`。
 
 ---
 
@@ -239,10 +239,10 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 图片：`image.View` 缩略图 → 点击 `imagepreview`；`gfx.Bitmap` 转换工具（`internal` 小函数 `png→bitmap`）。
 - 编辑重发：点「编辑」→ `app.State.BeginEdit(turn)` → 原文回填输入框 + 分叉请求。
 
-- [ ] Step 1: 失败测试 `message_test.go`：`app.Driver` 驱动真实 `Model` + fake backend：渲染一段含 markdown 代码块/`path:line` 链接/diff 卡片/命令输出/思考的轮次，断言 `Snapshot().Labels` 含预期文本、`Hits` 含「复制」「展开」；断言点击「编辑」调用 `BeginEdit`。
-- [ ] Step 2: 失败测试 `chat_test.go`：流式 delta → 页面上文本原地更新（快照文本追加）、`turn/completed` 后折叠为「过程」并可展开、步骤条点击滚动到对应轮次。
-- [ ] Step 3: 实现 lexer（`lexer_test.go` 先红）+ diff 行构建（`diff.go`）；实现 chat/message；`go vet && go test && viva vet`。
-- [ ] Step 4: 提交 `feat(desktop): 会话区渲染、轻量高亮与 diff 卡片`。
+- [x] Step 1: 失败测试 `message_test.go`：`app.Driver` 驱动真实 `Model` + fake backend：渲染一段含 markdown 代码块/`path:line` 链接/diff 卡片/命令输出/思考的轮次，断言 `Snapshot().Labels` 含预期文本、`Hits` 含「复制」「展开」；断言点击「编辑」调用 `BeginEdit`。
+- [x] Step 2: 失败测试 `chat_test.go`：流式 delta → 页面上文本原地更新（快照文本追加）、`turn/completed` 后折叠为「过程」并可展开、步骤条点击滚动到对应轮次。
+- [x] Step 3: 实现 lexer（`lexer_test.go` 先红）+ diff 行构建（`diff.go`）；实现 chat/message；`go vet && go test && viva vet`。
+- [x] Step 4: 提交 `feat(desktop): 会话区渲染、轻量高亮与 diff 卡片`。
 
 ---
 
@@ -260,9 +260,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 附件：粘贴图片（`app.ClipboardImagePNG`/`box.OnPaste`）与拖入（`drop ui.FileDropState`），≤10MB、PNG/JPEG/GIF/WebP、最多 6 张、重复图片提示「相同图片已在附件中」；上传 `/api/upload`；卡片 `attachment.Group`。
 - 右键菜单：剪切/复制/粘贴（图片按附件）/引用（`ui.CanvasMenus` 或 `EditMenu` 定制）。
 
-- [ ] Step 1: 失败测试 `composer_test.go`（`app.Driver`）：键入 + Enter 触发发送并清空 draft；运行中 Enter 入队；`Cmd+.` 停止；输入 `@` 弹补全、`↓ Enter` 插入 `@rel/path`；输入 `/co` 列技能、发送时转换；输入 `/cost` 打开设置优化 Tab；粘贴重复图片只提示一次；权限切到完全权限需勾选确认后显示红条。
-- [ ] Step 2: 实现；`go vet && go test && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): 输入框（补全/排队/权限/分支/附件）`。
+- [x] Step 1: 失败测试 `composer_test.go`（`app.Driver`）：键入 + Enter 触发发送并清空 draft；运行中 Enter 入队；`Cmd+.` 停止；输入 `@` 弹补全、`↓ Enter` 插入 `@rel/path`；输入 `/co` 列技能、发送时转换；输入 `/cost` 打开设置优化 Tab；粘贴重复图片只提示一次；权限切到完全权限需勾选确认后显示红条。
+- [x] Step 2: 实现；`go vet && go test && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): 输入框（补全/排队/权限/分支/附件）`。
 
 ---
 
@@ -278,9 +278,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 变更：`/api/git/status`（分支、领先/落后）、分组（已暂存/更改/未跟踪/冲突）、`+N -M`、点击开改动标签（不重复）、版本切换（工作区/已暂存 `?version=`）、重命名原路径、二进制提示、刷新、非 Git 回退 `ThreadChanges`。
 - 文件预览：Markdown 预览/源码切换、行号、语法高亮（`codeeditor` + `Highlight` 回调）、图片（`image.View` 缩放/平移）、>400KB 或 >15000 行降级 `textview` 纯文本、选区右键（复制 / 添加到对话 = 插入 `path:start-end` 只插位置）。
 
-- [ ] Step 1: 失败测试 `rightpanel_test.go`（`app.Driver` + fake backend）：打开/关闭标签、中键关、相邻切换、Shift+单击插入 `@`、文件树懒加载仅请求展开目录、右键菜单项触发对应动作、变更分组与版本切换、diff 内容着色、大文件降级为 textview。
-- [ ] Step 2: 实现；`go vet && go test && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): 右侧面板（文件树/变更/预览/标签）`。
+- [x] Step 1: 失败测试 `rightpanel_test.go`（`app.Driver` + fake backend）：打开/关闭标签、中键关、相邻切换、Shift+单击插入 `@`、文件树懒加载仅请求展开目录、右键菜单项触发对应动作、变更分组与版本切换、diff 内容着色、大文件降级为 textview。
+- [x] Step 2: 实现；`go vet && go test && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): 右侧面板（文件树/变更/预览/标签）`。
 
 ---
 
@@ -298,9 +298,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 诊断：`/api/diag` → 内存/进程/线程/运行时长 + 本地加载条目（`app.State` 统计）。
 - 上下文菜单：文件行/会话行/标签/消息选区「复制 / 引用」（`ui.ContextMenu`）。
 
-- [ ] Step 1: 失败测试 `overlays_test.go`（`app.Driver`）：开关设置持久化（fake backend 断言 body）、配置体检写入调用、审批应答、Esc 拒绝、搜索命中跳转、Cmd+K 过滤与打开、诊断面板数值、图片预览打开/关闭。
-- [ ] Step 2: 实现；`go vet && go test && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): 设置/审批/搜索/命令面板/诊断浮层`。
+- [x] Step 1: 失败测试 `overlays_test.go`（`app.Driver`）：开关设置持久化（fake backend 断言 body）、配置体检写入调用、审批应答、Esc 拒绝、搜索命中跳转、Cmd+K 过滤与打开、诊断面板数值、图片预览打开/关闭。
+- [x] Step 2: 实现；`go vet && go test && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): 设置/审批/搜索/命令面板/诊断浮层`。
 
 ---
 
@@ -316,9 +316,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 会话行：标题、运行中/未读状态、`⋯` 菜单（重命名/分叉/压缩/导出 MD·JSON/复制 resume/归档/删除）。
 - 底栏：Codex 版本 + 连接状态、缺 Key/登录未知徽章。
 
-- [ ] Step 1: 失败测试 `sidebar_test.go`（`app.Driver` + fake backend）：胶囊收起展开、宽度拖动与双击恢复、工作区添加/移除/置顶、会话搜索、视图选项排序与打勾、无限滚动触发下一页、会话行菜单动作、底栏版本与徽章。
-- [ ] Step 2: 实现；`go vet && go test && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): 侧栏（工作区/会话列表/搜索/胶囊）`。
+- [x] Step 1: 失败测试 `sidebar_test.go`（`app.Driver` + fake backend）：胶囊收起展开、宽度拖动与双击恢复、工作区添加/移除/置顶、会话搜索、视图选项排序与打勾、无限滚动触发下一页、会话行菜单动作、底栏版本与徽章。
+- [x] Step 2: 实现；`go vet && go test && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): 侧栏（工作区/会话列表/搜索/胶囊）`。
 
 ---
 
@@ -335,9 +335,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - Dock 徽标 + 窗口标题未读（`SetDockBadge("●N")`、`win.SetTitle("CDX — N")`）、系统通知（`ShowNotification`，默认关闭，设置开启时请求权限）、`SetProgress`。
 - 剪贴板图片粘贴（`app.HasClipboardImage`/`ClipboardImagePNG`）、文件拖入（`OnFileDrop`/`ui.FileDropState`）、打开/显示/终端走内核 HTTP（`/api/open`、`/api/reveal`、`/api/open-terminal`）。
 
-- [ ] Step 1: 失败测试（可测部分）：`localconfig_test.go` 读写/防抖、`appmenu_test.go` 菜单结构与动作映射、`dock_test.go` 未读文案。
-- [ ] Step 2: 实现；`go vet && go test && viva vet`。
-- [ ] Step 3: 提交 `feat(desktop): 单实例、窗口状态、原生菜单与 Dock/通知`。
+- [x] Step 1: 失败测试（可测部分）：`localconfig_test.go` 读写/防抖、`appmenu_test.go` 菜单结构与动作映射、`dock_test.go` 未读文案。
+- [x] Step 2: 实现；`go vet && go test && viva vet`。
+- [x] Step 3: 提交 `feat(desktop): 单实例、窗口状态、原生菜单与 Dock/通知`。
 
 ---
 
@@ -353,9 +353,9 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - CI：`desktop.yml`、`release.yml` 的 desktop job 走新构建；`test.yml` 加 `cd desktop && go vet ./... && go test ./...`（含 vivahead E2E，见 Task 13）。
 - 记录实测体积（单架构 stripped 目标 8–12 MiB、dmg ≤ 40 MiB）。
 
-- [ ] Step 1: 更新 `packaging_test.go` 断言脚本内容（viva build/lipo/vtool/Info.plist），先红。
-- [ ] Step 2: 改脚本，本机跑 `VERSION=0.16.18 ./desktop/package-dmg.sh`（或 `bash desktop/build-app.sh`）验证产物结构；记录体积到 `questions.md`/提交说明。
-- [ ] Step 3: 改 workflow；提交 `build(desktop): Viva 构建、universal lipo 与 dmg 打包`。
+- [x] Step 1: 更新 `packaging_test.go` 断言脚本内容（viva build/lipo/vtool/Info.plist），先红。
+- [x] Step 2: 改脚本，本机跑 `VERSION=0.16.18 ./desktop/package-dmg.sh`（或 `bash desktop/build-app.sh`）验证产物结构；记录体积到 `questions.md`/提交说明。
+- [x] Step 3: 改 workflow；提交 `build(desktop): Viva 构建、universal lipo 与 dmg 打包`。
 
 ---
 
@@ -371,11 +371,11 @@ func (m *Model) Start(ctx context.Context)     // 起 SSE 订阅 goroutine（经
 - 只进 UAT（spec §9.3）：中文输入法、真窗口管理、系统通知、Dock 徽标、真实 GPU 观感、真实 codex 回答质量。
 - `docs/uat.md`：按 §7.4 的 18 组 + Stage 1 Web 回归项，每条「前置条件 / 步骤 / 预期」。
 
-- [ ] Step 1: `harness.go` 冒烟测试（`TestHarnessStartsDaemonAndBootstrap`）先红后绿。
-- [ ] Step 2: 逐条写 P0 用例（每条先红后绿），用 `headless` 的 `Expect`/`Tree`/`Access` 断言。
-- [ ] Step 3: 填 `e2e/parity.md` Desktop 列；写 `docs/uat.md`。
-- [ ] Step 4: 全量验证：`go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`、`./e2e/harness.sh npm run e2e:web`、`cd desktop && go vet ./... && go test ./... && viva vet`。
-- [ ] Step 5: 提交 `test(desktop): Desktop E2E、等价矩阵与 UAT 清单`。
+- [x] Step 1: `harness.go` 冒烟测试（`TestHarnessStartsDaemonAndBootstrap`）先红后绿。
+- [x] Step 2: 逐条写 P0 用例（每条先红后绿），用 `headless` 的 `Expect`/`Tree`/`Access` 断言。
+- [x] Step 3: 填 `e2e/parity.md` Desktop 列；写 `docs/uat.md`。
+- [x] Step 4: 全量验证：`go vet ./...`、`go test ./...`、`node --test public/*.test.mjs`、`./e2e/harness.sh npm run e2e:web`、`cd desktop && go vet ./... && go test ./... && viva vet`。
+- [x] Step 5: 提交 `test(desktop): Desktop E2E、等价矩阵与 UAT 清单`。
 
 ---
 
