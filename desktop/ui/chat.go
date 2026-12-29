@@ -1,21 +1,690 @@
 package ui
 
 import (
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	vui "github.com/vivaui/viva/ui"
+
+	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/ui/syntax"
 )
 
-// chatView declares the conversation column. The message stream, the turn
-// rail and the process folding arrive with the chat task; this skeleton shows
-// the pane and its empty state.
+// Row kinds of the flattened conversation.
+const (
+	rowItem  = "item"
+	rowGroup = "group"
+)
+
+// chatRow is one line of the flattened conversation: a conversation item, or
+// the header of a folded process group. Rows are rebuilt from app.State on
+// every paint and never kept past the frame.
+type chatRow struct {
+	kind       string
+	key        int // stable List row identity
+	turnID     string
+	turnIndex  int
+	itemID     string
+	item       app.Item
+	groupKey   string
+	groupItems []app.Item
+	groupOpen  bool // the reader explicitly expanded the group
+	groupLive  bool // the group is the live tail: its header carries the running line
+}
+
+// railGroup is one mark of the turn rail: a turn the reader can jump to.
+type railGroup struct {
+	turnID string
+	index  int // 1-based turn number in the rail
+	title  string
+	label  string
+}
+
+// chatState is the conversation pane's widget state: the virtualized message
+// list, the fold memory, the markdown and code controls kept across paints,
+// and the jump highlight.
+type chatState struct {
+	list vui.ListState
+	rows []chatRow
+
+	rowKeys map[string]int
+	nextKey int
+
+	open      map[string]bool   // per-item fold state ("cmd:<id>", "think:<id>", ...)
+	groupMode map[string]string // process group override: "" (auto) | "expanded" | "collapsed"
+
+	md      map[string]*mdEntry
+	diffs   map[string]*diffEntry
+	outputs map[string]*outputEntry
+
+	themeKey  string
+	threadKey string
+
+	hlEditor   func(language, line string, dst []components.CodeEditorRun) []components.CodeEditorRun
+	hlMarkdown func(language, line string, dst []components.MarkdownCodeRun) []components.MarkdownCodeRun
+	mdLook     components.MarkdownLook
+
+	lastJump  string         // search target identity already scrolled to
+	highlight int            // row index highlighted for the search target, -1 for none
+	openLine  map[string]int // path → line from a path:line link, for the right panel
+}
+
+// chatView declares the conversation column: the message stream, the turn
+// rail, process folding and the live activity line.
 func (m *Model) chatView() {
 	t := vui.PageTheme()
+	m.syncChatCaches()
+
 	vui.Column().Grow(1).FillHeight().Pad(16).Gap(8).Children(func() {
 		vui.Text("会话").Bold()
-		if m.S.Current == nil || len(m.S.Current.Turns) == 0 {
+
+		cur := m.S.Current
+		if cur == nil || len(cur.Turns) == 0 {
+			if cur != nil && cur.LoadError != "" {
+				vui.Paragraph("加载会话失败："+cur.LoadError, 0).Color(t.Danger)
+			}
 			vui.Text("开始新对话").Color(t.MutedForeground)
+			return
+		}
+		if cur.LoadError != "" {
+			vui.Paragraph("加载会话失败："+cur.LoadError, 0).Color(t.Danger)
+		}
+		if cur.HistoryTailTrimmed {
+			vui.Text("较早的回合已移出窗口").Small().Muted()
+		}
+		if cur.HasEarlier {
+			if vui.Button("加载更早").Small().Clicked() {
+				vui.After(func() { _ = m.S.LoadEarlier(m.Context()) })
+			}
+		}
+
+		rows := m.buildRows(cur)
+		rows = m.syncScroll(cur, rows)
+		m.chat.rows = rows
+
+		rail := m.turnRail(cur)
+		if len(rail) >= 2 {
+			vui.Row().FillWidth().Grow(1).Gap(4).Children(func() {
+				m.listView(rows)
+				m.railView(rail)
+			})
+		} else {
+			m.listView(rows)
+		}
+
+		if cur.Running && !rowsRunning(rows) {
+			vui.Text(m.liveLine(cur)).Small().Muted()
 		}
 	})
 }
 
-// chatState is the conversation pane's widget state (scroll, folding, rail).
-type chatState struct{}
+// listView declares the virtualized message list. Every row keeps its identity
+// across paints so focus, hover and the scroll anchor follow it.
+func (m *Model) listView(rows []chatRow) {
+	m.chat.list.Key = m.chatRowKey
+	m.chat.list.NoTypeahead = true
+	vui.List(&m.chat.list, len(rows), func(row vui.ListRow) {
+		if row.Index < 0 || row.Index >= len(rows) {
+			return
+		}
+		r := rows[row.Index]
+		el := row.Element.PadX(8).PadY(4)
+		if row.Index == m.chat.highlight {
+			hl := vui.PageTheme().Primary
+			hl.Alpha = 0.18
+			el = el.Background(hl).Radius(6).Hit(vui.ID(), highlightHitLabel)
+		}
+		el.Children(func() { m.chatRowView(r) })
+	}).Grow(1).Follow(true)
+}
+
+// highlightHitLabel is the hit label of the row a search jump landed on.
+const highlightHitLabel = "定位高亮"
+
+func (m *Model) chatRowKey(i int) int {
+	if i < 0 || i >= len(m.chat.rows) {
+		return 0
+	}
+	return m.chat.rows[i].key
+}
+
+// chatRowView renders one flattened row.
+func (m *Model) chatRowView(r chatRow) {
+	if r.kind == rowGroup {
+		m.groupView(r)
+		return
+	}
+	m.itemView(r.item, r.turnID)
+}
+
+// ---------------------------------------------------------------- row building
+
+// turnPart is a run of items of one turn: either a process group (foldable) or
+// a single focus item (a user message, an answer, an error).
+type turnPart struct {
+	key   string
+	items []app.Item
+	group bool
+}
+
+// splitTurn cuts a turn's items into process groups and focus items, matching
+// itemRole in public/activity.js.
+func splitTurn(turn app.Turn, turnIndex int) []turnPart {
+	turnKey := turn.ID
+	if turnKey == "" {
+		turnKey = "#" + strconv.Itoa(turnIndex)
+	}
+	var parts []turnPart
+	var run []app.Item
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		first := run[0].ID
+		if first == "" {
+			first = "#" + strconv.Itoa(len(parts))
+		}
+		parts = append(parts, turnPart{key: "act:" + turnKey + ":" + first, items: run, group: true})
+		run = nil
+	}
+	for _, it := range turn.Items {
+		switch itemRole(it) {
+		case roleSkip:
+			continue
+		case roleFocus:
+			flush()
+			parts = append(parts, turnPart{items: []app.Item{it}})
+		default:
+			run = append(run, it)
+		}
+	}
+	flush()
+	return parts
+}
+
+// buildRows flattens the conversation into list rows. A process group is
+// rendered the way the Web UI does: expanded shows every item, collapsed shows
+// none, and auto shows only the activity step while it runs, then folds away.
+func (m *Model) buildRows(cur *app.Conversation) []chatRow {
+	collapse := m.collapseProcess()
+	parts := make([][]turnPart, len(cur.Turns))
+	lastGroup := ""
+	for ti := range cur.Turns {
+		parts[ti] = splitTurn(cur.Turns[ti], ti)
+		for _, part := range parts[ti] {
+			if part.group {
+				lastGroup = part.key
+			}
+		}
+	}
+	// The live tail is the newest group while a turn runs and the conversation
+	// does not end on an answer or a user message.
+	liveTail := cur.Running && !endsOnFocus(cur)
+
+	rows := make([]chatRow, 0, len(cur.Turns)*3)
+	for ti := range cur.Turns {
+		turn := cur.Turns[ti]
+		for _, part := range parts[ti] {
+			if part.group && collapse {
+				open := m.chat.groupMode[part.key] == "expanded"
+				live := liveTail && part.key == lastGroup && !open
+				rows = append(rows, chatRow{
+					kind: rowGroup, turnID: turn.ID, turnIndex: ti,
+					groupKey: part.key, groupItems: part.items,
+					groupOpen: open, groupLive: live,
+				})
+				var shown []app.Item
+				switch {
+				case open:
+					shown = part.items
+				case live && m.chat.groupMode[part.key] == "":
+					if active := activeItem(part.items); active != nil {
+						shown = []app.Item{*active}
+					}
+				}
+				for _, it := range shown {
+					rows = append(rows, chatRow{kind: rowItem, turnID: turn.ID, turnIndex: ti, itemID: it.ID, item: it})
+				}
+				continue
+			}
+			for _, it := range part.items {
+				rows = append(rows, chatRow{kind: rowItem, turnID: turn.ID, turnIndex: ti, itemID: it.ID, item: it})
+			}
+		}
+	}
+	for i := range rows {
+		rows[i].key = m.keyFor(rows[i].identity())
+	}
+	return rows
+}
+
+// endsOnFocus reports whether the conversation's last visible item is a focus
+// item (a user message, an answer, an error), which is not a process step.
+func endsOnFocus(cur *app.Conversation) bool {
+	for ti := len(cur.Turns) - 1; ti >= 0; ti-- {
+		items := cur.Turns[ti].Items
+		for i := len(items) - 1; i >= 0; i-- {
+			switch itemRole(items[i]) {
+			case roleSkip:
+				continue
+			case roleFocus:
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// activeItem is the newest running item of a process group, if any.
+func activeItem(items []app.Item) *app.Item {
+	for i := len(items) - 1; i >= 0; i-- {
+		if itemRunning(items[i]) {
+			it := items[i]
+			return &it
+		}
+	}
+	return nil
+}
+
+// identity is the row's stable name across paints.
+func (r chatRow) identity() string {
+	if r.kind == rowGroup {
+		return "g:" + r.groupKey
+	}
+	if r.itemID == "" {
+		return fmt.Sprintf("i:%s:%d", r.turnID, r.turnIndex)
+	}
+	return "i:" + r.turnID + "\x00" + r.itemID
+}
+
+// keyFor hands out List row identities in 0..2^31-1, stable per name.
+func (m *Model) keyFor(identity string) int {
+	if m.chat.rowKeys == nil {
+		m.chat.rowKeys = map[string]int{}
+	}
+	if k, ok := m.chat.rowKeys[identity]; ok {
+		return k
+	}
+	if m.chat.nextKey >= 1<<31-1 {
+		m.chat.rowKeys = map[string]int{}
+		m.chat.nextKey = 0
+	}
+	k := m.chat.nextKey
+	m.chat.nextKey++
+	m.chat.rowKeys[identity] = k
+	return k
+}
+
+// collapseProcess reports whether process items fold into a group header.
+func (m *Model) collapseProcess() bool {
+	if m.S.Local == nil {
+		return true
+	}
+	return m.S.Local.CollapseProcess
+}
+
+// rowsRunning reports whether a rendered group header already carries the live
+// activity line, so the conversation does not repeat it underneath.
+func rowsRunning(rows []chatRow) bool {
+	for _, r := range rows {
+		if r.kind == rowGroup && r.groupLive {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- jumps
+
+// syncScroll consumes a search jump target (also set by the rail and path
+// links): it scrolls the list to the target row, opens the process group that
+// hides it, and remembers the row so it can be highlighted.
+func (m *Model) syncScroll(cur *app.Conversation, rows []chatRow) []chatRow {
+	m.chat.highlight = -1
+	target := m.S.Search.Target
+	if target == nil || target.ThreadID != m.S.CurrentID {
+		m.chat.lastJump = ""
+		return rows
+	}
+	id := target.TurnID + "\x00" + target.ItemID
+	idx := rowIndexFor(rows, target)
+	if idx < 0 && target.ItemID != "" {
+		// The item may sit inside a collapsed process group: open it.
+		if key, ok := groupKeyForItem(cur, target.ItemID); ok && m.chat.groupMode[key] != "expanded" {
+			m.chat.groupMode[key] = "expanded"
+			rows = m.buildRows(cur)
+			idx = rowIndexFor(rows, target)
+		}
+	}
+	if idx < 0 {
+		return rows
+	}
+	if m.chat.lastJump != id {
+		m.chat.lastJump = id
+		m.chat.list.ScrollTo(idx, vui.ListStart)
+	}
+	if target.Highlight {
+		m.chat.highlight = idx
+	}
+	return rows
+}
+
+func rowIndexFor(rows []chatRow, target *app.JumpTarget) int {
+	for i := range rows {
+		r := rows[i]
+		if target.TurnID != "" && r.turnID != target.TurnID {
+			continue
+		}
+		if target.ItemID != "" {
+			if r.kind == rowItem && r.itemID == target.ItemID {
+				return i
+			}
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// groupKeyForItem finds the process group that holds an item.
+func groupKeyForItem(cur *app.Conversation, itemID string) (string, bool) {
+	for ti := range cur.Turns {
+		for _, part := range splitTurn(cur.Turns[ti], ti) {
+			if !part.group {
+				continue
+			}
+			for _, it := range part.items {
+				if it.ID == itemID {
+					return part.key, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// ---------------------------------------------------------------- turn rail
+
+// turnRail lists the turns as rail marks, labelled by their first user message.
+func (m *Model) turnRail(cur *app.Conversation) []railGroup {
+	if len(cur.Turns) < 2 {
+		return nil
+	}
+	out := make([]railGroup, 0, len(cur.Turns))
+	for _, turn := range cur.Turns {
+		if len(turn.Items) == 0 {
+			continue
+		}
+		title := ""
+		for _, it := range turn.Items {
+			if it.Type == "userMessage" {
+				title = clipRunes(oneLine(firstNonEmpty(it.UserText, it.Text)), 60)
+				break
+			}
+		}
+		if title == "" {
+			title = "空消息"
+		}
+		n := len(out) + 1
+		out = append(out, railGroup{
+			turnID: turn.ID, index: n, title: title,
+			label: fmt.Sprintf("跳到第 %d 轮：%s", n, title),
+		})
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return out
+}
+
+// railView declares the turn rail beside the message list: one numbered pill
+// per turn, labelled for assistive technology with the turn's first words.
+func (m *Model) railView(rail []railGroup) {
+	t := vui.PageTheme()
+	active := m.activeRailTurn(rail)
+	vui.Column().Width(28).FillHeight().Gap(4).PadY(4).Children(func() {
+		for _, g := range rail {
+			mark, fg := t.Muted, t.MutedForeground
+			if g.turnID == active {
+				mark, fg = t.Primary, t.PrimaryForeground
+			}
+			row := vui.Row().Width(24).Height(24).Center().Background(mark).Radius(12).
+				Hit(vui.ID(), g.label).Tooltip(g.label)
+			row.Children(func() {
+				vui.Text(strconv.Itoa(g.index)).Small().Color(fg)
+			})
+			if row.Clicked() {
+				turnID := g.turnID
+				vui.After(func() {
+					m.S.JumpToTurn(turnID, "")
+					m.chat.lastJump = ""
+				})
+			}
+		}
+	})
+}
+
+// activeRailTurn is the turn the reader is looking at: the search target when
+// there is one, else the turn of the first visible row, else the last turn
+// when the list is at its end.
+func (m *Model) activeRailTurn(rail []railGroup) string {
+	if target := m.S.Search.Target; target != nil && target.ThreadID == m.S.CurrentID {
+		for _, g := range rail {
+			if g.turnID == target.TurnID {
+				return g.turnID
+			}
+		}
+	}
+	first, last := m.chat.list.Visible()
+	if first >= 0 && first <= last && first < len(m.chat.rows) {
+		if m.chat.list.AtEnd() {
+			return rail[len(rail)-1].turnID
+		}
+		return m.chat.rows[first].turnID
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------- activity
+
+// liveLine is the running activity sentence under the list when no process
+// group is showing it.
+func (m *Model) liveLine(cur *app.Conversation) string {
+	var active *app.Item
+	for ti := len(cur.Turns) - 1; ti >= 0 && active == nil; ti-- {
+		items := cur.Turns[ti].Items
+		for i := len(items) - 1; i >= 0; i-- {
+			if itemRunning(items[i]) {
+				it := items[i]
+				active = &it
+				break
+			}
+		}
+	}
+	ms := m.elapsedMs(cur, active)
+	hasOutput := active != nil && active.AggregatedOutput != ""
+	return activityLiveText(true, active, ms, hasOutput)
+}
+
+// elapsedMs is how long the running turn has been going: from the active
+// item's start, else the earliest start of the turn, else the turn start.
+func (m *Model) elapsedMs(cur *app.Conversation, active *app.Item) int64 {
+	var items []app.Item
+	for _, t := range cur.Turns {
+		items = append(items, t.Items...)
+	}
+	return m.stepElapsed(items, active, cur.TurnStartedAt)
+}
+
+// stepElapsed times the active step of items, falling back to the earliest
+// start among them and then to the turn start.
+func (m *Model) stepElapsed(items []app.Item, active *app.Item, turnStarted time.Time) int64 {
+	now := time.Now()
+	if m.S.Now != nil {
+		now = m.S.Now()
+	}
+	start := int64(0)
+	if active != nil && active.StartedAtMs > 0 {
+		start = active.StartedAtMs
+	}
+	if start == 0 {
+		for _, it := range items {
+			if it.StartedAtMs > 0 && (start == 0 || it.StartedAtMs < start) {
+				start = it.StartedAtMs
+			}
+		}
+	}
+	if start == 0 && !turnStarted.IsZero() {
+		start = turnStarted.UnixMilli()
+	}
+	if start == 0 {
+		return 0
+	}
+	if d := now.UnixMilli() - start; d > 0 {
+		return d
+	}
+	return 0
+}
+
+// ---------------------------------------------------------------- cache life
+
+// syncChatCaches resets per-conversation widget state on a thread switch and
+// rebuilds the theme-dependent highlight callbacks when the theme flips.
+func (m *Model) syncChatCaches() {
+	key := m.threadKey()
+	if key != m.chat.threadKey {
+		m.chat.threadKey = key
+		m.chat.md = map[string]*mdEntry{}
+		m.chat.diffs = map[string]*diffEntry{}
+		m.chat.outputs = map[string]*outputEntry{}
+		m.chat.open = map[string]bool{}
+		m.chat.groupMode = map[string]string{}
+		m.chat.openLine = map[string]int{}
+		m.chat.lastJump = ""
+		m.chat.highlight = -1
+		m.chat.rowKeys = map[string]int{}
+		m.chat.nextKey = 0
+	}
+	if m.chat.open == nil {
+		m.chat.open = map[string]bool{}
+	}
+	if m.chat.groupMode == nil {
+		m.chat.groupMode = map[string]string{}
+	}
+	if m.chat.openLine == nil {
+		m.chat.openLine = map[string]int{}
+	}
+	if m.chat.md == nil {
+		m.chat.md = map[string]*mdEntry{}
+	}
+	if m.chat.diffs == nil {
+		m.chat.diffs = map[string]*diffEntry{}
+	}
+	if m.chat.outputs == nil {
+		m.chat.outputs = map[string]*outputEntry{}
+	}
+
+	theme := "light"
+	if m.Dark() {
+		theme = "dark"
+	}
+	if m.chat.themeKey != theme || m.chat.hlEditor == nil {
+		m.chat.themeKey = theme
+		p := syntax.PaletteFor(m.theme)
+		m.chat.hlEditor = syntax.New(p)
+		m.chat.hlMarkdown = mdHighlight(p)
+		m.chat.mdLook = mdLookFor(m.theme, p)
+		for _, e := range m.chat.md {
+			e.theme = "" // force the new look and highlighter on the next paint
+		}
+	}
+}
+
+// foldOpen is a per-item fold's remembered state, or def when untouched.
+func (m *Model) foldOpen(key string, def bool) bool {
+	if v, ok := m.chat.open[key]; ok {
+		return v
+	}
+	return def
+}
+
+// foldLabel names the toggle of a fold: 展开思考 / 收起思考.
+func foldLabel(kind string, open bool) string {
+	if open {
+		return "收起" + kind
+	}
+	return "展开" + kind
+}
+
+// copyText puts text on the clipboard and toasts the outcome.
+func (m *Model) copyText(text, done string) {
+	if err := vui.SetClipboardText(text); err != nil {
+		m.toast("复制失败：" + err.Error())
+		return
+	}
+	m.toast(done)
+}
+
+// openLink follows a markdown link: a local path opens in the right panel (and
+// remembers its line), an http(s) link opens in the browser.
+func (m *Model) openLink(dest string) {
+	d := strings.TrimSpace(dest)
+	if d == "" {
+		return
+	}
+	if strings.HasPrefix(d, "http://") || strings.HasPrefix(d, "https://") {
+		if err := vapp.OpenURL(d); err != nil {
+			m.toast("打开链接失败：" + err.Error())
+		}
+		return
+	}
+	path, line := splitPathLine(d)
+	if path == "" {
+		return
+	}
+	if line > 0 {
+		m.chat.openLine[path] = line
+	}
+	m.S.Panel.Open = true
+	if err := m.S.OpenFileTab(m.Context(), path); err != nil {
+		m.toast("打开文件失败：" + err.Error())
+	}
+}
+
+// splitPathLine splits "path:12" into its path and 1-based line.
+func splitPathLine(dest string) (string, int) {
+	if i := strings.LastIndex(dest, ":"); i > 0 {
+		if n, err := strconv.Atoi(dest[i+1:]); err == nil && n > 0 {
+			return dest[:i], n
+		}
+	}
+	return dest, 0
+}
+
+// displayPath turns a file:// URL or plain path into a readable path.
+func displayPath(path string) string {
+	p := strings.TrimPrefix(path, "file://")
+	return p
+}
+
+// baseName is the file name of a path, for image cards and file rows.
+func baseName(path string) string {
+	p := strings.TrimRight(displayPath(path), "/")
+	if p == "" {
+		return ""
+	}
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		p = p[i+1:]
+	}
+	if p == "" {
+		return filepath.Base(displayPath(path))
+	}
+	return p
+}
