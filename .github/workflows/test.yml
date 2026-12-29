@@ -27,6 +27,22 @@ jobs:
         run: node --test public/*.test.mjs
       - name: Syntax check
         run: node --check public/app.js
+  web-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install E2E dependencies
+        run: npm ci
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+      - name: Web E2E
+        run: bash e2e/run-web.sh
   desktop:
     runs-on: macos-latest
     steps:
@@ -40,6 +56,9 @@ jobs:
       - name: Tests
         working-directory: desktop
         run: go test ./...
+      - name: Desktop E2E
+        working-directory: desktop
+        run: go test ./e2e -count=1
       - name: Viva page checks
         working-directory: desktop
         run: go tool viva vet
