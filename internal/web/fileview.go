@@ -11,7 +11,7 @@ import (
 // Paths may be absolute (as the file tree sends them) or relative to cwd, and
 // must resolve inside cwd.
 func (s *Server) handleFileView(w http.ResponseWriter, r *http.Request) {
-	view, err := kernel.ReadFileView(s.store, r.URL.Query().Get("cwd"), r.URL.Query().Get("path"))
+	view, err := kernel.ReadFileView(s.k.Store(), r.URL.Query().Get("cwd"), r.URL.Query().Get("path"))
 	switch {
 	case err == nil:
 	case errors.Is(err, kernel.ErrNotDir):

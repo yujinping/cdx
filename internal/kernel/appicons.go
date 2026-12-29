@@ -169,8 +169,8 @@ func loadAppIcon(sources []string) ([]byte, error) {
 	return data, nil
 }
 
-// sniffImageType mirrors net/http.DetectContentType for the image signatures
-// icons can have (the kernel package must not import net/http).
+// sniffImageType recognizes the image signatures an app icon can carry
+// (the kernel package stays free of HTTP dependencies).
 func sniffImageType(data []byte) string {
 	switch {
 	case len(data) >= 8 && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):

@@ -19,10 +19,8 @@ import (
 func terminalServer(root string, launcher kernel.TerminalLauncher) *Server {
 	k := kernel.New(kernel.Config{})
 	k.SetTerminalLauncher(launcher)
-	return &Server{
-		k:     k,
-		store: &kernel.Store{StateDir: filepath.Join(root, "state"), Home: root},
-	}
+	k.SetStore(&kernel.Store{StateDir: filepath.Join(root, "state"), Home: root})
+	return &Server{k: k}
 }
 
 func TestOpenTerminalUsesDirectoryOrFileParent(t *testing.T) {

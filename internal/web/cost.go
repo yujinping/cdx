@@ -21,7 +21,7 @@ func costErrorStatus(code string) int {
 func (s *Server) handleCostConfig(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := s.k.CostConfig(ctx, s.store)
+	res, err := s.k.CostConfig(ctx, s.k.Store())
 	if err != nil {
 		fail(w, costErrorStatus(kernel.ErrorCode(err)), err.Error())
 		return
@@ -41,7 +41,7 @@ func (s *Server) handleCostApply(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
-	res, err := s.k.CostApply(ctx, s.store, keys)
+	res, err := s.k.CostApply(ctx, s.k.Store(), keys)
 	if err != nil {
 		fail(w, costErrorStatus(kernel.ErrorCode(err)), err.Error())
 		return

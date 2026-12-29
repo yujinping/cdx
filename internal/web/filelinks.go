@@ -26,7 +26,7 @@ func (s *Server) handleFileLinksResolve(w http.ResponseWriter, r *http.Request) 
 		fail(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	results, err := kernel.ResolveFileLinks(s.store, req.Cwd, req.Candidates)
+	results, err := kernel.ResolveFileLinks(s.k.Store(), req.Cwd, req.Candidates)
 	switch {
 	case err == nil:
 	case errors.Is(err, kernel.ErrNotDir):

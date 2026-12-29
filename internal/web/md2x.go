@@ -22,7 +22,7 @@ var md2xStatus = map[string]int{
 // machine-readable code so the front end can silently fall back.
 func (s *Server) handleMd2xPreview(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	res, err := s.k.Md2xPreview(r.Context(), s.store, q.Get("cwd"), q.Get("path"), q.Get("theme"))
+	res, err := s.k.Md2xPreview(r.Context(), s.k.Store(), q.Get("cwd"), q.Get("path"), q.Get("theme"))
 	if err != nil {
 		code := kernel.ErrorCode(err)
 		status := md2xStatus[code]

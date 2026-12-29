@@ -822,7 +822,7 @@ func TestWorkspacePinLimitAndReorder(t *testing.T) {
 		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
 			t.Fatal(err)
 		}
-		dirs[i] = kernel.NormalizePath(dirs[i], s.store.Home)
+		dirs[i] = kernel.NormalizePath(dirs[i], s.k.Store().Home)
 	}
 	post := func(body map[string]any) map[string]any {
 		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))
@@ -1383,7 +1383,7 @@ func TestSettingsLowerPinnedMaxTrimsOldest(t *testing.T) {
 		if err := os.MkdirAll(dirs[i], 0o755); err != nil {
 			t.Fatal(err)
 		}
-		dirs[i] = kernel.NormalizePath(dirs[i], s.store.Home)
+		dirs[i] = kernel.NormalizePath(dirs[i], s.k.Store().Home)
 	}
 	post := func(body map[string]any) map[string]any {
 		return decode(t, request(t, ts, "POST", "/api/workspaces", body, nil))

@@ -27,6 +27,7 @@ type Config struct {
 type Kernel struct {
 	cfg   Config
 	hub   *Hub
+	store *Store
 	start time.Time
 
 	// rpcCall 调 app-server（cfg.Client 为 nil 时不可用）。
@@ -60,6 +61,7 @@ func New(cfg Config) *Kernel {
 	k := &Kernel{
 		cfg:              cfg,
 		hub:              NewHub(),
+		store:            NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
 		start:            time.Now(),
 		skills:           map[string]skillsCacheEntry{},
 		changesCache:     map[string]threadChangesCache{},
@@ -95,6 +97,14 @@ func (k *Kernel) StartedAt() time.Time { return k.start }
 
 // Hub returns the process-wide event fan-out hub.
 func (k *Kernel) Hub() *Hub { return k.hub }
+
+// Store returns the kernel's persisted-state store (settings, workspaces,
+// file index cache, audit log, opener preferences).
+func (k *Kernel) Store() *Store { return k.store }
+
+// SetStore replaces the store. It exists as a test seam for hosts that need a
+// store with custom roots.
+func (k *Kernel) SetStore(s *Store) { k.store = s }
 
 // Client returns the app-server client (nil in tests that do not need one).
 func (k *Kernel) Client() *appserver.Client { return k.cfg.Client }

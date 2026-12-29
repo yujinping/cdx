@@ -56,7 +56,6 @@ type Config struct {
 type Server struct {
 	cfg    Config
 	k      *kernel.Kernel
-	store  *kernel.Store
 	port   int
 	http   *http.Server
 	stop   chan struct{}
@@ -88,7 +87,6 @@ func New(cfg Config) *Server {
 			StateDir: cfg.StateDir,
 			Client:   cfg.Client,
 		}),
-		store:        kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
 		stop:         make(chan struct{}),
 		staticAssets: map[string]*staticAsset{},
 	}
@@ -313,7 +311,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleUploadGet(w, r)
 	case r.Method == http.MethodGet && p == "/api/audit":
 		limit := clampInt(queryInt(r, "limit", 100), 1, 500)
-		sendJSON(w, 200, map[string]any{"ok": true, "entries": s.store.AuditTail(limit)})
+		sendJSON(w, 200, map[string]any{"ok": true, "entries": s.k.Store().AuditTail(limit)})
 	case r.Method == http.MethodPost && p == "/api/shutdown":
 		sendJSON(w, 200, map[string]any{"ok": true})
 		go func() {
@@ -699,8 +697,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		home, _ := os.UserHomeDir()
 		codexHome = filepath.Join(home, ".codex")
 	}
-	st := s.store.LoadWorkspaces()
-	views, hidden := s.store.WorkspaceViews(st)
+	st := s.k.Store().LoadWorkspaces()
+	views, hidden := s.k.Store().WorkspaceViews(st)
 	pending := s.k.PendingRequests()
 	if pending == nil {
 		pending = []appserver.Request{}
@@ -715,7 +713,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"version":            s.k.Version(),
 		"node":               runtime.Version(),
 		"platform":           runtime.GOOS + " " + runtime.GOARCH,
-		"home":               s.store.Home,
+		"home":               s.k.Store().Home,
 		"codexHome":          codexHome,
 		"cwd":                s.cfg.CWD,
 		"keyPresent":         keyPresent,
@@ -723,7 +721,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"requiresOpenaiAuth": requires,
 		"models":             models,
 		"defaultModel":       str(cfg["model"]),
-		"pricing":            s.store.LoadCostPricing(),
+		"pricing":            s.k.Store().LoadCostPricing(),
 		"provider":           provider,
 		"rateLimits":         rate,
 		"workspaces":         map[string]any{"workspaces": views, "hidden": hidden},
@@ -731,7 +729,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"uploads":            true,
 		"openers":            kernel.AvailableOpeners(),
 		"defaultOpener":      kernel.DefaultOpener(),
-		"openPreferences":    s.store.LoadOpenPreferences(),
+		"openPreferences":    s.k.Store().LoadOpenPreferences(),
 	})
 }
 
@@ -767,12 +765,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("path")
 	if target == "" {
-		target = s.store.Home
+		target = s.k.Store().Home
 	}
 	withFiles := r.URL.Query().Get("files") == "1"
 	// 只过滤右栏文件树；目录选择器要能走进任何文件夹，被忽略的也算。
-	hideIgnored := withFiles && s.store.LoadSettings().GitIgnoreFilter
-	res, err := s.store.ListDirs(target, withFiles, hideIgnored)
+	hideIgnored := withFiles && s.k.Store().LoadSettings().GitIgnoreFilter
+	res, err := s.k.Store().ListDirs(target, withFiles, hideIgnored)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "打不开 " + target + "：" + err.Error()}})
 		return
@@ -784,7 +782,7 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 // 所以所有标签页、所有浏览器看到的都是同一个值。
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		sendJSON(w, 200, map[string]any{"ok": true, "settings": s.store.LoadSettings()})
+		sendJSON(w, 200, map[string]any{"ok": true, "settings": s.k.Store().LoadSettings()})
 		return
 	}
 	body, err := readJSONBody(r, 8<<10)
@@ -792,7 +790,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, statusOf(err), err.Error())
 		return
 	}
-	st := s.store.LoadSettings()
+	st := s.k.Store().LoadSettings()
 	changed := false
 	if raw, ok := body["gitIgnoreFilter"]; ok {
 		var on bool
@@ -840,7 +838,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		st.PinnedMax = kernel.ClampPinnedMax(n)
 		changed = true
-		wsState := s.store.LoadWorkspaces()
+		wsState := s.k.Store().LoadWorkspaces()
 		next, n := kernel.TrimPinnedToMax(wsState.Workspaces, st.PinnedMax)
 		if n > 0 {
 			wsState.Workspaces = next
@@ -861,18 +859,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少设置项")
 		return
 	}
-	if err := s.store.SaveSettings(st); err != nil {
+	if err := s.k.Store().SaveSettings(st); err != nil {
 		fail(w, 500, "保存设置失败："+err.Error())
 		return
 	}
 	if unpinned > 0 {
-		if err := s.store.SaveWorkspaces(trimmed); err != nil {
+		if err := s.k.Store().SaveWorkspaces(trimmed); err != nil {
 			fail(w, 500, "保存工作区置顶失败："+err.Error())
 			return
 		}
-		s.store.Audit("workspace.pinmax.trim", map[string]any{"count": unpinned, "pinnedMax": st.PinnedMax})
+		s.k.Store().Audit("workspace.pinmax.trim", map[string]any{"count": unpinned, "pinnedMax": st.PinnedMax})
 	}
-	s.store.Audit("settings.update", map[string]any{
+	s.k.Store().Audit("settings.update", map[string]any{
 		"gitIgnoreFilter":         st.GitIgnoreFilter,
 		"changesTab":              st.ChangesTab,
 		"keepTitleOnShortCommand": st.KeepTitleOnShortCommand,
@@ -882,7 +880,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	})
 	resp := map[string]any{"ok": true, "settings": st, "unpinned": unpinned}
 	if unpinned > 0 {
-		views, hidden := s.store.WorkspaceViews(trimmed)
+		views, hidden := s.k.Store().WorkspaceViews(trimmed)
 		resp["workspaces"] = views
 		resp["hidden"] = hidden
 	}
@@ -890,7 +888,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
-	res, err := s.store.ListFiles(r.Context(), r.URL.Query().Get("cwd"), r.URL.Query().Get("q"))
+	res, err := s.k.Store().ListFiles(r.Context(), r.URL.Query().Get("cwd"), r.URL.Query().Get("q"))
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
 		return
@@ -899,7 +897,7 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.k.Store())
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
@@ -915,7 +913,7 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.k.Store())
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
@@ -932,7 +930,7 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.k.Store())
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
@@ -948,7 +946,7 @@ func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
-	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.store)
+	cwd, ok := kernel.GitCwd(r.URL.Query().Get("cwd"), s.k.Store())
 	if !ok {
 		fail(w, 400, "目录不存在")
 		return
@@ -981,7 +979,7 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 // handleSkills 把 app-server 的技能列表按工作区缓存一分钟；技能文件变化时
 // app-server 会发 skills/changed，Sink 会清空缓存。
 func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
-	res, err := s.k.Skills(r.Context(), s.store, r.URL.Query().Get("cwd"))
+	res, err := s.k.Skills(r.Context(), s.k.Store(), r.URL.Query().Get("cwd"))
 	if err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "解析技能列表失败") {
@@ -1000,8 +998,8 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		st := s.store.LoadWorkspaces()
-		views, hidden := s.store.WorkspaceViews(st)
+		st := s.k.Store().LoadWorkspaces()
+		views, hidden := s.k.Store().WorkspaceViews(st)
 		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hidden})
 		return
 	}
@@ -1011,24 +1009,24 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	op := str(body["op"])
-	st := s.store.LoadWorkspaces()
+	st := s.k.Store().LoadWorkspaces()
 	targetOf := func() (string, bool) {
 		rawPath := str(body["path"])
 		if rawPath == "" {
 			fail(w, 400, "缺少 path")
 			return "", false
 		}
-		return kernel.NormalizePath(rawPath, s.store.Home), true
+		return kernel.NormalizePath(rawPath, s.k.Store().Home), true
 	}
 	save := func() bool {
-		if err := s.store.SaveWorkspaces(st); err != nil {
+		if err := s.k.Store().SaveWorkspaces(st); err != nil {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：" + err.Error()}})
 			return false
 		}
 		return true
 	}
 	replyPath := func(path string) {
-		views, hiddenOut := s.store.WorkspaceViews(st)
+		views, hiddenOut := s.k.Store().WorkspaceViews(st)
 		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": path})
 	}
 	switch op {
@@ -1043,7 +1041,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		found := false
 		for _, existing := range st.Workspaces {
-			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.k.Store().Home) {
 				found = true
 			}
 		}
@@ -1052,7 +1050,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		hidden := st.Hidden[:0]
 		for _, h := range st.Hidden {
-			if !kernel.SameWorkspace(h, target, s.store.Home) {
+			if !kernel.SameWorkspace(h, target, s.k.Store().Home) {
 				hidden = append(hidden, h)
 			}
 		}
@@ -1060,7 +1058,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !save() {
 			return
 		}
-		s.store.Audit("workspace.add", map[string]any{"path": target})
+		s.k.Store().Audit("workspace.add", map[string]any{"path": target})
 		replyPath(target)
 	case "remove":
 		target, ok := targetOf()
@@ -1069,7 +1067,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		kept := st.Workspaces[:0]
 		for _, existing := range st.Workspaces {
-			if !kernel.SameWorkspace(existing.Path, target, s.store.Home) {
+			if !kernel.SameWorkspace(existing.Path, target, s.k.Store().Home) {
 				kept = append(kept, existing)
 			}
 		}
@@ -1078,7 +1076,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		// sidebar groups sessions by the raw cwd reported by Codex, which can
 		// be /tmp while the picker hands us the canonical /private/tmp (and
 		// vice versa); storing only one form left the row visibly stuck.
-		alias := kernel.CleanAbs(str(body["path"]), s.store.Home)
+		alias := kernel.CleanAbs(str(body["path"]), s.k.Store().Home)
 		for _, h := range []string{target, alias} {
 			if h == "" {
 				continue
@@ -1096,7 +1094,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !save() {
 			return
 		}
-		s.store.Audit("workspace.remove", map[string]any{"path": target})
+		s.k.Store().Audit("workspace.remove", map[string]any{"path": target})
 		replyPath(target)
 	case "pin":
 		target, ok := targetOf()
@@ -1107,7 +1105,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": "操作失败：不是一个存在的目录"}})
 			return
 		}
-		max := s.store.LoadSettings().PinnedMax
+		max := s.k.Store().LoadSettings().PinnedMax
 		count := 0
 		found := -1
 		var foundWS kernel.Workspace
@@ -1115,13 +1113,13 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 			if existing.Pinned {
 				count++
 			}
-			if found < 0 && kernel.SameWorkspace(existing.Path, target, s.store.Home) {
+			if found < 0 && kernel.SameWorkspace(existing.Path, target, s.k.Store().Home) {
 				found = i
 				foundWS = existing
 			}
 		}
 		if found >= 0 && foundWS.Pinned {
-			views, hiddenOut := s.store.WorkspaceViews(st)
+			views, hiddenOut := s.k.Store().WorkspaceViews(st)
 			sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target, "evicted": 0})
 			return
 		}
@@ -1151,7 +1149,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		unpinnedRest := make([]kernel.Workspace, 0, len(st.Workspaces))
 		var victimWS kernel.Workspace
 		for i, existing := range st.Workspaces {
-			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.k.Store().Home) {
 				continue
 			}
 			if i == victim && evicted == 1 {
@@ -1174,8 +1172,8 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !save() {
 			return
 		}
-		s.store.Audit("workspace.pin", map[string]any{"path": target, "evicted": evicted})
-		views, hiddenOut := s.store.WorkspaceViews(st)
+		s.k.Store().Audit("workspace.pin", map[string]any{"path": target, "evicted": evicted})
+		views, hiddenOut := s.k.Store().WorkspaceViews(st)
 		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target, "evicted": evicted})
 	case "unpin":
 		target, ok := targetOf()
@@ -1184,13 +1182,13 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		idx := -1
 		for i, existing := range st.Workspaces {
-			if kernel.SameWorkspace(existing.Path, target, s.store.Home) {
+			if kernel.SameWorkspace(existing.Path, target, s.k.Store().Home) {
 				idx = i
 				break
 			}
 		}
 		if idx < 0 || !st.Workspaces[idx].Pinned {
-			views, hiddenOut := s.store.WorkspaceViews(st)
+			views, hiddenOut := s.k.Store().WorkspaceViews(st)
 			sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut, "path": target})
 			return
 		}
@@ -1212,7 +1210,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !save() {
 			return
 		}
-		s.store.Audit("workspace.unpin", map[string]any{"path": target})
+		s.k.Store().Audit("workspace.unpin", map[string]any{"path": target})
 		replyPath(target)
 	case "reorder":
 		var paths []string
@@ -1228,7 +1226,7 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for i, existing := range st.Workspaces {
-				if used[i] || !kernel.SameWorkspace(existing.Path, p, s.store.Home) {
+				if used[i] || !kernel.SameWorkspace(existing.Path, p, s.k.Store().Home) {
 					continue
 				}
 				used[i] = true
@@ -1245,8 +1243,8 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		if !save() {
 			return
 		}
-		s.store.Audit("workspace.reorder", map[string]any{"count": len(st.Workspaces)})
-		views, hiddenOut := s.store.WorkspaceViews(st)
+		s.k.Store().Audit("workspace.reorder", map[string]any{"count": len(st.Workspaces)})
+		views, hiddenOut := s.k.Store().WorkspaceViews(st)
 		sendJSON(w, 200, map[string]any{"ok": true, "workspaces": views, "hidden": hiddenOut})
 	default:
 		fail(w, 400, "未知 op: "+op)
@@ -1345,7 +1343,7 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result, err = s.k.CallAppServer(ctx, "thread/name/set", map[string]any{"threadId": threadID, "name": name}, 20*time.Second)
-		s.store.Audit("thread.rename", map[string]any{"threadId": threadID, "name": name})
+		s.k.Store().Audit("thread.rename", map[string]any{"threadId": threadID, "name": name})
 	case "archive":
 		archived := truthy(body["archived"])
 		method := "thread/unarchive"
@@ -1357,10 +1355,10 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 		if archived {
 			kind = "thread.archive"
 		}
-		s.store.Audit(kind, map[string]any{"threadId": threadID})
+		s.k.Store().Audit(kind, map[string]any{"threadId": threadID})
 	case "delete":
 		result, err = s.k.CallAppServer(ctx, "thread/delete", map[string]any{"threadId": threadID}, 30*time.Second)
-		s.store.Audit("thread.delete", map[string]any{"threadId": threadID})
+		s.k.Store().Audit("thread.delete", map[string]any{"threadId": threadID})
 	case "fork":
 		params := map[string]any{"threadId": threadID, "lastTurnId": body["lastTurnId"]}
 		if v, ok := body["lastTurnId"]; !ok || string(v) == "null" {
@@ -1374,10 +1372,10 @@ func (s *Server) handleThreadAction(w http.ResponseWriter, r *http.Request) {
 				newID = str(th["id"])
 			}
 		}
-		s.store.Audit("thread.fork", map[string]any{"threadId": threadID, "newThreadId": newID})
+		s.k.Store().Audit("thread.fork", map[string]any{"threadId": threadID, "newThreadId": newID})
 	case "compact":
 		result, err = s.k.CallAppServer(ctx, "thread/compact/start", map[string]any{"threadId": threadID}, 60*time.Second)
-		s.store.Audit("thread.compact", map[string]any{"threadId": threadID})
+		s.k.Store().Audit("thread.compact", map[string]any{"threadId": threadID})
 	default:
 		fail(w, 404, "未知操作: "+action)
 		return
@@ -1458,7 +1456,7 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "缺少 id")
 		return
 	}
-	if err := s.k.Respond(s.store, id, body["result"], body["error"]); err != nil {
+	if err := s.k.Respond(s.k.Store(), id, body["result"], body["error"]); err != nil {
 		fail(w, 409, err.Error())
 		return
 	}
@@ -1478,12 +1476,12 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	cwd := ""
 	if c := str(body["cwd"]); c != "" {
-		cwd = kernel.NormalizePath(c, s.store.Home)
+		cwd = kernel.NormalizePath(c, s.k.Store().Home)
 	} else {
 		wd, _ := os.Getwd()
 		cwd = wd
 	}
-	file := kernel.ExpandHome(raw, s.store.Home)
+	file := kernel.ExpandHome(raw, s.k.Store().Home)
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(cwd, file)
 	}
@@ -1529,9 +1527,9 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 			a = strings.ReplaceAll(a, "{file}", file)
 			args = append(args, a)
 		}
-	} else if s.store.Editor != "" {
-		command = s.store.Editor
-		switch s.store.Editor {
+	} else if s.k.Store().Editor != "" {
+		command = s.k.Store().Editor
+		switch s.k.Store().Editor {
 		case "zed":
 			args = []string{target}
 		case "code", "cursor":
@@ -1548,8 +1546,8 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "打开失败："+err.Error())
 		return
 	}
-	s.store.Audit("file.open", map[string]any{"path": file, "line": line, "app": firstNonNilStr(app, s.store.Editor, "default")})
-	sendJSON(w, 200, map[string]any{"ok": true, "path": file, "line": line, "editor": firstNonNilStr(app, s.store.Editor, "default")})
+	s.k.Store().Audit("file.open", map[string]any{"path": file, "line": line, "app": firstNonNilStr(app, s.k.Store().Editor, "default")})
+	sendJSON(w, 200, map[string]any{"ok": true, "path": file, "line": line, "editor": firstNonNilStr(app, s.k.Store().Editor, "default")})
 }
 
 func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
@@ -1558,7 +1556,7 @@ func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		fail(w, statusOf(err), err.Error())
 		return
 	}
-	dir, err := s.k.OpenTerminal(s.store, str(body["path"]), str(body["cwd"]))
+	dir, err := s.k.OpenTerminal(s.k.Store(), str(body["path"]), str(body["cwd"]))
 	if err != nil {
 		status := 500
 		switch kernel.ErrorCode(err) {
@@ -1586,11 +1584,11 @@ func (s *Server) handleOpenPreference(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if id == "" {
-		if err := s.store.SaveOpenPreference(kind, ""); err != nil {
+		if err := s.k.Store().SaveOpenPreference(kind, ""); err != nil {
 			fail(w, 500, "保存默认打开方式失败："+err.Error())
 			return
 		}
-		sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.store.LoadOpenPreferences()})
+		sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.k.Store().LoadOpenPreferences()})
 		return
 	}
 	found := false
@@ -1607,11 +1605,11 @@ func (s *Server) handleOpenPreference(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "该应用不适用于这类文件")
 		return
 	}
-	if err := s.store.SaveOpenPreference(kind, id); err != nil {
+	if err := s.k.Store().SaveOpenPreference(kind, id); err != nil {
 		fail(w, 500, "保存默认打开方式失败："+err.Error())
 		return
 	}
-	sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.store.LoadOpenPreferences()})
+	sendJSON(w, 200, map[string]any{"ok": true, "preferences": s.k.Store().LoadOpenPreferences()})
 }
 
 // handleReveal reveals a file or directory in the OS file manager.
@@ -1628,11 +1626,11 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 	}
 	cwd := ""
 	if c := str(body["cwd"]); c != "" {
-		cwd = kernel.NormalizePath(c, s.store.Home)
+		cwd = kernel.NormalizePath(c, s.k.Store().Home)
 	} else {
 		cwd, _ = os.Getwd()
 	}
-	file := kernel.ExpandHome(raw, s.store.Home)
+	file := kernel.ExpandHome(raw, s.k.Store().Home)
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(cwd, file)
 	}
@@ -1679,7 +1677,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 415, "只支持 PNG/JPEG/GIF/WebP 图片")
 		return
 	}
-	name, file, err := s.store.SaveUpload(data, ct)
+	name, file, err := s.k.Store().SaveUpload(data, ct)
 	if err != nil {
 		status := 400
 		if err.Error() == "只支持 PNG/JPEG/GIF/WebP 图片" {
@@ -1697,7 +1695,7 @@ func (s *Server) handleUploadGet(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Not found")
 		return
 	}
-	data, err := os.ReadFile(s.store.UploadPath(name))
+	data, err := os.ReadFile(s.k.Store().UploadPath(name))
 	if err != nil {
 		fail(w, 404, "Not found")
 		return
