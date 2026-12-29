@@ -240,35 +240,94 @@ type threadDetail struct {
 	Sandbox        string
 }
 
+// OpenThreadData is the daemon response a thread switch needs. FetchOpenThread
+// collects it without touching State, so a UI thread can call it from a
+// background goroutine and hand the result back through ApplyOpenThread.
+type OpenThreadData struct {
+	id     string
+	detail threadDetail
+	page   TurnsPage
+	usage  *api.UsageSnapshot
+}
+
 // OpenThread loads the newest page (40 turns) of a conversation. Concurrent
 // calls are serialized: a slower earlier response is discarded when a later
 // call has already started (last request wins).
 func (s *State) OpenThread(ctx context.Context, id string) error {
+	seq := s.nextOpenSeq()
+	if id == "" {
+		return nil
+	}
+	data, err := s.FetchOpenThread(ctx, id)
+	if err != nil {
+		s.setOpenError(seq, err, id)
+		return err
+	}
+	s.ApplyOpenThread(seq, data)
+	return nil
+}
+
+// OpenThreadAsync performs the same switch as OpenThread but does the daemon
+// round trips on its own goroutine. deliver runs the apply step wherever the
+// caller's window thread lives, so every write to State happens there. Call it
+// from the window thread: the call order picks the winner of concurrent opens.
+func (s *State) OpenThreadAsync(ctx context.Context, id string, deliver func(func())) {
+	seq := s.nextOpenSeq()
+	if id == "" {
+		return
+	}
+	go func() {
+		data, err := s.FetchOpenThread(ctx, id)
+		deliver(func() {
+			if err != nil {
+				s.setOpenError(seq, err, id)
+				return
+			}
+			s.ApplyOpenThread(seq, data)
+		})
+	}()
+}
+
+func (s *State) nextOpenSeq() int {
 	s.mu.Lock()
 	s.resumeSeq++
 	seq := s.resumeSeq
 	s.mu.Unlock()
-	if id == "" {
-		return nil
-	}
+	return seq
+}
 
+// FetchOpenThread reads everything a thread switch needs from the daemon. It
+// does not touch State, so it is safe outside the window thread. The usage
+// request is best-effort: the conversation must open even if it fails.
+func (s *State) FetchOpenThread(ctx context.Context, id string) (OpenThreadData, error) {
 	detail, err := s.readThreadDetail(ctx, id)
 	if err != nil {
-		s.setOpenError(seq, err, id)
-		return err
+		return OpenThreadData{}, err
 	}
 	page, err := s.turnsPage(ctx, id, "", HistoryPageTurns)
 	if err != nil {
-		s.setOpenError(seq, err, id)
-		return err
+		return OpenThreadData{}, err
 	}
+	data := OpenThreadData{id: id, detail: detail, page: page}
+	if resp, err := s.Backend.ThreadUsage(ctx, id); err == nil && resp.OK && resp.Usage != nil {
+		usage := *resp.Usage
+		data.usage = &usage
+	}
+	return data, nil
+}
 
+// ApplyOpenThread installs data fetched by FetchOpenThread. It runs on the
+// window thread and reports whether this open is still the latest one.
+func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if seq != s.resumeSeq {
 		// A later OpenThread/NewThread owns the screen now.
-		s.mu.Unlock()
-		return nil
+		return false
 	}
+	id := data.id
+	detail := data.detail
+	page := data.page
 	prevQueue := 0
 	if s.Current != nil {
 		prevQueue = len(s.Current.Queue)
@@ -328,11 +387,8 @@ func (s *State) OpenThread(ctx context.Context, id string) error {
 	}
 	s.applyResumePermission(detail)
 	s.refreshCounts()
-	s.mu.Unlock()
-
-	// Secondary data never blocks the conversation from appearing.
-	_ = s.LoadUsage(ctx, id)
-	return nil
+	s.applyUsage(id, data.usage)
+	return true
 }
 
 func (s *State) setOpenError(seq int, err error, id string) {

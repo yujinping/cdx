@@ -258,7 +258,7 @@ func TestSplitThink(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := splitThink(tc.in)
-			if got.thinking != tc.thinking || got.answer != tc.answer || got.hasThink != tc.has {
+			if got.Thinking != tc.thinking || got.Answer != tc.answer || got.HasThink != tc.has {
 				t.Fatalf("splitThink(%q) = %+v", tc.in, got)
 			}
 		})

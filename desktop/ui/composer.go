@@ -11,7 +11,7 @@ func (m *Model) composerView() {
 	t := vui.PageTheme()
 	m.syncDraft()
 	vui.Row().FillWidth().Pad(12).Gap(8).Background(t.Background).Children(func() {
-		vui.TextArea(&m.draft, "消息", "输入消息…").Height(76).Grow(1)
+		vui.TextArea(&m.draftField, "消息", "输入消息…").Height(76).Grow(1)
 		col := vui.Column().Gap(6)
 		col.Children(func() {
 			if vui.Button("发送").Small().Primary().Clicked() {

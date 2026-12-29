@@ -70,6 +70,10 @@ type State struct {
 	// Reconnect is wired by the UI so the disconnect banner can retry.
 	Reconnect func(ctx context.Context) error
 
+	// OnTurnCompleted, when set, runs on the thread that applies events after a
+	// turn finishes. main wires it to the OS notification sink.
+	OnTurnCompleted func(CompletionNotice)
+
 	mu             sync.Mutex
 	skillsCWD      string
 	skillsAt       time.Time

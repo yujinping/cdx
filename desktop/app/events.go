@@ -429,6 +429,9 @@ func (s *State) applyTurnCompleted(params json.RawMessage, tid string) {
 	}
 	s.ThreadRefresh = true
 	s.refreshCounts()
+	if s.OnTurnCompleted != nil {
+		s.OnTurnCompleted(s.completionNotice(id, p.Turn.Items))
+	}
 }
 
 func (s *State) isCurrentThread(params json.RawMessage, tid string) bool {

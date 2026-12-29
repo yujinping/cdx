@@ -278,18 +278,28 @@ func (s *State) LoadUsage(ctx context.Context, threadID string) error {
 	if err != nil || !resp.OK || resp.Usage == nil {
 		return err
 	}
+	s.applyUsage(threadID, resp.Usage)
+	return nil
+}
+
+// applyUsage restores a fetched usage snapshot: the current thread keeps the
+// larger total (a slower response must not shrink it), other threads only
+// update their cache.
+func (s *State) applyUsage(threadID string, usage *api.UsageSnapshot) {
+	if threadID == "" || usage == nil {
+		return
+	}
 	if threadID != s.CurrentID {
-		s.usageByThread[threadID] = *resp.Usage
-		return nil
+		s.usageByThread[threadID] = *usage
+		return
 	}
 	cur := int64(0)
 	if s.Usage.Snapshot != nil {
 		cur = s.Usage.Snapshot.Total.TotalTokens
 	}
-	if resp.Usage.Total.TotalTokens > cur {
-		s.setUsageSnapshot(resp.Usage)
+	if usage.Total.TotalTokens > cur {
+		s.setUsageSnapshot(usage)
 	}
-	return nil
 }
 
 // ------------------------------------------------------------- cost

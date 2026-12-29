@@ -146,15 +146,15 @@ func (m *Model) agentMessageView(it app.Item, t *vui.Theme) {
 				m.copyText(text, "已复制消息")
 			}
 		})
-		if th.hasThink {
+		if th.HasThink {
 			m.thinkBlockView(it, th, t)
 		}
-		if strings.TrimSpace(th.answer) != "" {
+		if strings.TrimSpace(th.Answer) != "" {
 			key := "msg:" + it.ID
-			if th.hasThink {
+			if th.HasThink {
 				key += ":answer"
 			}
-			m.markdownView(key, "回答", th.answer)
+			m.markdownView(key, "回答", th.Answer)
 		}
 	})
 }
@@ -170,21 +170,21 @@ func (m *Model) thinkBlockView(it app.Item, th thinkParts, t *vui.Theme) {
 	vui.Column().FillWidth().Gap(4).Pad(8).Background(t.Muted).Radius(6).Children(func() {
 		vui.Row().Gap(6).Children(func() {
 			vui.Text("✦ " + label).Small().Bold()
-			vui.Badge(strconv.Itoa(thinkChars(th.thinking)) + " 字")
+			vui.Badge(strconv.Itoa(thinkChars(th.Thinking)) + " 字")
 			if vui.Button(foldLabel("思考", open)).Small().Ghost().Clicked() {
 				m.chat.open[key] = !open
 			}
 		})
 		if open {
-			if strings.TrimSpace(th.thinking) != "" {
+			if strings.TrimSpace(th.Thinking) != "" {
 				if it.Streaming {
-					vui.Paragraph(th.thinking, 0).Mono()
+					vui.Paragraph(th.Thinking, 0).Mono()
 				} else {
-					m.markdownView(key+":body", "思考", th.thinking)
+					m.markdownView(key+":body", "思考", th.Thinking)
 				}
 			}
 		} else if it.Streaming {
-			if p := thinkPreview(th.thinking, 90); p != "" {
+			if p := thinkPreview(th.Thinking, 90); p != "" {
 				vui.Text(p).Small().Muted().Ellipsis()
 			}
 		}
@@ -991,26 +991,24 @@ func commandText(it app.Item) string {
 }
 
 var (
-	reGitStatus  = regexp.MustCompile(`\bgit\s+status\b`)
-	reGitDiff    = regexp.MustCompile(`\bgit\s+diff\b`)
-	reGitLog     = regexp.MustCompile(`\bgit\s+log\b`)
-	reGitAdd     = regexp.MustCompile(`\bgit\s+add\b`)
-	reGitCommit  = regexp.MustCompile(`\bgit\s+commit\b`)
-	reTest       = regexp.MustCompile(`\b(?:go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|pytest|jest|vitest)\b`)
-	reBuild      = regexp.MustCompile(`\b(?:go\s+build|npm\s+run\s+build|pnpm\s+build|yarn\s+build|make)\b`)
-	reInstall    = regexp.MustCompile(`\b(?:npm|pnpm|yarn)\s+(?:install|add)\b|\bgo\s+mod\s+(?:download|tidy)\b`)
-	reList       = regexp.MustCompile(`\b(?:ls|find|tree)\b`)
-	reRead       = regexp.MustCompile(`\b(?:cat|head|tail|less|sed)\b`)
-	reSearchCmd  = regexp.MustCompile(`\b(?:rg|grep|ag|ack)\b`)
-	reNet        = regexp.MustCompile(`\b(?:curl|wget)\b`)
-	reMkdir      = regexp.MustCompile(`\bmkdir\b`)
-	reMv         = regexp.MustCompile(`\bmv\b`)
-	reCp         = regexp.MustCompile(`\bcp\b`)
-	reRm         = regexp.MustCompile(`\brm\b`)
-	reChmod      = regexp.MustCompile(`\bchmod\b`)
-	rePathLine   = regexp.MustCompile(`^[A-Za-z0-9_./~\-]+\.[A-Za-z0-9][A-Za-z0-9_\-]*:[0-9]+`)
-	reThinkOpen  = regexp.MustCompile(`(?i)<think\b[^>]*>`)
-	reThinkClose = regexp.MustCompile(`(?i)</think\b[^>]*>|</thin[^>]*>`)
+	reGitStatus = regexp.MustCompile(`\bgit\s+status\b`)
+	reGitDiff   = regexp.MustCompile(`\bgit\s+diff\b`)
+	reGitLog    = regexp.MustCompile(`\bgit\s+log\b`)
+	reGitAdd    = regexp.MustCompile(`\bgit\s+add\b`)
+	reGitCommit = regexp.MustCompile(`\bgit\s+commit\b`)
+	reTest      = regexp.MustCompile(`\b(?:go\s+test|npm\s+test|pnpm\s+test|yarn\s+test|pytest|jest|vitest)\b`)
+	reBuild     = regexp.MustCompile(`\b(?:go\s+build|npm\s+run\s+build|pnpm\s+build|yarn\s+build|make)\b`)
+	reInstall   = regexp.MustCompile(`\b(?:npm|pnpm|yarn)\s+(?:install|add)\b|\bgo\s+mod\s+(?:download|tidy)\b`)
+	reList      = regexp.MustCompile(`\b(?:ls|find|tree)\b`)
+	reRead      = regexp.MustCompile(`\b(?:cat|head|tail|less|sed)\b`)
+	reSearchCmd = regexp.MustCompile(`\b(?:rg|grep|ag|ack)\b`)
+	reNet       = regexp.MustCompile(`\b(?:curl|wget)\b`)
+	reMkdir     = regexp.MustCompile(`\bmkdir\b`)
+	reMv        = regexp.MustCompile(`\bmv\b`)
+	reCp        = regexp.MustCompile(`\bcp\b`)
+	reRm        = regexp.MustCompile(`\brm\b`)
+	reChmod     = regexp.MustCompile(`\bchmod\b`)
+	rePathLine  = regexp.MustCompile(`^[A-Za-z0-9_./~\-]+\.[A-Za-z0-9][A-Za-z0-9_\-]*:[0-9]+`)
 )
 
 // commandIntent names what a command is doing, matching commandIntent in
@@ -1185,47 +1183,14 @@ func joinCopy(cmd, out string) string {
 
 // ---------------------------------------------------------------- think
 
-// thinkParts is the result of splitting a leaked  thinking… segment.
-type thinkParts struct {
-	thinking string
-	answer   string
-	hasThink bool
-	open     bool
-}
-
-func hasThinkMarkup(text string) bool {
-	return reThinkOpen.MatchString(text) || reThinkClose.MatchString(text)
-}
+// thinkParts is the result of splitting a leaked  thinking… segment; the
+// splitter itself lives in desktop/app so the completion notification and the
+// transcript fold the same blocks the same way.
+type thinkParts = app.ThinkParts
 
 // splitThink mirrors public/think.js: it moves every  thinking… block out of
 // the answer, keeping unclosed blocks (streaming) and dropping stray closers.
-func splitThink(text string) thinkParts {
-	if !hasThinkMarkup(text) {
-		return thinkParts{answer: text}
-	}
-	rest := text
-	var blocks []string
-	open := false
-	for guard := 0; guard < 50; guard++ {
-		loc := reThinkOpen.FindStringIndex(rest)
-		if loc == nil {
-			break
-		}
-		after := rest[loc[1]:]
-		cl := reThinkClose.FindStringIndex(after)
-		if cl == nil {
-			blocks = append(blocks, after)
-			rest = rest[:loc[0]]
-			open = true
-			break
-		}
-		blocks = append(blocks, after[:cl[0]])
-		rest = rest[:loc[0]] + after[cl[1]:]
-	}
-	answer := strings.TrimSpace(reThinkClose.ReplaceAllString(rest, ""))
-	thinking := strings.TrimSpace(strings.Join(blocks, "\n\n"))
-	return thinkParts{thinking: thinking, answer: answer, hasThink: thinking != "" || open, open: open}
-}
+func splitThink(text string) thinkParts { return app.SplitThink(text) }
 
 func thinkChars(thinking string) int { return runeCountNoSpace(thinking) }
 

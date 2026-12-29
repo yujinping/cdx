@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"time"
 
 	vapp "github.com/vivaui/viva/app"
@@ -23,6 +24,13 @@ import (
 )
 
 var version = "dev"
+
+// docsURL is what 帮助 → 快捷键与用法 opens: the usage guide is the single
+// source of truth for the shortcuts and every feature the app mirrors.
+const docsURL = "https://github.com/yujinping/cdx/blob/master/docs/usage.md"
+
+// macOS runs AppKit on the main thread; viva asks the main package to lock it.
+func init() { runtime.LockOSThread() }
 
 type cliAction int
 
@@ -83,14 +91,25 @@ func main() {
 		return
 	}
 
-	if err := run(); err != nil {
+	// One running copy: a second launch hands its arguments to the first and
+	// exits. The first shows its window when the handoff arrives.
+	waker := new(platform.Waker)
+	claim, primary, err := platform.Acquire(os.Args[1:], func([]string) { waker.Wake() })
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cdx-desktop: 单实例检查失败，继续启动: "+err.Error())
+	} else if !primary {
+		return
+	}
+	defer claim.Close()
+
+	if err := run(waker); err != nil {
 		fmt.Fprintln(os.Stderr, "cdx-desktop: "+err.Error())
 		os.Exit(1)
 	}
 }
 
 // run connects to the daemon (starting it when needed) and opens the window.
-func run() error {
+func run(waker *platform.Waker) error {
 	deps := platform.DefaultDeps()
 	ep, ok := platform.FromEnv(deps.Getenv)
 	if !ok {
@@ -116,6 +135,10 @@ func run() error {
 	defer cancel()
 	m.Start(ctx)
 
+	// chrome is the OS-level shell (title, Dock badge, notifications, menu
+	// actions). It is created on the event-loop thread and used only there.
+	var chrome *platform.Chrome
+
 	frame := frameSaver(local)
 	cfg := vapp.Config{
 		Title: "CDX", Width: 1200, Height: 800, MinWidth: 640, MinHeight: 480,
@@ -125,6 +148,22 @@ func run() error {
 			_ = local.Save()
 			allow()
 		},
+		OnActivate: func() {
+			if chrome != nil {
+				chrome.SetActive(true)
+			}
+		},
+		OnDeactivate: func() gfx.EventResult {
+			if chrome != nil {
+				chrome.SetActive(false)
+			}
+			return gfx.EventResult{}
+		},
+		OnMinimize: func(minimized bool) {
+			if chrome != nil {
+				chrome.SetMinimized(minimized)
+			}
+		},
 	}
 	if w := local.Window; w.Valid {
 		cfg.Origin = &gfx.Point{X: float32(w.X), Y: float32(w.Y)}
@@ -133,7 +172,56 @@ func run() error {
 		}
 	}
 
-	return desktop.Run(cfg, m.PageConfig())
+	page := m.PageConfig()
+	view := page.View
+	// Every paint mirrors the model's title and attention badge onto the OS,
+	// so the title bar and Dock badge follow unread state and pending approvals.
+	page.View = func() {
+		if chrome != nil {
+			chrome.Sync(state.WindowTitle(), state.AttentionBadge())
+		}
+		view()
+	}
+
+	return vapp.RunApplication(func(a *vapp.Application) error {
+		chrome = platform.NewChrome(a, local)
+		chrome.Attach()
+		chrome.OpenThread = m.OpenThread
+
+		win, err := desktop.OpenWindow(a, cfg, page)
+		if err != nil {
+			return err
+		}
+		chrome.SetWindow(win)
+		chrome.Sync(state.WindowTitle(), state.AttentionBadge())
+
+		// A finished turn raises a system notification when the app is in the
+		// background and the user turned notifications on.
+		state.OnTurnCompleted = func(n dapp.CompletionNotice) {
+			chrome.TurnCompleted(platform.Notice{ThreadID: n.ThreadID, Title: n.Title, Preview: n.Preview})
+		}
+
+		cmds := m.Commands()
+		_ = platform.InstallMenu(a, platform.Actions{
+			NewThread:        cmds.NewThread,
+			ToggleSearch:     cmds.ToggleSearch,
+			TogglePalette:    cmds.TogglePalette,
+			ToggleSidebar:    cmds.ToggleSidebar,
+			ToggleRightPanel: cmds.ToggleRightPanel,
+			ToggleTheme:      cmds.ToggleTheme,
+			OpenSettings:     cmds.OpenSettings,
+			OpenDiag:         cmds.OpenDiag,
+			Edit:             cmds.Edit,
+			CloseWindow:      func() { win.Close() },
+			Quit:             func() { chrome.Save(); a.Quit() },
+			About:            func() { m.ShowAbout(version) },
+			OpenDocs:         func() { _ = vapp.OpenURL(docsURL) },
+		})
+
+		// A second launch (or a Dock click) brings this window back in front.
+		waker.Bind(func() { chrome.BringForward() })
+		return nil
+	})
 }
 
 // frameSaver remembers the window frame: every move or resize updates the

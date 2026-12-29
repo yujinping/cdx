@@ -195,6 +195,34 @@ func TestOpenThreadRaceLastWins(t *testing.T) {
 	}
 }
 
+// OpenThreadAsync does the daemon round trips on its own goroutine and hands
+// the apply step to deliver, which is where the window thread runs it. Nothing
+// touches State before deliver runs.
+func TestOpenThreadAsyncDeliversTheApplyStep(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"会话九"}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+
+	delivered := make(chan func(), 1)
+	s.OpenThreadAsync(context.Background(), "t9", func(fn func()) { delivered <- fn })
+	fn := <-delivered
+	if s.CurrentID != "" {
+		t.Fatalf("async open touched State before delivery: %q", s.CurrentID)
+	}
+	fn()
+	if s.CurrentID != "t9" || s.Current == nil || s.Current.ThreadID != "t9" {
+		t.Fatalf("current after apply = %q / %+v", s.CurrentID, s.Current)
+	}
+}
+
 func TestOpenThreadErrorKeepsScreenAndBannerRetries(t *testing.T) {
 	b := &fakeBackend{}
 	s, _ := testState()

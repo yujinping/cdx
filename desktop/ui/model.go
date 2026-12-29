@@ -38,10 +38,18 @@ type Model struct {
 	sideSpan  float32
 	rightSpan float32
 
-	// Composer binding. The TextArea writes m.draft directly; draftFor is the
+	// Composer binding. The TextArea edits draftField (a Field owns the
+	// editor's undo history and selection, which the native Edit menu drives);
+	// draft mirrors its text for the rest of the model, and draftFor is the
 	// thread key the text belongs to, so switching threads reloads it.
-	draft    string
-	draftFor string
+	draft      string
+	draftField vui.Field
+	draftFor   string
+
+	// Clipboard seams for the menu-driven edit commands; nil uses the
+	// system clipboard.
+	readClipboard  func() (string, error)
+	writeClipboard func(string) error
 
 	// Command palette (Cmd+K).
 	paletteOpen     bool
@@ -87,6 +95,7 @@ func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalCon
 	m.approvals.questions = map[string]*questionDraft{}
 	m.viewer.preview = imagepreview.New()
 	m.draft = s.Draft()
+	m.draftField.SetText(m.draft)
 	m.draftFor = m.threadKey()
 	return m
 }
@@ -108,15 +117,7 @@ func (m *Model) Start(ctx context.Context) {
 	// Post refuses updates until the window loop is bound, and these goroutines
 	// start before the window exists: wait for it rather than touching the
 	// model from the wrong thread.
-	post := func(fn func()) {
-		for !m.D.Post(fn) {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-	}
+	post := func(fn func()) { m.post(ctx, fn) }
 	go func() {
 		err := m.B.Events(ctx, func(ev app.Event) {
 			post(func() { m.S.ApplyEvent(ev) })
@@ -130,6 +131,21 @@ func (m *Model) Start(ctx context.Context) {
 	go post(func() {
 		_ = m.S.LoadBootstrap(ctx)
 	})
+}
+
+// post hands an update to the window thread, retrying until the window loop is
+// bound or ctx ends. It is the only way background work touches the model.
+func (m *Model) post(ctx context.Context, fn func()) {
+	if m.D == nil {
+		return
+	}
+	for !m.D.Post(fn) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
 }
 
 // Context is the lifetime context used by click handlers.
@@ -305,21 +321,27 @@ func (m *Model) threadKey() string {
 	return "new:" + m.S.WorkDir
 }
 
-// syncDraft keeps the TextArea's text and the state's per-thread draft in
-// step: on thread switch it loads the stored draft, otherwise it pushes what
-// the user typed.
+// syncDraft keeps the composer's text field and the state's per-thread draft
+// in step: on thread switch it loads the stored draft, otherwise it pushes
+// what the user typed. The field is the source of truth; m.draft mirrors it.
 func (m *Model) syncDraft() {
 	if m.S == nil {
 		return
 	}
+	text := m.draftField.Text()
 	key := m.threadKey()
 	if key != m.draftFor {
 		m.draftFor = key
-		m.draft = m.S.Draft()
+		stored := m.S.Draft()
+		if text != stored {
+			m.draftField.SetText(stored)
+		}
+		m.draft = stored
 		return
 	}
-	if m.draft != m.S.Draft() {
-		m.S.SetDraft(m.draft)
+	m.draft = text
+	if text != m.S.Draft() {
+		m.S.SetDraft(text)
 	}
 }
 
