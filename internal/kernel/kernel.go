@@ -41,6 +41,8 @@ type Kernel struct {
 	changesMu    sync.Mutex
 	changesCache map[string]threadChangesCache
 
+	terminalLauncher TerminalLauncher
+
 	// md2x 渲染能力探测与产物缓存（见 md2x.go）。
 	md2xMu         sync.Mutex
 	md2xCache      map[string]md2xCacheEntry
@@ -56,11 +58,12 @@ type Kernel struct {
 // New builds a kernel from cfg.
 func New(cfg Config) *Kernel {
 	k := &Kernel{
-		cfg:          cfg,
-		hub:          NewHub(),
-		start:        time.Now(),
-		skills:       map[string]skillsCacheEntry{},
-		changesCache: map[string]threadChangesCache{},
+		cfg:              cfg,
+		hub:              NewHub(),
+		start:            time.Now(),
+		skills:           map[string]skillsCacheEntry{},
+		changesCache:     map[string]threadChangesCache{},
+		terminalLauncher: launchSystemTerminal,
 	}
 	if cfg.Client != nil {
 		k.rpcCall = cfg.Client.Call

@@ -20,7 +20,7 @@ var (
 func TestAppIconFallsBackToBuiltinBrowserIcon(t *testing.T) {
 	kernel.ResetBrowserCatalogCacheForTest()
 	t.Cleanup(kernel.ResetBrowserCatalogCacheForTest)
-	data, contentType, err := appIconFor("browser-default")
+	data, contentType, err := kernel.AppIconFor("browser-default")
 	if err != nil || contentType != "image/svg+xml" || !bytes.Contains(data, []byte("<svg")) {
 		t.Fatalf("browser-default icon = %q, %q, %v", data, contentType, err)
 	}
@@ -55,7 +55,7 @@ func TestAppIconFallsBackToBuiltinBrowserIcon(t *testing.T) {
 	if len(entries) != 1 || entries[0].Brand != "firefox" {
 		t.Fatalf("entries = %#v", entries)
 	}
-	got, ct, err := appIconFor(entries[0].ID)
+	got, ct, err := kernel.AppIconFor(entries[0].ID)
 	want, _ := kernel.BuiltinBrowserIcon("firefox")
 	if err != nil || ct != "image/svg+xml" || !bytes.Equal(got, want) {
 		t.Fatalf("fallback icon = %q, %q, %v", got, ct, err)

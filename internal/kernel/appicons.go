@@ -1,12 +1,10 @@
-package web
+package kernel
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/yujinping/cdx/internal/kernel"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,7 +46,8 @@ var (
 	appIconCache = map[string]appIconResult{}
 )
 
-func appIconFor(id string) ([]byte, string, error) {
+// AppIconFor returns the PNG bytes and content type of an app icon.
+func AppIconFor(id string) ([]byte, string, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	appIconMu.Lock()
 	defer appIconMu.Unlock()
@@ -74,7 +73,7 @@ func loadAppIconFor(id string) ([]byte, string, error) {
 	if id == "browser-default" {
 		return builtinBrowserIconResult("")
 	}
-	entry, found := kernel.FindBrowser(id)
+	entry, found := FindBrowser(id)
 	if found && entry.IconSource != "" {
 		if strings.EqualFold(filepath.Ext(entry.IconSource), ".icns") {
 			if data, err := loadAppIcon([]string{entry.IconSource}); err == nil {
@@ -92,7 +91,7 @@ func loadAppIconFor(id string) ([]byte, string, error) {
 }
 
 func builtinBrowserIconResult(brand string) ([]byte, string, error) {
-	data, ok := kernel.BuiltinBrowserIcon(brand)
+	data, ok := BuiltinBrowserIcon(brand)
 	if !ok {
 		return nil, "", os.ErrNotExist
 	}
@@ -115,7 +114,7 @@ func loadIconFile(source string) ([]byte, string, error) {
 	case ".png":
 		return data, "image/png", nil
 	}
-	contentType := http.DetectContentType(data)
+	contentType := sniffImageType(data)
 	if !strings.HasPrefix(contentType, "image/") {
 		return nil, "", errors.New("unsupported icon type")
 	}
@@ -168,4 +167,25 @@ func loadAppIcon(sources []string) ([]byte, error) {
 		return nil, errors.New("unexpected icon size")
 	}
 	return data, nil
+}
+
+// sniffImageType mirrors net/http.DetectContentType for the image signatures
+// icons can have (the kernel package must not import net/http).
+func sniffImageType(data []byte) string {
+	switch {
+	case len(data) >= 8 && bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return "image/png"
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "image/jpeg"
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return "image/gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	case len(data) >= 2 && data[0] == 'B' && data[1] == 'M':
+		return "image/bmp"
+	case len(data) >= 4 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0:
+		return "image/x-icon"
+	default:
+		return "application/octet-stream"
+	}
 }

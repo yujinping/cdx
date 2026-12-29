@@ -1,6 +1,6 @@
 //go:build windows
 
-package web
+package kernel
 
 import (
 	"os/exec"

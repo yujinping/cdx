@@ -63,8 +63,6 @@ type Server struct {
 	stop   chan struct{}
 	stopMu sync.Once
 
-	terminalLauncher terminalLauncher
-
 	staticMu     sync.Mutex
 	staticAssets map[string]*staticAsset
 }
@@ -91,11 +89,10 @@ func New(cfg Config) *Server {
 			StateDir: cfg.StateDir,
 			Client:   cfg.Client,
 		}),
-		store:            kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
-		start:            time.Now(),
-		stop:             make(chan struct{}),
-		terminalLauncher: launchSystemTerminal,
-		staticAssets:     map[string]*staticAsset{},
+		store:        kernel.NewStore(cfg.StateDir, cfg.CWD, kernel.DetectEditor()),
+		start:        time.Now(),
+		stop:         make(chan struct{}),
+		staticAssets: map[string]*staticAsset{},
 	}
 	return s
 }
@@ -1589,46 +1586,18 @@ func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		fail(w, statusOf(err), err.Error())
 		return
 	}
-	raw := strings.TrimSpace(str(body["path"]))
-	if raw == "" {
-		fail(w, 400, "缺少目标路径")
-		return
-	}
-	cwd := ""
-	if c := str(body["cwd"]); c != "" {
-		cwd = kernel.NormalizePath(c, s.store.Home)
-	} else {
-		cwd, _ = os.Getwd()
-	}
-	target := kernel.ExpandHome(raw, s.store.Home)
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(cwd, target)
-	}
-	target = filepath.Clean(target)
-	st, err := os.Stat(target)
+	dir, err := s.k.OpenTerminal(s.store, str(body["path"]), str(body["cwd"]))
 	if err != nil {
-		fail(w, 404, "目标不存在："+raw)
+		status := 500
+		switch kernel.ErrorCode(err) {
+		case "bad_request":
+			status = 400
+		case "not_found":
+			status = 404
+		}
+		fail(w, status, err.Error())
 		return
 	}
-	var dir string
-	switch {
-	case st.IsDir():
-		dir = target
-	case st.Mode().IsRegular():
-		dir = filepath.Dir(target)
-	default:
-		fail(w, 400, "目标既不是文件也不是目录")
-		return
-	}
-	launch := s.terminalLauncher
-	if launch == nil {
-		launch = launchSystemTerminal
-	}
-	if err := launch(dir); err != nil {
-		fail(w, 500, "打开终端失败："+err.Error())
-		return
-	}
-	s.store.Audit("file.open_terminal", map[string]any{"path": target, "cwd": dir})
 	sendJSON(w, 200, map[string]any{"ok": true, "path": dir})
 }
 
@@ -2036,7 +2005,7 @@ func (s *Server) handleAppIcon(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Not found")
 		return
 	}
-	data, contentType, err := appIconFor(id)
+	data, contentType, err := kernel.AppIconFor(id)
 	if err != nil {
 		fail(w, 404, "Not found")
 		return

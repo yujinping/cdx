@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"encoding/json"
@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-type terminalLauncher func(string) error
+// TerminalLauncher launches a system terminal rooted at cwd.
+type TerminalLauncher func(string) error
 
 type terminalCommand struct {
 	Path       string
@@ -146,6 +147,52 @@ func macOSDefaultTerminalBundleID() (string, error) {
 		return "", fmt.Errorf("无法定位用户目录：%w", err)
 	}
 	return readDefaultTerminalBundleID(filepath.Join(home, "Library", "Preferences", "com.apple.LaunchServices", "com.apple.launchservices.secure.plist"))
+}
+
+// SetTerminalLauncher replaces the terminal launcher (used by tests).
+func (k *Kernel) SetTerminalLauncher(fn TerminalLauncher) { k.terminalLauncher = fn }
+
+// OpenTerminal resolves rawPath (absolute, ~ or cwd-relative) to a directory
+// (or the parent directory of a file) and opens the system terminal there.
+// It returns the directory that was opened.
+func (k *Kernel) OpenTerminal(store *Store, rawPath, rawCWD string) (string, error) {
+	raw := strings.TrimSpace(rawPath)
+	if raw == "" {
+		return "", codedErr("bad_request", "缺少目标路径")
+	}
+	cwd := ""
+	if c := strings.TrimSpace(rawCWD); c != "" {
+		cwd = NormalizePath(c, store.Home)
+	} else {
+		cwd, _ = os.Getwd()
+	}
+	target := ExpandHome(raw, store.Home)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	target = filepath.Clean(target)
+	st, err := os.Stat(target)
+	if err != nil {
+		return "", codedErr("not_found", "目标不存在："+raw)
+	}
+	var dir string
+	switch {
+	case st.IsDir():
+		dir = target
+	case st.Mode().IsRegular():
+		dir = filepath.Dir(target)
+	default:
+		return "", codedErr("bad_request", "目标既不是文件也不是目录")
+	}
+	launch := k.terminalLauncher
+	if launch == nil {
+		launch = launchSystemTerminal
+	}
+	if err := launch(dir); err != nil {
+		return "", codedErr("failed", "打开终端失败："+err.Error())
+	}
+	store.Audit("file.open_terminal", map[string]any{"path": target, "cwd": dir})
+	return dir, nil
 }
 
 func launchSystemTerminal(cwd string) error {
