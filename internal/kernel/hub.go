@@ -1,4 +1,4 @@
-package web
+package kernel
 
 import (
 	"encoding/json"
@@ -10,32 +10,43 @@ import (
 // browser reconnects and resyncs from /api/pending + thread/read.
 type Hub struct {
 	mu      sync.Mutex
-	clients map[*sseClient]struct{}
+	clients map[*Client]struct{}
 }
 
-type sseClient struct {
+// Client is one subscriber of the hub.
+type Client struct {
 	ch   chan []byte
 	done chan struct{}
 	once sync.Once
 }
 
+// NewHub creates an empty hub.
 func NewHub() *Hub {
-	return &Hub{clients: make(map[*sseClient]struct{})}
+	return &Hub{clients: make(map[*Client]struct{})}
 }
 
-func (h *Hub) Add() *sseClient {
-	c := &sseClient{ch: make(chan []byte, 512), done: make(chan struct{})}
+// Add registers a new subscriber.
+func (h *Hub) Add() *Client {
+	c := &Client{ch: make(chan []byte, 512), done: make(chan struct{})}
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
 	h.mu.Unlock()
 	return c
 }
 
-func (c *sseClient) Close() {
+// Events returns the channel of JSON payloads delivered to the client.
+func (c *Client) Events() <-chan []byte { return c.ch }
+
+// Done is closed when the client has been removed from the hub.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
+// Close signals the subscriber to stop.
+func (c *Client) Close() {
 	c.once.Do(func() { close(c.done) })
 }
 
-func (h *Hub) Remove(c *sseClient) {
+// Remove unregisters c and closes it.
+func (h *Hub) Remove(c *Client) {
 	h.mu.Lock()
 	if _, ok := h.clients[c]; ok {
 		delete(h.clients, c)

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/kernel"
 )
 
 const sessionCookieName = "codex_web_session"
@@ -54,7 +55,7 @@ type Config struct {
 
 type Server struct {
 	cfg    Config
-	hub    *Hub
+	k      *kernel.Kernel
 	store  *Store
 	port   int
 	start  time.Time
@@ -109,8 +110,13 @@ func New(cfg Config) *Server {
 		cfg.Bind = "127.0.0.1"
 	}
 	s := &Server{
-		cfg:              cfg,
-		hub:              NewHub(),
+		cfg: cfg,
+		k: kernel.New(kernel.Config{
+			Version:  cfg.Version,
+			CWD:      cfg.CWD,
+			StateDir: cfg.StateDir,
+			Client:   cfg.Client,
+		}),
 		store:            NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
 		start:            time.Now(),
 		stop:             make(chan struct{}),
@@ -133,7 +139,7 @@ func New(cfg Config) *Server {
 					s.invalidateThreadChanges(id)
 				}
 			}
-			s.hub.Broadcast(ev)
+			s.k.Hub().Broadcast(ev)
 		}
 	}
 	return s
@@ -618,17 +624,17 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 	}
 
-	client := s.hub.Add()
-	defer s.hub.Remove(client)
+	client := s.k.Hub().Add()
+	defer s.k.Hub().Remove(client)
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-client.done:
+		case <-client.Done():
 			return
-		case payload := <-client.ch:
+		case payload := <-client.Events():
 			if _, err := fmt.Fprintf(w, "data: %s\n\n", payload); err != nil {
 				return
 			}
@@ -2109,7 +2115,7 @@ func warmProcessCapabilities() {
 }
 
 func (s *Server) shutdown() {
-	s.hub.CloseAll()
+	s.k.Hub().CloseAll()
 	if s.http != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		_ = s.http.Shutdown(ctx)
