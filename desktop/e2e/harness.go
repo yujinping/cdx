@@ -149,12 +149,16 @@ func StartApp(t testing.TB) *App {
 	makeFixture(t, fixture)
 
 	port := freePort(t)
+	codexBin := filepath.Join(root, "e2e", "fake-codex", "fake_codex.py")
+	if v := os.Getenv("CDX_E2E_CODEX_BIN"); v != "" {
+		codexBin = v
+	}
 	env := startEnv(map[string]string{
 		"CDX_STATE_DIR": stateDir,
 		"CDX_NO_OPEN":   "1",
 		"CDX_BIND":      "127.0.0.1",
 		"CDX_PORT":      fmt.Sprint(port),
-		"CODEX_BIN":     filepath.Join(root, "e2e", "fake-codex", "fake_codex.py"),
+		"CODEX_BIN":     codexBin,
 		"CODEX_HOME":    filepath.Join(workDir, "codex-home"),
 		"FAKE_SCENARIO": "default",
 		"FAKE_DELAY":    "0.2",

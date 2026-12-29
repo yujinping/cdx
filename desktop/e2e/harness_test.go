@@ -8,6 +8,7 @@ import (
 func TestMain(m *testing.M) {
 	code := m.Run()
 	cleanupBuild()
+	cleanupHeadless()
 	os.Exit(code)
 }
 
