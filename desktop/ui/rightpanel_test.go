@@ -152,8 +152,17 @@ func TestPanelMarkdownPreviewAndSourceToggle(t *testing.T) {
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
+	// The preview opens in the conversation column: pick its tab in the tab
+	// strip, then toggle its single 源码/预览 button.
+	clickHit(t, d, "README.md")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if m.S.Panel.View.Mode != "preview" {
 		t.Fatalf("markdown mode = %q, want preview", m.S.Panel.View.Mode)
+	}
+	if !hasHit(d.Snapshot(), "源码") {
+		t.Fatalf("preview toggle is missing 源码: %v", labelValues(d.Snapshot()))
 	}
 	clickHit(t, d, "源码")
 	if err := d.Paint(); err != nil {
@@ -161,6 +170,14 @@ func TestPanelMarkdownPreviewAndSourceToggle(t *testing.T) {
 	}
 	if m.S.Panel.View.Mode != "source" {
 		t.Fatalf("markdown mode after toggle = %q, want source", m.S.Panel.View.Mode)
+	}
+	// The same button flips its label back to 预览.
+	clickHit(t, d, "预览")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.S.Panel.View.Mode != "preview" {
+		t.Fatalf("markdown mode after second toggle = %q, want preview", m.S.Panel.View.Mode)
 	}
 }
 

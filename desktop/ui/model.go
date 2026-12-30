@@ -27,8 +27,9 @@ type Model struct {
 
 	ctx context.Context
 
-	theme   gfx.Theme
-	toaster vui.Toaster
+	theme     gfx.Theme
+	themeMode string
+	toaster   vui.Toaster
 
 	// Layout: splitter positions in pixels (sidebar width, right panel width).
 	sideSplit  vui.SplitterState
@@ -68,6 +69,12 @@ type Model struct {
 	searchOpen   bool
 	settingsOpen bool
 	diagOpen     bool
+
+	// mainTab is the file/diff tab shown in the conversation column; empty
+	// means the conversation itself. rightTab is the fixed tab the right panel
+	// shows ("files" or "changes") while a file tab is active in the main area.
+	mainTab  string
+	rightTab string
 
 	// Overlay state that must survive a frame: settings drafts and cost
 	// selections, approval form values, and the image preview.
@@ -173,15 +180,103 @@ func (m *Model) themeName() string {
 }
 
 func (m *Model) applyTheme(name string) {
+	m.themeMode = "light"
 	if name == "dark" {
-		m.theme = gfx.DarkTheme()
-		return
+		m.themeMode = "dark"
 	}
-	m.theme = gfx.LightTheme()
+	m.theme = webTheme(m.themeMode == "dark")
+}
+
+// webTheme is the desktop palette. It mirrors the tokens in public/style.css
+// (the dark :root and the light override) so the window reads like the Web UI:
+// the recessed app background, elevated panels, blue accent, and the Web
+// metrics (30px controls, 9/12 radii, 13.5px body text).
+func webTheme(dark bool) gfx.Theme {
+	metrics := gfx.Metrics{
+		ControlHeight: 30,
+		RadiusControl: 9,
+		RadiusSurface: 12,
+		FontSizeS:     11.5,
+		FontSizeM:     13.5,
+		FontSizeL:     18,
+		PadControlX:   10,
+		PadSurface:    14,
+		GapItem:       6,
+	}
+	if dark {
+		return gfx.Theme{
+			Background:          gfx.RGB24(0x2d2d34),
+			Foreground:          gfx.RGB24(0xededef),
+			Card:                gfx.RGB24(0x33333b),
+			CardForeground:      gfx.RGB24(0xededef),
+			CardElevated:        gfx.RGB24(0x393942),
+			Popover:             gfx.RGB24(0x40404a),
+			PopoverForeground:   gfx.RGB24(0xededef),
+			Muted:               gfx.RGB24(0x393942),
+			MutedForeground:     gfx.RGB24(0x9b9ba4),
+			Border:              gfx.RGB24(0x4d4d58),
+			Hover:               gfx.RGBA(255, 255, 255, 0.055),
+			Input:               gfx.RGB24(0x4d4d58),
+			Primary:             gfx.RGB24(0x4f8cff),
+			PrimaryForeground:   gfx.RGB24(0xffffff),
+			Selection:           gfx.RGBA(164, 139, 255, 0.28),
+			SelectionForeground: gfx.RGB24(0xededef),
+			Secondary:           gfx.RGB24(0x393942),
+			SecondaryForeground: gfx.RGB24(0xededef),
+			Accent:              gfx.RGB24(0x393942),
+			AccentForeground:    gfx.RGB24(0xededef),
+			Ring:                gfx.RGB24(0x4f8cff),
+			Success:             gfx.RGB24(0x4ade80),
+			Danger:              gfx.RGB24(0xf87171),
+			DangerForeground:    gfx.RGB24(0xffffff),
+			Warning:             gfx.RGB24(0xeab308),
+			Info:                gfx.RGB24(0x4f8cff),
+			Chart: [5]gfx.Color{
+				gfx.RGB24(0x8ec5ff), gfx.RGB24(0x2b7fff), gfx.RGB24(0x155dfc),
+				gfx.RGB24(0x1447e6), gfx.RGB24(0x193cb8),
+			},
+			Metrics:    metrics,
+			Transition: gfx.DefaultMotion(),
+		}
+	}
+	return gfx.Theme{
+		Background:          gfx.RGB24(0xf7f7f8),
+		Foreground:          gfx.RGB24(0x18181b),
+		Card:                gfx.RGB24(0xffffff),
+		CardForeground:      gfx.RGB24(0x18181b),
+		CardElevated:        gfx.RGB24(0xffffff),
+		Popover:             gfx.RGB24(0xffffff),
+		PopoverForeground:   gfx.RGB24(0x18181b),
+		Muted:               gfx.RGB24(0xf4f4f5),
+		MutedForeground:     gfx.RGB24(0x71717a),
+		Border:              gfx.RGB24(0xe4e4e7),
+		Hover:               gfx.RGBA(24, 24, 27, 0.05),
+		Input:               gfx.RGB24(0xe4e4e7),
+		Primary:             gfx.RGB24(0x2f6fed),
+		PrimaryForeground:   gfx.RGB24(0xffffff),
+		Selection:           gfx.RGBA(107, 63, 242, 0.18),
+		SelectionForeground: gfx.RGB24(0x18181b),
+		Secondary:           gfx.RGB24(0xf4f4f5),
+		SecondaryForeground: gfx.RGB24(0x18181b),
+		Accent:              gfx.RGB24(0xf4f4f5),
+		AccentForeground:    gfx.RGB24(0x18181b),
+		Ring:                gfx.RGB24(0x2f6fed),
+		Success:             gfx.RGB24(0x15803d),
+		Danger:              gfx.RGB24(0xdc2626),
+		DangerForeground:    gfx.RGB24(0xffffff),
+		Warning:             gfx.RGB24(0xa16207),
+		Info:                gfx.RGB24(0x2f6fed),
+		Chart: [5]gfx.Color{
+			gfx.RGB24(0x8ec5ff), gfx.RGB24(0x2b7fff), gfx.RGB24(0x155dfc),
+			gfx.RGB24(0x1447e6), gfx.RGB24(0x193cb8),
+		},
+		Metrics:    metrics,
+		Transition: gfx.DefaultMotion(),
+	}
 }
 
 // Dark reports whether the dark palette is active.
-func (m *Model) Dark() bool { return m.theme.Background == gfx.DarkTheme().Background }
+func (m *Model) Dark() bool { return m.themeMode == "dark" }
 
 // ToggleTheme flips light/dark and persists the choice locally.
 func (m *Model) ToggleTheme() {
@@ -269,6 +364,7 @@ func (m *Model) handleEscape() bool {
 
 func (m *Model) newThread() {
 	m.S.NewThread()
+	m.mainTab = ""
 	m.syncDraft()
 }
 

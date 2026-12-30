@@ -83,7 +83,7 @@ func TestSWITCH01(t *testing.T) {
 		})
 
 		// 输入过滤：只剩「第二个会话」。
-		clickLabel(t, a, "Command")
+		clickLabel(t, a, "切换会话")
 		typeText(t, a, "第二个")
 		waitFor(t, a, 5*time.Second, "过滤只剩第二个会话", func(s vapp.Snapshot) bool {
 			return len(buttonsByLabel(s, "第二个会话")) > 0 &&

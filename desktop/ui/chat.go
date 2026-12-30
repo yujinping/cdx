@@ -9,10 +9,19 @@ import (
 
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/ui/syntax"
+)
+
+// Turn rail geometry, mirroring the Web UI's --turn-rail-w (54px): the rail is
+// reserved on the right of the message column whether or not it has marks.
+const (
+	chatRailWidth = float32(54)
+	chatRailGap   = float32(4)
+	chatRailInset = chatRailWidth + chatRailGap + 16 // 54 rail + 4 gap + 16 gutter = Web's 20+54
 )
 
 // Row kinds of the flattened conversation.
@@ -80,15 +89,16 @@ func (m *Model) chatView() {
 	t := vui.PageTheme()
 	m.syncChatCaches()
 
-	vui.Column().Grow(1).FillHeight().Pad(16).Gap(8).Children(func() {
-		vui.Text("会话").Bold()
-
+	// #messages: 22px above, 20px + 54px turn-rail gutter on both sides (the
+	// content column stays centred in the pane, the rail overlays the right
+	// gutter), 8px below.
+	vui.Column().Grow(1).FillHeight().PadSides(22, chatRailInset, 8, chatRailInset).Children(func() {
 		cur := m.S.Current
 		if cur == nil || len(cur.Turns) == 0 {
 			if cur != nil && cur.LoadError != "" {
 				vui.Paragraph("加载会话失败："+cur.LoadError, 0).Color(t.Danger)
 			}
-			vui.Text("开始新对话").Color(t.MutedForeground)
+			m.emptyChatView()
 			return
 		}
 		if cur.LoadError != "" {
@@ -108,14 +118,10 @@ func (m *Model) chatView() {
 		m.chat.rows = rows
 
 		rail := m.turnRail(cur)
-		if len(rail) >= 2 {
-			vui.Row().FillWidth().Grow(1).Gap(4).Children(func() {
-				m.listView(rows)
-				m.railView(rail)
-			})
-		} else {
+		vui.Stack().FillWidth().Grow(1).Children(func() {
 			m.listView(rows)
-		}
+			m.railView(rail)
+		})
 
 		if cur.Running && !rowsRunning(rows) {
 			vui.Text(m.liveLine(cur)).Small().Muted()
@@ -123,25 +129,88 @@ func (m *Model) chatView() {
 	})
 }
 
+// emptyChatView is the placeholder of a conversation without turns:「让 AI 动手」
+// with its three starter prompts (the Web UI's #empty block).
+func (m *Model) emptyChatView() {
+	t := vui.PageTheme()
+	// .empty { margin-top: clamp(64px, 13vh, 132px) } — the placeholder sits
+	// near the top of the message pane rather than centred in it.
+	top := float32(0.13) * vui.PageBounds().Height
+	if top < 64 {
+		top = 64
+	}
+	if top > 132 {
+		top = 132
+	}
+	vui.Column().FillWidth().Grow(1).Items(vui.Center).Justify(vui.Start).PadTop(top).Children(func() {
+		vui.Row().Width(42).Height(42).Radius(12).Border(1, t.Border).Background(m.panel2()).
+			Items(vui.Center).Justify(vui.Center).Children(func() {
+			vui.Icon(Sparkle).Width(18).Height(18).Color(m.textDim())
+		})
+		vui.Row().Height(18)
+		vui.Text("让 AI 动手").FontSize(20).Weight(gfx.WeightSemibold)
+		vui.Row().Height(10)
+		vui.Paragraph("在左侧工作区树里选一个目录，然后描述任务。它会读代码、改文件、跑命令，需要权限时先问你。", 0).
+			MaxWidth(460).Self(vui.Center).Color(t.MutedForeground).FontSize(13.5)
+		vui.Row().Height(22)
+		vui.Row().Gap(10).Items(vui.Center).Children(func() {
+			m.starterChip("介绍这个项目", "看一下这个项目，用几句话说明它是做什么的")
+			m.starterChip("跑测试并修复", "跑一下测试，失败的话帮我修")
+			m.starterChip("Review 改动", "git diff 里有什么改动？帮我 review")
+		})
+	})
+}
+
+// starterChip fills the composer with a starter prompt.
+func (m *Model) starterChip(label, prompt string) {
+	t := vui.PageTheme()
+	// .empty .chips button: 12.5px, 7px 13px padding, 35px tall.
+	btn := vui.Button(label).Ghost().Small().FontSize(12.5).Border(1, t.Border).Background(t.Card).
+		Radius(8).Height(35).PadSides(7, 13, 7, 13)
+	if btn.Clicked() {
+		m.fillDraft(prompt)
+	}
+}
+
+// fillDraft puts text into the composer field and the app draft.
+func (m *Model) fillDraft(text string) {
+	m.S.SetDraft(text)
+	m.draftField.SetText(text)
+	m.draft = text
+}
+
 // listView declares the virtualized message list. Every row keeps its identity
 // across paints so focus, hover and the scroll anchor follow it.
+//
+// The rows follow the Web UI's .item flow: each item sits in a 1040px column
+// centred in the pane, leaves 18px below itself, and a user message leaves
+// another 20px of air above it (.item.user { margin-top: 20px }).
 func (m *Model) listView(rows []chatRow) {
 	m.chat.list.Key = m.chatRowKey
 	m.chat.list.NoTypeahead = true
-	vui.List(&m.chat.list, len(rows), func(row vui.ListRow) {
-		if row.Index < 0 || row.Index >= len(rows) {
-			return
-		}
-		r := rows[row.Index]
-		el := row.Element.PadX(8).PadY(4)
-		if row.Index == m.chat.highlight {
-			hl := vui.PageTheme().Primary
-			hl.Alpha = 0.18
-			el = el.Background(hl).Radius(6).Hit(vui.ID(), highlightHitLabel)
-		}
-		el.Children(func() { m.chatRowView(r) })
-	}).Grow(1).Follow(true)
+	vui.Column().FillWidth().Grow(1).Children(func() {
+		vui.List(&m.chat.list, len(rows), func(row vui.ListRow) {
+			if row.Index < 0 || row.Index >= len(rows) {
+				return
+			}
+			r := rows[row.Index]
+			el := row.Element.FillWidth().MaxWidth(contentMax).Self(vui.Center).PadBottom(18)
+			if r.kind == rowItem && camel(r.item.Type) == "userMessage" {
+				el = el.PadTop(20)
+			}
+			if row.Index == m.chat.highlight {
+				hl := vui.PageTheme().Primary
+				hl.Alpha = 0.18
+				el = el.Background(hl).Radius(6).Hit(vui.ID(), highlightHitLabel)
+			}
+			el.Children(func() { m.chatRowView(r, el) })
+		}).Grow(1).Follow(true)
+	})
 }
+
+// contentMax is the Web UI's --content-max: the widest the conversation
+// column, the composer and the approval cards grow.
+const contentMax = float32(1040)
 
 // highlightHitLabel is the hit label of the row a search jump landed on.
 const highlightHitLabel = "定位高亮"
@@ -154,12 +223,12 @@ func (m *Model) chatRowKey(i int) int {
 }
 
 // chatRowView renders one flattened row.
-func (m *Model) chatRowView(r chatRow) {
+func (m *Model) chatRowView(r chatRow, rowBox vui.Box) {
 	if r.kind == rowGroup {
 		m.groupView(r)
 		return
 	}
-	m.itemView(r.item, r.turnID)
+	m.itemView(r.item, r.turnID, rowBox)
 }
 
 // ---------------------------------------------------------------- row building
@@ -444,21 +513,29 @@ func (m *Model) turnRail(cur *app.Conversation) []railGroup {
 	return out
 }
 
-// railView declares the turn rail beside the message list: one numbered pill
-// per turn, labelled for assistive technology with the turn's first words.
+// railView declares the turn rail beside the message list: one thin mark per
+// turn, right-aligned and vertically centred in the reserved 54px rail, as the
+// Web UI's .turn-rail.
 func (m *Model) railView(rail []railGroup) {
 	t := vui.PageTheme()
 	active := m.activeRailTurn(rail)
-	vui.Column().Width(28).FillHeight().Gap(4).PadY(4).Children(func() {
+	// .turn-rail: an overlay in the right gutter (grid-area 1/1, justify-self
+	// end), so the message column keeps its full width.
+	col := vui.Column().Width(chatRailWidth).Absolute().Top(0).Bottom(0).Right(0).
+		Items(vui.End).Justify(vui.Center).Gap(2)
+	col.Children(func() {
 		for _, g := range rail {
-			mark, fg := t.Muted, t.MutedForeground
+			fg := t.MutedForeground
+			fg.Alpha = 0.62
+			markW := float32(11)
 			if g.turnID == active {
-				mark, fg = t.Primary, t.PrimaryForeground
+				fg = t.Foreground
+				markW = 20
 			}
-			row := vui.Row().Width(24).Height(24).Center().Background(mark).Radius(12).
+			row := vui.Row().Width(34).Height(12).Items(vui.Center).Justify(vui.End).
 				Hit(vui.ID(), g.label).Tooltip(g.label)
 			row.Children(func() {
-				vui.Text(strconv.Itoa(g.index)).Small().Color(fg)
+				vui.Row().Width(markW).Height(2).Radius(2).Background(fg)
 			})
 			if row.Clicked() {
 				turnID := g.turnID
@@ -475,6 +552,9 @@ func (m *Model) railView(rail []railGroup) {
 // there is one, else the turn of the first visible row, else the last turn
 // when the list is at its end.
 func (m *Model) activeRailTurn(rail []railGroup) string {
+	if len(rail) == 0 {
+		return ""
+	}
 	if target := m.S.Search.Target; target != nil && target.ThreadID == m.S.CurrentID {
 		for _, g := range rail {
 			if g.turnID == target.TurnID {
@@ -652,10 +732,7 @@ func (m *Model) openLink(dest string) {
 	if line > 0 {
 		m.chat.openLine[path] = line
 	}
-	m.S.Panel.Open = true
-	if err := m.S.OpenFileTab(m.Context(), path); err != nil {
-		m.toast("打开文件失败：" + err.Error())
-	}
+	m.openFile(path)
 }
 
 // splitPathLine splits "path:12" into its path and 1-based line.

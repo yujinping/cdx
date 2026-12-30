@@ -11,30 +11,44 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-// switchChecked returns the Checked state of the switch hit with label.
-func switchChecked(snap vapp.Snapshot, label string) (bool, bool) {
+// checkboxHit returns the checkbox hit the label names, scrolling the settings
+// content when the row sits below the fold.
+func checkboxHit(t *testing.T, a *App, label string) gfx.Hit {
+	t.Helper()
+	for tries := 0; tries < 12; tries++ {
+		for _, h := range a.Session.Snapshot().Hits {
+			if h.Role == gfx.RoleCheckbox && h.Label == label && !h.Offscreen {
+				return h
+			}
+		}
+		if err := a.Session.Scroll(gfx.ScrollEvent{X: 600, Y: 400, DeltaY: 120}); err != nil {
+			t.Fatalf("滚动设置内容：%v", err)
+		}
+		if err := a.Session.Frame(); err != nil {
+			t.Fatalf("Frame：%v", err)
+		}
+	}
+	t.Fatalf("找不到勾选框 %q：%s", label, screenTexts(a))
+	return gfx.Hit{}
+}
+
+// checkChecked returns the Checked state of the checkbox hit with label.
+func checkChecked(snap vapp.Snapshot, label string) (bool, bool) {
 	for _, h := range snap.Hits {
-		if h.Role == gfx.RoleSwitch && h.Label == label {
+		if h.Role == gfx.RoleCheckbox && h.Label == label {
 			return h.Checked, true
 		}
 	}
 	return false, false
 }
 
-// clickSwitch flips the named switch inside the settings modal.
-func clickSwitch(t *testing.T, a *App, label string) {
+// clickCheck flips the named checkbox inside the settings modal.
+func clickCheck(t *testing.T, a *App, label string) {
 	t.Helper()
-	snap := a.Session.Snapshot()
-	for _, h := range snap.Hits {
-		if h.Role == gfx.RoleSwitch && h.Label == label {
-			clickAt(t, a, h)
-			return
-		}
-	}
-	t.Fatalf("找不到开关 %q：%s", label, screenTexts(a))
+	clickAt(t, a, checkboxHit(t, a, label))
 }
 
-// TestSETTINGS01 e2e/parity.md SETTINGS-01: setting switches persist to
+// TestSETTINGS01 e2e/parity.md SETTINGS-01: setting checkboxes persist to
 // the server-side settings.json.
 func TestSETTINGS01(t *testing.T) {
 	t.Run("SETTINGS-01 设置开关持久化（服务端 settings.json）", func(t *testing.T) {
@@ -42,23 +56,24 @@ func TestSETTINGS01(t *testing.T) {
 
 		clickLabel(t, a, "设置")
 		waitFor(t, a, 8*time.Second, "设置弹层", func(s vapp.Snapshot) bool {
-			return painted(s, "设置") && painted(s, "隐藏 .gitignore 忽略的文件")
+			return painted(s, "设置") && painted(s, "界面偏好保存在本机，同一端口的所有标签页生效") &&
+				painted(s, "隐藏 .gitignore 忽略的文件")
 		})
 
 		// 默认值：隐藏 .gitignore 忽略的文件 = 开；右侧栏显示「变更」= 关。
 		snap := a.Session.Snapshot()
-		if on, ok := switchChecked(snap, "隐藏 .gitignore 忽略的文件"); !ok || !on {
+		if on, ok := checkChecked(snap, "隐藏 .gitignore 忽略的文件"); !ok || !on {
 			t.Fatalf("默认「隐藏 .gitignore 忽略的文件」应开启：%v %v", ok, on)
 		}
-		if on, ok := switchChecked(snap, "右侧栏显示「变更」"); !ok || on {
+		if on, ok := checkChecked(snap, "右侧栏显示「变更」"); !ok || on {
 			t.Fatalf("默认「右侧栏显示「变更」」应关闭：%v %v", ok, on)
 		}
-		if on, ok := switchChecked(snap, "会话区收起过程"); !ok || !on {
+		if on, ok := checkChecked(snap, "会话区收起过程"); !ok || !on {
 			t.Fatalf("默认「会话区收起过程」应开启：%v %v", ok, on)
 		}
 
 		// 打开「右侧栏显示变更」→ 落盘到 settings.json。
-		clickSwitch(t, a, "右侧栏显示「变更」")
+		clickCheck(t, a, "右侧栏显示「变更」")
 		waitSettings(t, a, "changesTab", true)
 		waitFor(t, a, 5*time.Second, "变更标签出现", func(s vapp.Snapshot) bool {
 			return a.State.Panel.TabByID("changes") != nil
@@ -91,10 +106,10 @@ func TestSETTINGS01(t *testing.T) {
 		waitFor(t, a, 8*time.Second, "设置弹层（gitignore）", func(s vapp.Snapshot) bool {
 			return painted(s, "隐藏 .gitignore 忽略的文件")
 		})
-		if on, ok := switchChecked(a.Session.Snapshot(), "隐藏 .gitignore 忽略的文件"); !ok || !on {
+		if on, ok := checkChecked(a.Session.Snapshot(), "隐藏 .gitignore 忽略的文件"); !ok || !on {
 			t.Fatalf("重新打开设置后「隐藏 .gitignore 忽略的文件」应仍开启：%v %v", ok, on)
 		}
-		clickSwitch(t, a, "隐藏 .gitignore 忽略的文件")
+		clickCheck(t, a, "隐藏 .gitignore 忽略的文件")
 		waitSettings(t, a, "gitIgnoreFilter", false)
 		clickLabel(t, a, "完成")
 		waitFor(t, a, 8*time.Second, "文件树恢复 ignored.log", func(s vapp.Snapshot) bool {
@@ -123,7 +138,7 @@ func TestTHEME01(t *testing.T) {
 		}
 
 		initial := a.Model.Dark()
-		clickLabel(t, a, "主题")
+		clickLabel(t, a, "切换深浅色")
 		waitFor(t, a, 5*time.Second, "切换到相反主题", func(vapp.Snapshot) bool {
 			return a.Model.Dark() != initial
 		})
@@ -136,7 +151,7 @@ func TestTHEME01(t *testing.T) {
 		}
 
 		// 再点一次切回去，仍持久化。
-		clickLabel(t, a, "主题")
+		clickLabel(t, a, "切换深浅色")
 		waitFor(t, a, 5*time.Second, "切回原主题", func(vapp.Snapshot) bool {
 			return a.Model.Dark() == initial
 		})

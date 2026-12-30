@@ -72,7 +72,10 @@ func TestToolFoldsInsideOpenGroup(t *testing.T) {
 	}
 	clickHit(t, d, "展开工具")
 	snap = d.Snapshot()
-	if !hasTextContaining(snap, "TAIL-END") || !hasHit(snap, "收起工具") {
+	// The body wraps at its hyphen once the column is wide enough, so the
+	// piece that proves it opened is the tail word rather than the whole
+	// literal.
+	if !hasTextContaining(snap, "TAIL") || !hasHit(snap, "收起工具") {
 		t.Fatal("tool body did not expand")
 	}
 }

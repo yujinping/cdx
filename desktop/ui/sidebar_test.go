@@ -42,9 +42,9 @@ func TestSidebarCapsuleCollapsesAndExpands(t *testing.T) {
 		t.Fatalf("sidebar does not list the thread: %v", snap.Labels)
 	}
 
-	clickHit(t, d, "侧栏开关")
+	clickHit(t, d, "收起侧栏")
 	if !m.Local.SidebarCollapsed {
-		t.Fatal("侧栏开关 did not collapse the sidebar")
+		t.Fatal("收起侧栏 did not collapse the sidebar")
 	}
 	snap = d.Snapshot()
 	if hasText(snap, "第一个会话") {
@@ -120,6 +120,7 @@ func TestSidebarWorkspaceTree(t *testing.T) {
 	}
 
 	// ＋ starts a new conversation in that directory.
+	hoverHit(t, d, "工作区 b")
 	clickHit(t, d, "在此新建会话：b")
 	if m.S.WorkDir != "/work/b" {
 		t.Fatalf("WorkDir = %q, want /work/b", m.S.WorkDir)
@@ -137,6 +138,7 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	d := openDriver(t, m)
 
 	// Pin.
+	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
 	snap := d.Snapshot()
 	for _, want := range []string{"置顶", "复制绝对路径", "在文件管理器中显示", "从列表移除"} {
@@ -150,6 +152,7 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	}
 
 	// Copy absolute path.
+	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
 	clickHit(t, d, "复制绝对路径")
 	if got := d.Clipboard(); got != "/work/a" {
@@ -159,6 +162,7 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	// Reveal in the file manager.
 	var revealed string
 	f.RevealFn = func(_ context.Context, path string) error { revealed = path; return nil }
+	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
 	clickHit(t, d, "在文件管理器中显示")
 	if revealed != "/work/a" {
@@ -166,6 +170,7 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	}
 
 	// Remove from the list (only hides it; nothing is deleted).
+	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
 	clickHit(t, d, "从列表移除")
 	if err := d.Paint(); err != nil {
@@ -449,6 +454,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	}
 	d := openDriver(t, m)
 
+	hoverHit(t, d, "甲会话")
 	clickHit(t, d, "会话操作：甲会话")
 	snap := d.Snapshot()
 	for _, want := range []string{"重命名", "分叉会话", "压缩上下文", "导出 Markdown", "导出 JSON", "复制 resume 命令", "归档", "删除…"} {
@@ -462,6 +468,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	}
 
 	// Rename through the modal, prefilled with the current title.
+	hoverHit(t, d, "甲会话")
 	clickHit(t, d, "会话操作：甲会话")
 	clickHit(t, d, "重命名")
 	if !m.sidebar.renameOpen {
@@ -494,6 +501,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	menuLabel := "会话操作：" + renamed
 
 	// Fork opens the new thread.
+	hoverHit(t, d, renamed)
 	clickHit(t, d, menuLabel)
 	clickHit(t, d, "分叉会话")
 	if err := d.Paint(); err != nil {
@@ -504,6 +512,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	}
 
 	// Compact.
+	hoverHit(t, d, renamed)
 	clickHit(t, d, menuLabel)
 	clickHit(t, d, "压缩上下文")
 	if err := d.Paint(); err != nil {
@@ -514,6 +523,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	}
 
 	// Archive.
+	hoverHit(t, d, renamed)
 	clickHit(t, d, menuLabel)
 	clickHit(t, d, "归档")
 	if err := d.Paint(); err != nil {
@@ -527,6 +537,7 @@ func TestSidebarThreadMenu(t *testing.T) {
 	}
 
 	// Delete asks for confirmation first.
+	hoverHit(t, d, "乙会话")
 	clickHit(t, d, "会话操作：乙会话")
 	clickHit(t, d, "删除…")
 	if !m.sidebar.deleteOpen {

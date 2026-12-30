@@ -54,13 +54,13 @@ type outputEntry struct {
 }
 
 // itemView renders one conversation item by type.
-func (m *Model) itemView(it app.Item, turnID string) {
+func (m *Model) itemView(it app.Item, turnID string, rowBox vui.Box) {
 	t := vui.PageTheme()
 	switch camel(it.Type) {
 	case "userMessage":
-		m.userMessageView(it, turnID, t)
+		m.userMessageView(it, turnID, t, rowBox)
 	case "agentMessage":
-		m.agentMessageView(it, t)
+		m.agentMessageView(it, t, rowBox)
 	case "reasoning":
 		m.reasoningView(it, t)
 	case "commandExecution":
@@ -88,23 +88,38 @@ func (m *Model) itemView(it app.Item, turnID string) {
 
 // ---------------------------------------------------------------- user
 
-func (m *Model) userMessageView(it app.Item, turnID string, t *vui.Theme) {
+func (m *Model) userMessageView(it app.Item, turnID string, t *vui.Theme, rowBox vui.Box) {
 	text := firstNonEmpty(it.UserText, it.Text)
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text("You").Bold().FontSize(12).Color(t.MutedForeground)
-			if vui.Button("编辑").Small().Ghost().Tooltip("回到这条消息之前并重新发送").Clicked() {
+	vui.Column().FillWidth().Gap(5).Children(func() {
+		vui.Row().Gap(6).Items(vui.Center).Children(func() {
+			vui.Text("YOU").FontSize(11).Color(m.muted2())
+			edit := m.rowActionButton("编辑", "回到这条消息之前并重新发送", rowBox)
+			if edit.Clicked() {
 				turn := turnID
 				vui.After(func() { _ = m.S.EditAndResend(m.Context(), turn) })
 			}
 		})
-		if strings.TrimSpace(text) != "" {
-			vui.Paragraph(text, 0)
-		}
-		for _, img := range it.Images {
-			m.attachmentRow(img)
-		}
+		vui.Column().FillWidth().PadSides(10, 14, 10, 14).Gap(6).Background(t.CardElevated).
+			Border(1, t.Border).Radius(12).Children(func() {
+			if strings.TrimSpace(text) != "" {
+				vui.Paragraph(text, 0)
+			}
+			for _, img := range it.Images {
+				m.attachmentRow(img)
+			}
+		})
 	})
+}
+
+// rowActionButton is a message-header action (编辑 / 复制). The Web UI keeps it
+// invisible until the message row is hovered or the action takes keyboard
+// focus (.msg-role .edit-msg); it follows the row's List identity here.
+func (m *Model) rowActionButton(label, tip string, rowBox vui.Box) vui.Box {
+	// .mini.edit-msg: 10.5px, padding 1px 6px, so the role line stays 20px
+	// tall as it is in the Web UI (.msg-role).
+	btn := vui.Button(label).Small().Ghost().FontSize(10.5).Height(20).PadLeft(6).PadRight(6).Tooltip(tip)
+	return btn.StateFrom(rowBox).Opacity(0).Transition().
+		Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1))
 }
 
 // attachmentRow is one attached image: its name and a way to preview it.
@@ -136,13 +151,13 @@ func (m *Model) openChatImage(title, path string) {
 
 // ---------------------------------------------------------------- agent
 
-func (m *Model) agentMessageView(it app.Item, t *vui.Theme) {
+func (m *Model) agentMessageView(it app.Item, t *vui.Theme, rowBox vui.Box) {
 	text := firstNonEmpty(it.Text, it.Message)
 	th := splitThink(text)
-	vui.Column().FillWidth().Gap(6).Children(func() {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text("AI").Bold().FontSize(12).Color(t.MutedForeground)
-			if vui.Button("复制").Small().Ghost().Tooltip("复制这条消息").Clicked() {
+	vui.Column().FillWidth().Gap(5).Children(func() {
+		vui.Row().Gap(6).Items(vui.Center).Children(func() {
+			vui.Text("AI").FontSize(11).Color(m.muted2())
+			if m.rowActionButton("复制", "复制这条消息", rowBox).Clicked() {
 				m.copyText(text, "已复制消息")
 			}
 		})
@@ -154,7 +169,9 @@ func (m *Model) agentMessageView(it app.Item, t *vui.Theme) {
 			if th.HasThink {
 				key += ":answer"
 			}
-			m.markdownView(key, "回答", th.Answer)
+			vui.Column().FillWidth().Pad(2).Children(func() {
+				m.markdownView(key, "回答", th.Answer)
+			})
 		}
 	})
 }
@@ -619,20 +636,26 @@ func (m *Model) genericView(it app.Item, t *vui.Theme) {
 func (m *Model) groupView(r chatRow) {
 	t := vui.PageTheme()
 	summary, _, failed := activitySummary(r.groupItems)
-	vui.Row().FillWidth().Gap(6).Children(func() {
-		if vui.Button(foldLabel("过程", r.groupOpen)).Small().Ghost().Clicked() {
-			key, was := r.groupKey, r.groupOpen
-			vui.After(func() {
-				if was {
-					m.chat.groupMode[key] = "collapsed"
-				} else {
-					m.chat.groupMode[key] = "expanded"
-				}
-			})
+	open := r.groupOpen
+	// The Web UI draws the fold as one dashed button spanning the content
+	// column (.activity-head): caret, live dot, summary, failure count, the
+	// live line while it runs, then 展开 / 收起 on the trailing edge.
+	btn := vui.Button(foldLabel("过程", open)).Ghost().FillWidth().Height(32).Shrink(0).
+		Border(1, t.Border).Dashed().Radius(8).PadSides(7, 10, 7, 10).Gap(8)
+	btn.Children(func() {
+		if open {
+			vui.Icon(ChevronDown).Width(12).Height(12).Color(t.MutedForeground)
+		} else {
+			vui.Icon(ChevronRight).Width(12).Height(12).Color(t.MutedForeground)
 		}
-		vui.Text(summary).Small().Muted().Grow(1)
+		if r.groupLive {
+			vui.Row().Width(7).Height(7).Radius(4).Background(t.Primary)
+		} else {
+			vui.Row().Width(7).Height(7).Radius(4).Background(t.MutedForeground)
+		}
+		vui.Text(summary).FontSize(12).Color(t.MutedForeground)
 		if failed > 0 {
-			vui.Badge(fmt.Sprintf("失败 %d", failed))
+			vui.Text(fmt.Sprintf("失败 %d", failed)).FontSize(11).Color(t.Danger)
 		}
 		if r.groupLive {
 			active := activeItem(r.groupItems)
@@ -642,9 +665,26 @@ func (m *Model) groupView(r chatRow) {
 			}
 			ms := m.stepElapsed(r.groupItems, active, started)
 			hasOut := active != nil && active.AggregatedOutput != ""
-			vui.Text(activityLiveText(true, active, ms, hasOut)).Small().Color(t.MutedForeground)
+			vui.Text(activityLiveText(true, active, ms, hasOut)).FontSize(11.5).Color(t.MutedForeground).Grow(1).Ellipsis()
 		}
+		// .activity-act sits right after the summary (the Web's .spacer is an
+		// unstyled span); only a running group's live line pushes it out.
+		act := "展开"
+		if open {
+			act = "收起"
+		}
+		vui.Text(act).FontSize(11.5).Color(t.MutedForeground)
 	})
+	if btn.Clicked() {
+		key, was := r.groupKey, r.groupOpen
+		vui.After(func() {
+			if was {
+				m.chat.groupMode[key] = "collapsed"
+			} else {
+				m.chat.groupMode[key] = "expanded"
+			}
+		})
+	}
 }
 
 // activitySummary is the fold header: 过程 · 命令 1 · 文件 2 · 用时 3s.

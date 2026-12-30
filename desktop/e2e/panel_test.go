@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -123,6 +122,21 @@ func TestTABS01(t *testing.T) {
 			t.Fatalf("中键点了固定标签后激活标签 = %+v", tab)
 		}
 	})
+}
+
+// treeRowHit returns the file-tree row hit with the exact name label: the row's
+// text hit the context menu is attached to, not its 20px disclosure arrow.
+func treeRowHit(t *testing.T, a *App, label string) gfx.Hit {
+	t.Helper()
+	snap := a.Session.Snapshot()
+	for i := len(snap.Hits) - 1; i >= 0; i-- {
+		h := snap.Hits[i]
+		if h.Label == label && !h.Container && !h.Disabled && h.Bounds.Width > 100 {
+			return h
+		}
+	}
+	t.Fatalf("找不到文件树行 %q：%s", label, screenTexts(a))
+	return gfx.Hit{}
 }
 
 // clickTreeRow clicks a file-tree row (the bottom-most button with that label,
@@ -279,23 +293,26 @@ func TestFILES01(t *testing.T) {
 			t.Fatalf("复制绝对路径剪贴板 = %q，想要 %q", got, a.WorkDir+"/src/app.js")
 		}
 
-		// 工作区根行：左键复制完整路径。
-		clickTreeRow(t, a, filepath.Base(a.WorkDir))
-		waitToastPrefix(t, a, "已复制工作区路径")
+		// 工作区根行就是文件树的头部行（hit「复制工作区路径」）：左键复制完整路径。
+		clickLabel(t, a, "复制工作区路径")
+		waitToast(t, a, "已复制工作区路径："+a.WorkDir)
 		if got := a.Session.Driver().Clipboard(); got != a.WorkDir {
 			t.Fatalf("根行左键剪贴板 = %q，想要 %q", got, a.WorkDir)
 		}
 
-		// 右键根行 → 文件夹菜单（添加到会话 / 复制绝对路径），Esc 关闭。
-		rightClickAt(t, a, bottomButton(a.Session.Snapshot(), filepath.Base(a.WorkDir)))
-		waitFor(t, a, 5*time.Second, "根行右键菜单", func(s vapp.Snapshot) bool {
+		// 目录行右键 → 文件夹菜单（添加到会话 / 复制绝对路径，没有「打开文件」）。
+		rightClickAt(t, a, treeRowHit(t, a, "src"))
+		waitFor(t, a, 5*time.Second, "目录行右键菜单", func(s vapp.Snapshot) bool {
 			return len(menuLabels(s)) > 0
 		})
-		rootLabels := menuLabels(a.Session.Snapshot())
+		dirLabels := menuLabels(a.Session.Snapshot())
 		for _, want := range []string{"添加到会话", "复制绝对路径"} {
-			if !hasLabel(rootLabels, want) {
-				t.Fatalf("根行右键菜单缺少 %q：%v", want, rootLabels)
+			if !hasLabel(dirLabels, want) {
+				t.Fatalf("目录行右键菜单缺少 %q：%v", want, dirLabels)
 			}
+		}
+		if hasLabel(dirLabels, "打开文件") {
+			t.Fatalf("目录行右键菜单不应有「打开文件」：%v", dirLabels)
 		}
 		press(t, a, "escape")
 		waitFor(t, a, 5*time.Second, "Esc 关闭右键菜单", func(s vapp.Snapshot) bool {

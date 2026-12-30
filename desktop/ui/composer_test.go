@@ -394,7 +394,7 @@ func TestComposerFullAccessNeedsAckAndShowsStrip(t *testing.T) {
 	m.S.Permission = "workspace-write"
 	d := openDriver(t, m)
 
-	clickHit(t, d, "权限：工作区内修改")
+	clickHit(t, d, "工作区内修改")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -478,10 +478,10 @@ func TestComposerBranchPickerOnlyBeforeSessionStarts(t *testing.T) {
 		}, nil
 	}
 	d := openDriver(t, m)
-	if !hasHit(d.Snapshot(), "分支：main") {
+	if !hasHit(d.Snapshot(), "main") {
 		t.Fatalf("分支下拉未显示: %v", labelValues(d.Snapshot()))
 	}
-	clickHit(t, d, "分支：main")
+	clickHit(t, d, "main")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +495,7 @@ func TestComposerBranchPickerOnlyBeforeSessionStarts(t *testing.T) {
 	if got := countToastContaining(m, "已切换到分支 dev"); got != 1 {
 		t.Fatalf("toasts = %+v", m.S.Toasts)
 	}
-	if !hasHit(d.Snapshot(), "分支：dev") {
+	if !hasHit(d.Snapshot(), "dev") {
 		t.Fatalf("切换后分支下拉 = %v", labelValues(d.Snapshot()))
 	}
 
@@ -505,10 +505,10 @@ func TestComposerBranchPickerOnlyBeforeSessionStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := d.Snapshot()
-	if hasHit(snap, "分支：dev") {
+	if hasHit(snap, "dev") {
 		t.Fatal("会话开始后分支不应可点")
 	}
-	if !hasTextContaining(snap, "分支：dev") {
+	if !hasTextContaining(snap, "dev") {
 		t.Fatalf("会话开始后仍应只读显示分支: %v", labelValues(snap))
 	}
 }
@@ -528,10 +528,10 @@ func TestComposerWorkspacePickerFiltersChoices(t *testing.T) {
 		return api.GitBranchesResponse{OK: true, Repo: false, CWD: cwd}, nil
 	}
 	d := openDriver(t, m)
-	if !hasHit(d.Snapshot(), "工作区：w1") {
+	if !hasHit(d.Snapshot(), "w1") {
 		t.Fatalf("工作区下拉未显示: %v", labelValues(d.Snapshot()))
 	}
-	clickHit(t, d, "工作区：w1")
+	clickHit(t, d, "w1")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -647,6 +647,9 @@ func TestComposerUsageCapsuleAndTurns(t *testing.T) {
 // 显示花费时展示本轮与累计金额。
 func TestComposerCostRow(t *testing.T) {
 	m, _ := newTestModel(t)
+	// The cost line lives in the branch bar above the composer, which needs a
+	// workspace to show.
+	m.S.WorkDir = "/work"
 	m.S.Usage.ShowCost = true
 	m.S.Usage.Cost = &app.CostSummary{Currency: "USD", Turn: 1.23456, Total: 10}
 	d := openDriver(t, m)
@@ -665,10 +668,11 @@ func TestComposerModelAndEffortPickers(t *testing.T) {
 	m.S.Model = "gpt-5"
 	d := openDriver(t, m)
 	snap := d.Snapshot()
-	if !hasHit(snap, "模型：GPT-5") || !hasHit(snap, "强度：默认") {
+	// 未挑选前，强度触发器显示模型的 defaultEffort（与 Web 的 buildEffortOptions 一致）。
+	if !hasHit(snap, "GPT-5") || !hasHit(snap, "中") {
 		t.Fatalf("模型/强度触发器缺失: %v", labelValues(snap))
 	}
-	clickHit(t, d, "模型：GPT-5")
+	clickHit(t, d, "GPT-5")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -679,10 +683,11 @@ func TestComposerModelAndEffortPickers(t *testing.T) {
 	if m.S.Model != "gpt-5-mini" {
 		t.Fatalf("Model = %q, want gpt-5-mini", m.S.Model)
 	}
-	if !hasHit(d.Snapshot(), "模型：GPT-5 Mini") {
+	if !hasHit(d.Snapshot(), "GPT-5 Mini") {
 		t.Fatalf("模型触发器未更新: %v", labelValues(d.Snapshot()))
 	}
-	clickHit(t, d, "强度：默认")
+	// 新模型没有 defaultEffort，触发器回到「默认」。
+	clickHit(t, d, "默认")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -693,8 +698,20 @@ func TestComposerModelAndEffortPickers(t *testing.T) {
 	if m.S.Effort != "high" {
 		t.Fatalf("Effort = %q, want high", m.S.Effort)
 	}
-	if !hasHit(d.Snapshot(), "强度：高") {
+	if !hasHit(d.Snapshot(), "高") {
 		t.Fatalf("强度触发器未更新: %v", labelValues(d.Snapshot()))
+	}
+	// 显式选回「默认」：这次不再回落到模型默认值。
+	clickHit(t, d, "高")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "默认")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.S.Effort != "" || !hasHit(d.Snapshot(), "默认") {
+		t.Fatalf("Effort = %q, 触发器 = %v", m.S.Effort, labelValues(d.Snapshot()))
 	}
 }
 

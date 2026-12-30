@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
@@ -69,6 +70,10 @@ type sidebarRow struct {
 	group  app.WorkspaceGroup
 	thread app.ThreadRow
 	note   string
+	// first and last mark the edges of a workspace's expanded block, where the
+	// Web UI's .ws-threads margins (3px above, 9px below) sit.
+	first bool
+	last  bool
 }
 
 // sidebarView declares the left column: a narrow rail when collapsed, the
@@ -95,21 +100,28 @@ func (m *Model) sidebarView() {
 	}
 	m.sideSplit.Pos = m.sideWidth()
 
-	vui.Column().Width(m.sideSplit.Pos).FillHeight().Shrink(0).Background(t.Muted).Pad(8).Gap(6).Children(func() {
-		vui.Text("侧栏").Bold()
-		m.sidebarHead()
-		if m.sidebar.searchOpen {
-			m.sidebarSearchBox()
-		}
-		m.sidebarListView()
-		m.sidebarFooterView()
+	vui.Row().Width(m.sideSplit.Pos).FillHeight().Shrink(0).Children(func() {
+		vui.Column().FillHeight().Grow(1).Background(m.sidebarBg()).Children(func() {
+			vui.Column().FillWidth().Grow(1).PadSides(10, 12, 10, 12).Children(func() {
+				m.sidebarBrand()
+				m.sidebarNewButton()
+				m.sidebarHead()
+				if m.sidebar.searchOpen {
+					m.sidebarSearchBox()
+				}
+				m.sidebarListView()
+				m.sidebarFooterView()
+			})
+		})
 	})
 
 	// The divider renames its hit so a double click can restore the default
 	// width: the Splitter handles its own pointer events, so the event is read
-	// off the canvas under the same identity.
+	// off the canvas under the same identity. Its layout room is the hairline
+	// itself, matching the Web UI's 1px border, so the conversation column
+	// starts where it does there; the pointer's grab strip stays 8px wide.
 	id := vui.ID()
-	vui.Splitter(&m.sideSplit).Mins(platform.MinSidebarWidth, 420).Hit(id, "调整侧栏宽度")
+	vui.Splitter(&m.sideSplit).Mins(platform.MinSidebarWidth, 420).Hit(id, "调整侧栏宽度").SplitterThickness(1)
 	if ev, ok := vui.Canvas().PointerOn(id); ok && ev.Kind == gfx.PointerUp && ev.ClickCount >= 2 {
 		if err := m.S.ResetSidebarWidth(); err == nil {
 			// The next paint must take the new width as the one to show, not
@@ -121,32 +133,89 @@ func (m *Model) sidebarView() {
 
 // sidebarCapsule is the collapsed rail: one button that expands the sidebar.
 func (m *Model) sidebarCapsule(t *vui.Theme) {
-	vui.Column().Width(44).FillHeight().Shrink(0).Background(t.Muted).Pad(4).Children(func() {
-		btn := vui.Button("").Small().Hit(vui.ID(), "展开侧栏")
-		btn.Children(func() { vui.Text("»").FontSize(15) })
-		if btn.Clicked() {
+	vui.Row().Width(44).FillHeight().Shrink(0).Background(m.sidebarBg()).Children(func() {
+		vui.Column().FillHeight().Grow(1).PadTop(8).Items(vui.Center).Children(func() {
+			if iconButton("展开侧栏", PanelLeft).Clicked() {
+				_ = m.S.ToggleSidebar()
+			}
+		})
+		vui.Row().Width(1).FillHeight().Background(m.borderSoft())
+	})
+}
+
+// sidebarBrand is the top row of the sidebar: the accent mark, the product
+// name, the version, the theme switch and the collapse button (the Web UI's
+// .brand row).
+func (m *Model) sidebarBrand() {
+	t := vui.PageTheme()
+	vui.Row().FillWidth().Height(26).Items(vui.Center).PadLeft(6).Gap(8).Children(func() {
+		vui.Row().Width(9).Height(9).Radius(3).Background(t.Primary)
+		vui.Text("CDX").FontSize(13).Bold()
+		vui.Row().Grow(1)
+		if m.S != nil && m.S.Version != "" {
+			vui.Text("v" + m.S.Version).Mono().FontSize(11).Color(m.muted2())
+		}
+		icon := Sun
+		if m.Dark() {
+			icon = Moon
+		}
+		if iconButton("切换深浅色", icon).Clicked() {
+			m.ToggleTheme()
+		}
+		if iconButton("收起侧栏", PanelLeft).Clicked() {
 			_ = m.S.ToggleSidebar()
 		}
 	})
+	vui.Row().FillWidth().Height(14)
+}
+
+// sidebarNewButton is the full-width outline button under the brand row
+// (the Web UI's #btn-new).
+func (m *Model) sidebarNewButton() {
+	t := vui.PageTheme()
+	// public/style.css .new: a panel-filled button with its own rim
+	// (light #dfe4ea, dark rgba(255,255,255,.075)) that lifts to --panel-2 on
+	// hover.
+	rim := gfx.RGBA(255, 255, 255, 0.075)
+	if !m.Dark() {
+		rim = gfx.RGB24(0xdfe4ea)
+	}
+	btn := vui.Button("").Ghost().FillWidth().Height(38).Border(1, rim).Radius(9).
+		Background(t.Card).Hit(vui.ID(), "新对话").
+		Hover(vui.Look{}.Background(m.panel2())).Transition()
+	btn.Children(func() {
+		vui.Row().FillWidth().Items(vui.Center).PadX(10).Gap(9).Children(func() {
+			vui.Icon(Plus).Color(m.muted2()).StateFrom(btn).Hover(vui.Look{}.Color(t.Foreground)).Transition()
+			vui.Text("新对话").FontSize(13).Weight(gfx.WeightMedium)
+		})
+	})
+	if btn.Clicked() {
+		m.newThread()
+	}
+	vui.Row().FillWidth().Height(14)
 }
 
 // sidebarHead is the row above the tree: the workspace label, the search
 // toggle, the view options and the add-workspace button.
 func (m *Model) sidebarHead() {
-	vui.Row().FillWidth().Gap(4).Children(func() {
-		vui.Text("工作区").Small().Muted().Grow(1).Ellipsis()
-		if vui.Button("搜索会话").Small().Ghost().Clicked() {
+	// .ws-head: margin 4px 2px 6px, an 11px --muted-2 label and three 26px
+	// icon buttons (magnifier, sliders, folder-plus) spaced 1px apart.
+	vui.Row().FillWidth().Height(4)
+	vui.Row().FillWidth().Height(26).Items(vui.Center).PadLeft(2).Gap(1).Children(func() {
+		vui.Text("工作区").FontSize(11).Color(m.muted2()).Grow(1)
+		if iconButton("搜索会话", Search).Clicked() {
 			m.toggleSidebarSearch()
 		}
-		btn := vui.Button("视图选项").Small().Ghost()
+		btn := iconButton("视图选项", SlidersHorizontal)
 		if btn.Clicked() {
 			m.sidebar.viewMenu = !m.sidebar.viewMenu
 		}
 		vui.Menu(btn, &m.sidebar.viewMenu, m.sidebarViewMenu)
-		if vui.Button("添加目录").Small().Ghost().Clicked() {
+		if iconButton("添加目录", FolderPlus).Clicked() {
 			m.openAddWorkspace()
 		}
 	})
+	vui.Row().FillWidth().Height(6)
 }
 
 // sidebarViewMenu is the 「视图选项」 menu: sort, archived filter and refresh.
@@ -233,9 +302,27 @@ func (m *Model) sidebarListView() {
 			return
 		}
 		r := m.sidebar.rows[row.Index]
-		el := row.Element.PadX(4).PadY(2)
-		if r.kind == sidebarRowWorkspace {
-			el = el.Background(vui.PageTheme().Muted)
+		// The tree rows sit edge to edge so their guide line is unbroken
+		// (the Web UI draws .ws-threads as one bordered block). The margins of
+		// .ws, .ws-children and .ws-threads become row padding: 1px around a
+		// workspace header (plus its 4px .ws margin when nothing follows),
+		// 3px above the first child row and 9px below the last.
+		el := row.Element.PadX(0).PadY(0)
+		switch {
+		case r.kind == sidebarRowWorkspace:
+			el = row.Element.PadX(0).PadTop(1)
+			if m.workspaceExpanded(r.path) {
+				el = el.PadBottom(1)
+			} else {
+				el = el.PadBottom(5)
+			}
+		case r.kind == sidebarRowThread || r.kind == sidebarRowNote:
+			if r.first {
+				el = el.PadTop(3)
+			}
+			if r.last {
+				el = el.PadBottom(9)
+			}
 		}
 		el.Children(func() { m.sidebarRowView(r) })
 	}).Grow(1)
@@ -263,11 +350,14 @@ func (m *Model) sidebarRows() []sidebarRow {
 			if !g.Exists {
 				note = "目录不存在"
 			}
-			rows = append(rows, sidebarRow{key: "note:" + g.Path, kind: sidebarRowNote, path: g.Path, note: note})
+			rows = append(rows, sidebarRow{key: "note:" + g.Path, kind: sidebarRowNote, path: g.Path, note: note, first: true, last: true})
 			continue
 		}
-		for _, t := range g.Threads {
-			rows = append(rows, sidebarRow{key: "thread:" + t.ID, kind: sidebarRowThread, path: g.Path, thread: t, group: g})
+		for i, t := range g.Threads {
+			rows = append(rows, sidebarRow{
+				key: "thread:" + t.ID, kind: sidebarRowThread, path: g.Path, thread: t, group: g,
+				first: i == 0, last: i == len(g.Threads)-1,
+			})
 		}
 	}
 	return rows
@@ -314,8 +404,23 @@ func (m *Model) sidebarRowView(r sidebarRow) {
 	case sidebarRowThread:
 		m.sidebarThreadRow(r)
 	default:
-		vui.Text(r.note).Small().Muted()
+		m.sidebarNoteRow(r)
 	}
+}
+
+// sidebarThreadGutter is the 16px inset plus the 1px guide line the Web UI
+// draws around .ws-threads' children (margin-left 16px, border-left 1px).
+func (m *Model) sidebarThreadGutter(height float32) {
+	vui.Row().Width(1).Height(height).Background(m.borderSoft())
+}
+
+// sidebarNoteRow is the 「还没有会话」 line under an expanded, empty
+// workspace (public/style.css .ws-empty): it continues the guide line.
+func (m *Model) sidebarNoteRow(r sidebarRow) {
+	vui.Row().FillWidth().Height(30).Items(vui.Center).PadLeft(16).Gap(7).Children(func() {
+		m.sidebarThreadGutter(30)
+		vui.Text(r.note).FontSize(12).Color(m.muted2()).PadLeft(8)
+	})
 }
 
 // workspaceName is the last path element, or the path itself for a root.
@@ -369,29 +474,47 @@ func (m *Model) hasExpandedWorkspace() bool {
 func (m *Model) sidebarWorkspaceRow(r sidebarRow) {
 	g := r.group
 	name := workspaceName(g.Path)
-	vui.Row().FillWidth().Gap(4).Children(func() {
+	expanded := m.workspaceExpanded(g.Path)
+	open := m.wsMenuOpen(g.Path)
+	row := vui.Row().FillWidth().Height(33).Items(vui.Center).PadLeft(5).PadRight(2).Gap(4).
+		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true}).
+		Transition().Hover(vui.Look{}.Background(m.panel2()))
+	row.Children(func() {
 		hdr := vui.Button("").Ghost().Small().Grow(1).Hit(vui.ID(), "工作区 "+name)
-		hdr.Children(func() { vui.Text(name).Small().Ellipsis() })
-		if g.Path == m.S.CurrentCwd() || g.Path == m.S.WorkDir {
-			hdr = hdr.Secondary()
-		}
+		hdr.Children(func() {
+			vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
+				if expanded {
+					vui.Icon(ChevronDown).Width(14).Height(14).Color(m.muted2())
+				} else {
+					vui.Icon(ChevronRight).Width(14).Height(14).Color(m.muted2())
+				}
+				vui.Text(name).FontSize(12.5).Weight(gfx.WeightMedium).Ellipsis().Grow(1).Color(m.textDim())
+			})
+		})
 		if hdr.Clicked() {
 			m.toggleWorkspaceExpanded(g.Path)
 		}
 		if g.Pinned {
-			vui.Text("置顶").Small().Muted()
+			vui.Row().Items(vui.Center).Children(func() { vui.Icon(Pin).Color(m.muted2()) })
 		}
-		vui.Text(strconv.Itoa(len(g.Threads))).Small().Muted()
-
-		plus := vui.Button("").Small().Ghost().Hit(vui.ID(), "在此新建会话："+name)
-		plus.Children(func() { vui.Text("＋").Small() })
+	})
+	// At rest the row shows the thread count; while the pointer or the keyboard
+	// is on it the Web UI trades it for the new-conversation and workspace-menu
+	// buttons (.ws-acts). The buttons are always declared and fade in through
+	// StateFrom: a control that only exists in some frames loses its click in
+	// Viva (the press and the event pass declare different trees).
+	row.Children(func() {
+		count := vui.Text(strconv.Itoa(len(g.Threads))).FontSize(10.5).Color(m.muted2())
+		count.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+	})
+	row.Children(func() {
+		plus := iconButton("在此新建会话："+name, Plus)
+		plus.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
 		if plus.Clicked() {
 			m.newThreadIn(g.Path)
 		}
-
-		menu := vui.Button("").Small().Ghost().Hit(vui.ID(), "工作区操作："+name)
-		menu.Children(func() { vui.Text("⋯").Small() })
-		open := m.wsMenuOpen(g.Path)
+		menu := iconButton("工作区操作："+name, Ellipsis)
+		menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
 		if menu.Clicked() {
 			*open = !*open
 		}
@@ -449,31 +572,86 @@ func (m *Model) sidebarWorkspaceMenu(menu *vui.MenuItems, g app.WorkspaceGroup) 
 func (m *Model) sidebarThreadRow(r sidebarRow) {
 	th := r.thread
 	label := app.ThreadLabel(th)
-	vui.Row().FillWidth().Gap(4).Children(func() {
-		if th.Unread && th.ID != m.S.CurrentID {
-			vui.Text("●").Small().Color(vui.PageTheme().Primary)
+	t := vui.PageTheme()
+	open := m.threadMenuOpen(th.ID)
+	active := th.ID == m.S.CurrentID
+	// .ws-threads .thread-item: 16px in from the sidebar content, behind a 1px
+	// --border-soft guide line, 7px to the row, 12.5px text. The row is 34px
+	// tall (the Web pitch of a 31px item plus 3px margins) with no outer padding
+	// so the guide lines of neighbours meet.
+	row := vui.Row().FillWidth().Height(34).Items(vui.Center).PadLeft(16).Gap(7).
+		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+	row.Children(func() {
+		m.sidebarThreadGutter(34)
+	})
+	row.Children(func() {
+		if th.Unread && !active {
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
 		}
-		btn := vui.Button(label).Ghost().Small().Grow(1)
-		if th.ID == m.S.CurrentID {
-			btn = btn.Secondary()
+		btn := vui.Button(label).Ghost().Small().Grow(1).Height(32).TextStart().PadX(8).Radius(7).
+			FontSize(12.5).Weight(gfx.WeightRegular).Color(t.MutedForeground)
+		if active {
+			// .thread-item.active: --row-active fill, --row-active-border rim
+			// (transparent in the dark sheet) and --text ink; never bold.
+			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder()).Color(t.Foreground)
 		}
 		if btn.Clicked() {
 			m.openSidebarThread(th.ID)
 		}
 		if th.Running {
-			vui.Text("运行中").Small().Muted()
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
 		} else if th.Awaiting {
-			vui.Text("待确认").Small().Muted()
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Warning)
 		}
-
-		menu := vui.Button("").Small().Ghost().Hit(vui.ID(), "会话操作："+label)
-		menu.Children(func() { vui.Text("⋯").Small() })
-		open := m.threadMenuOpen(th.ID)
+	})
+	// The Web UI shows the relative time at rest and trades it for the ⋯ menu
+	// while the row is hovered (.thread-item:hover .when/.row-menu). Both are
+	// declared every frame and follow the row through StateFrom.
+	if when := relTimeText(th.UpdatedAt, m.now()); when != "" {
+		row.Children(func() {
+			at := vui.Text(when).FontSize(11).Color(m.muted2())
+			at.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+		})
+	}
+	row.Children(func() {
+		menu := iconButton("会话操作："+label, Ellipsis)
+		menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
 		if menu.Clicked() {
 			*open = !*open
 		}
 		vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarThreadMenu(mi, th) })
 	})
+}
+
+// now is the model's clock: the Web UI's relative timestamps follow it.
+func (m *Model) now() time.Time {
+	if m.S != nil && m.S.Now != nil {
+		return m.S.Now()
+	}
+	return time.Now()
+}
+
+// relTimeText is the sidebar's relative timestamp (public/app.js relTime):
+// 刚刚 / N 分钟前 / N 小时前 / M/D. Timestamps below 1e12 are seconds.
+func relTimeText(ts int64, now time.Time) string {
+	if ts <= 0 {
+		return ""
+	}
+	ms := ts
+	if ms < 1e12 {
+		ms *= 1000
+	}
+	diff := now.Sub(time.UnixMilli(ms))
+	switch {
+	case diff < time.Minute:
+		return "刚刚"
+	case diff < time.Hour:
+		return fmt.Sprintf("%d 分钟前", int(diff/time.Minute))
+	case diff < 24*time.Hour:
+		return fmt.Sprintf("%d 小时前", int(diff/time.Hour))
+	}
+	d := time.UnixMilli(ms)
+	return fmt.Sprintf("%d/%d", int(d.Month()), d.Day())
 }
 
 // threadMenuOpen is the open flag of one conversation's menu.
@@ -545,18 +723,33 @@ func (m *Model) sidebarThreadMenu(menu *vui.MenuItems, th app.ThreadRow) {
 // sidebarFooterView is the bottom strip: the Codex CLI version, the
 // connection state and the badges that need attention.
 func (m *Model) sidebarFooterView() {
-	vui.Column().FillWidth().Gap(4).Children(func() {
-		vui.Row().FillWidth().Gap(6).Children(func() {
-			vui.Text(m.codexVersionLabel()).Small().Muted().Grow(1).Ellipsis()
-			vui.Badge(m.connLabel())
+	t := vui.PageTheme()
+	vui.Column().FillWidth().Children(func() {
+		vui.Row().FillWidth().Height(1).Background(m.borderSoft())
+		vui.Row().FillWidth().PadTop(10).Items(vui.Center).Gap(4).Children(func() {
+			vui.Text(m.codexVersionLabel()).FontSize(11).Color(m.muted2()).Grow(1).Ellipsis()
+			if label, ok := m.authBadge(); ok {
+				m.badgeView(label, t)
+			}
+			if label, ok := m.rateBadge(); ok {
+				m.badgeView(label, t)
+			}
+			conn := m.connLabel()
+			switch m.S.Conn {
+			case app.ConnConnected:
+				m.badgeView(conn, t)
+			case app.ConnDisconnected:
+				vui.Badge(conn).Ghost().FontSize(11).Color(t.Danger).Background(tint(t.Danger, 0.1)).Border(1, tint(t.Danger, 0.35))
+			default:
+				vui.Badge(conn).Ghost().FontSize(11).Color(t.MutedForeground).Border(1, t.Border)
+			}
 		})
-		if label, ok := m.authBadge(); ok {
-			vui.Badge(label)
-		}
-		if label, ok := m.rateBadge(); ok {
-			vui.Badge(label)
-		}
 	})
+}
+
+// badgeView is a muted pill in the footer (the Web UI's .badge).
+func (m *Model) badgeView(label string, t *vui.Theme) {
+	vui.Badge(label).Ghost().FontSize(11).Color(t.Primary).Background(tint(t.Primary, 0.12)).Border(1, tint(t.Primary, 0.35))
 }
 
 // codexVersionLabel is the Codex CLI version line (codex --version).

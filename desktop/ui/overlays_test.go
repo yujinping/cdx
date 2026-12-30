@@ -49,6 +49,17 @@ func clickRole(t *testing.T, d *vapp.Driver, role gfx.Role, label string) {
 	t.Fatalf("hit role=%s label=%q not found", role, label)
 }
 
+// scrollAt sends a wheel gesture at a window point and repaints.
+func scrollAt(t *testing.T, d *vapp.Driver, x, y, dy float32) {
+	t.Helper()
+	if err := d.Scroll(gfx.ScrollEvent{X: x, Y: y, DeltaY: dy, Precise: true}); err != nil {
+		t.Fatalf("scroll: %v", err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // focusLabel is the label of the focused hit, "" when nothing is focused.
 func focusLabel(snap vapp.Snapshot) string {
 	for _, h := range snap.Hits {
@@ -121,18 +132,25 @@ func TestSettingsSelectsSaveThroughAPI(t *testing.T) {
 	d := openDriver(t, m)
 	clickHit(t, d, "设置")
 
+	// Like the Web dialog the modal is 600px tall and the general tab scrolls,
+	// so the selects sit below the fold until the pane is scrolled down.
+	scrollAt(t, d, 600, 400, 200)
 	clickRole(t, d, gfx.RoleCombobox, "新会话默认权限")
 	clickRole(t, d, gfx.RoleOption, "完全权限")
 	if v, _ := savedField(f.SaveSetCalls, "defaultPermission"); v != "full-access" {
 		t.Fatalf("defaultPermission = %v, want full-access", v)
 	}
 
+	scrollAt(t, d, 600, 400, 200)
 	clickRole(t, d, gfx.RoleCombobox, "工作区置顶上限")
 	clickRole(t, d, gfx.RoleOption, "5")
 	if v, _ := savedField(f.SaveSetCalls, "pinnedMax"); v != 5 {
 		t.Fatalf("pinnedMax = %v, want 5", v)
 	}
 
+	// The general tab is long enough to scroll: 已读条数 sits below the fold
+	// until the panel is scrolled down.
+	scrollAt(t, d, 600, 400, 600)
 	clickRole(t, d, gfx.RoleCombobox, "已读条数")
 	clickRole(t, d, gfx.RoleOption, "0")
 	if v, _ := savedField(f.SaveSetCalls, "attentionReadLimit"); v != 0 {
@@ -504,15 +522,15 @@ func TestPaletteFiltersAndOpensThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := d.Snapshot()
-	if !hasText(snap, "切换会话") {
-		t.Fatal("palette modal title is missing")
+	if !hasTextContaining(snap, "快速切换会话") {
+		t.Fatal("palette query placeholder is missing")
 	}
 	if !hasText(snap, "桌面重构") || !hasText(snap, "别的会话") {
 		t.Fatalf("palette does not list both threads: %v", snap.Labels)
 	}
 
 	// Type into the palette query: only the matching thread stays.
-	clickHit(t, d, "Command")
+	clickHit(t, d, "切换会话")
 	if err := d.Type("桌面"); err != nil {
 		t.Fatal(err)
 	}
@@ -534,6 +552,31 @@ func TestPaletteFiltersAndOpensThread(t *testing.T) {
 	}
 }
 
+// The quick switch is a bare overlay (no dialog chrome) like the Web's
+// #quick-switch: a press on the dimmed area closes it without switching.
+func TestPaletteBackdropClickCloses(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Name: "桌面重构", Cwd: "/work/a"}}
+	d := openDriver(t, m)
+
+	if _, err := d.ShortcutChord(vui.Primary, 'k'); err != nil {
+		t.Fatal(err)
+	}
+	if !m.paletteOpen {
+		t.Fatal("Cmd+K did not open the palette")
+	}
+	// The panel is 620px wide centred at the top; (40, 400) is the backdrop.
+	if err := d.Click(40, 400); err != nil {
+		t.Fatal(err)
+	}
+	if m.paletteOpen {
+		t.Fatal("clicking the backdrop did not close the palette")
+	}
+	if m.S.CurrentID != "" {
+		t.Fatalf("backdrop click switched to %q", m.S.CurrentID)
+	}
+}
+
 // --------------------------------------------------------------- diagnostics
 
 func TestDiagModalShowsNumbers(t *testing.T) {
@@ -549,9 +592,17 @@ func TestDiagModalShowsNumbers(t *testing.T) {
 	m.S.AddPending(commandApproval(`1`, "ls"))
 	d := openDriver(t, m)
 
-	clickHit(t, d, "诊断")
+	// 诊断 moved out of the top bar to the menu bar command; the modal still
+	// reports the runtime numbers when opened.
+	if hasHit(d.Snapshot(), "诊断") {
+		t.Fatal("the top bar should not carry a 诊断 button")
+	}
+	m.openDiag()
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	if !m.diagOpen {
-		t.Fatal("诊断 button did not open the diagnostic modal")
+		t.Fatal("openDiag did not open the diagnostic modal")
 	}
 	snap := d.Snapshot()
 	for _, want := range []string{

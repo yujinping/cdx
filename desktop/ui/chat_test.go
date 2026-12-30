@@ -27,8 +27,19 @@ func newChatModel(t *testing.T, cur *app.Conversation) (*Model, *apptest.Fake, *
 
 func TestChatEmptyState(t *testing.T) {
 	m, _, d := newChatModel(t, nil)
-	if !hasText(d.Snapshot(), "开始新对话") {
-		t.Fatal("empty conversation is missing 开始新对话")
+	snap := d.Snapshot()
+	if !hasText(snap, "让 AI 动手") {
+		t.Fatal("empty conversation is missing 让 AI 动手")
+	}
+	for _, want := range []string{"介绍这个项目", "跑测试并修复", "Review 改动"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("empty conversation is missing starter chip %q: %v", want, snap.Hits)
+		}
+	}
+	// A starter chip fills the composer with its prompt.
+	clickHit(t, d, "介绍这个项目")
+	if got := m.S.Draft(); got == "" || got != m.draftField.Text() {
+		t.Fatalf("starter chip did not fill the composer: state=%q field=%q", got, m.draftField.Text())
 	}
 
 	m.S.CurrentID = "t1"
@@ -47,7 +58,7 @@ func TestUserMessageAndEdit(t *testing.T) {
 	}}
 	m, f, d := newChatModel(t, cur)
 	snap := d.Snapshot()
-	if !hasText(snap, "You") || !hasTextContaining(snap, "第一问") {
+	if !hasText(snap, "YOU") || !hasTextContaining(snap, "第一问") {
 		t.Fatal("user message is not rendered")
 	}
 	if !hasHit(snap, "编辑") {
@@ -441,12 +452,17 @@ func TestPathLineLink(t *testing.T) {
 	if !clicked {
 		t.Fatal("main.go:12 label not found")
 	}
-	if !m.S.Panel.Open {
-		t.Fatal("path link did not open the right panel")
+	// The file preview opens as a tab of the conversation column; the right
+	// panel (the file tree) stays as it was.
+	if m.S.Panel.Open {
+		t.Fatal("path link must not open the right panel")
 	}
 	tab := m.S.Panel.ActiveTab()
-	if tab == nil || tab.Path != "main.go" {
-		t.Fatalf("active tab = %+v", tab)
+	if tab == nil || tab.Kind != app.TabKindView || tab.Path != "main.go" {
+		t.Fatalf("active tab = %+v, want the main.go view", tab)
+	}
+	if m.mainTab != tab.ID {
+		t.Fatalf("mainTab = %q, want %q", m.mainTab, tab.ID)
 	}
 	if m.chat.openLine["main.go"] != 12 {
 		t.Fatalf("openLine = %v", m.chat.openLine)

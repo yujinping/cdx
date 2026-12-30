@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +17,14 @@ import (
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/ui/syntax"
 )
+
+// shortPath abbreviates the user's home directory to ~, mirroring Web.
+func shortPath(p string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(p, home) {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return p
+}
 
 // panelTreeRow is one visible row of the file tree. The tree is flattened on
 // every paint from the lazily loaded directory cache, so expanding a folder or
@@ -59,9 +68,6 @@ func (m *Model) rebuildTreeRows() {
 	if root == "" {
 		return
 	}
-	m.panel.rows = append(m.panel.rows, panelTreeRow{
-		Path: root, Name: filepath.Base(root), Dir: true, Root: true, Expanded: true,
-	})
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
 		entries, ok := files.Nodes[dir]
@@ -84,7 +90,7 @@ func (m *Model) rebuildTreeRows() {
 			}
 		}
 	}
-	walk(root, 1)
+	walk(root, 0)
 }
 
 func (m *Model) insertAtRef(path string) {
@@ -152,196 +158,237 @@ func (m *Model) fileTreeView() {
 	files := &m.S.Panel.Files
 	m.rebuildTreeRows()
 
-	vui.Row().FillWidth().Gap(6).Children(func() {
-		vui.Text(filepath.Base(files.Root)).Bold().Grow(1).Ellipsis()
-		if vui.Button("刷新").Small().Ghost().Clicked() {
-			_ = m.S.RefreshFileTree(m.Context())
-		}
-	})
-	if files.Error != "" {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text(files.Error).Small().Color(t.Danger)
-			if vui.Button("重试").Small().Clicked() {
-				_ = m.S.RefreshFileTree(m.Context())
-			}
+	vui.Column().FillWidth().FillHeight().Children(func() {
+		head := vui.Row().FillWidth().PadSides(10, 12, 10, 12).Items(vui.Center).Gap(8).Hit(vui.ID(), "复制工作区路径")
+		head.Tooltip("点击复制工作区完整路径").Children(func() {
+			vui.Icon(Folder).Color(t.MutedForeground)
+			vui.Text(shortPath(files.Root)).FontSize(12).Color(t.MutedForeground).Grow(1).Ellipsis()
+			vui.Text("当前工作区").FontSize(10.5).Color(m.muted2()).Shrink(0)
 		})
-		return
-	}
-	if len(m.panel.rows) == 0 {
-		vui.Text("暂无文件").Small().Muted()
-		return
-	}
+		if head.Clicked() && files.Root != "" {
+			m.copyPanelText(files.Root, "已复制工作区路径："+files.Root)
+		}
+		vui.Row().FillWidth().Height(1).Background(m.borderSoft())
 
-	rows := m.panel.rows
-	tree := &m.panel.tree
-	tree.Key = func(i int) int { return m.treeKey(rows[i].Path) }
-	tree.Label = func(i int) string { return rows[i].Name }
-	tree.Selection = &m.panel.treeSel
-	tree.Node = func(i int) vui.TreeNode {
-		r := rows[i]
-		return vui.TreeNode{
-			Depth:    r.Depth,
-			Branch:   r.Dir && !r.Root,
-			Expanded: r.Expanded,
-			Loading:  r.Loading,
-		}
-	}
-	vui.Tree(tree, len(rows), tree.Label, func(i int) {
-		r := rows[i]
-		if r.Dir {
-			vui.Icon(FolderIconFor(r.Expanded))
-		} else {
-			vui.Icon(FileIconFor(r.Name))
-		}
-		name := vui.Text(r.Name).Small().Ellipsis().Grow(1).LabelFor(tree.RowID(i))
-		vui.ContextMenu(name, m.rowMenu(r))
-		if r.Loading {
-			vui.Text("加载中…").Small().Muted()
-		}
-	}).Label("文件树").Grow(1)
-
-	if idx, ok := tree.Toggled(); ok && idx >= 0 && idx < len(rows) {
-		r := rows[idx]
-		if r.Dir && !r.Root {
-			if err := m.S.ToggleDir(m.Context(), r.Path); err != nil {
-				m.toast("加载目录失败：" + err.Error())
-			}
-		}
-	}
-	if idx, ok := tree.Chosen(); ok && idx >= 0 && idx < len(rows) {
-		r := rows[idx]
-		// Shift+click on a file inserts its @ reference (as the Web UI does)
-		// instead of opening it.
-		if info, ok := vui.Canvas().ClickInfo(); ok && info.Modifiers&vui.Shift != 0 && !r.Dir {
-			m.panel.treeSel.Clear()
-			m.insertAtRef(r.Path)
+		if files.Error != "" {
+			vui.Row().Pad(12).Gap(6).Children(func() {
+				vui.Text(files.Error).Small().Color(t.Danger)
+				if vui.Button("重试").Small().Clicked() {
+					_ = m.S.RefreshFileTree(m.Context())
+				}
+			})
 			return
 		}
-		if r.Dir {
-			if r.Root {
-				m.copyPanelText(r.Path, "已复制工作区路径："+r.Path)
+		if len(m.panel.rows) == 0 {
+			vui.Row().Pad(12).Children(func() { vui.Text("暂无文件").Small().Muted() })
+			return
+		}
+
+		rows := m.panel.rows
+		tree := &m.panel.tree
+		// .fp-row: 27px tall, 13px label.
+		tree.RowHeight = 27
+		tree.Key = func(i int) int { return m.treeKey(rows[i].Path) }
+		tree.Label = func(i int) string { return rows[i].Name }
+		tree.Selection = &m.panel.treeSel
+		tree.Node = func(i int) vui.TreeNode {
+			r := rows[i]
+			return vui.TreeNode{
+				Depth:    r.Depth,
+				Branch:   r.Dir && !r.Root,
+				Expanded: r.Expanded,
+				Loading:  r.Loading,
+			}
+		}
+		vui.Tree(tree, len(rows), tree.Label, func(i int) {
+			r := rows[i]
+			ink := m.muted2() // .fp-row[data-type="file"]
+			if r.Dir {
+				ink = m.textDim() // .fp-row[data-type="dir"]
+				vui.Icon(FolderIconFor(r.Expanded)).Color(ink)
+			} else {
+				vui.Icon(FileIconFor(r.Name)).Color(ink)
+			}
+			name := vui.Text(r.Name).FontSize(13).Color(ink).Ellipsis().Grow(1).LabelFor(tree.RowID(i))
+			vui.ContextMenu(name, m.rowMenu(r))
+			if r.Loading {
+				vui.Text("加载中…").Small().Muted()
+			}
+		}).Label("文件树").Grow(1)
+
+		if idx, ok := tree.Toggled(); ok && idx >= 0 && idx < len(rows) {
+			r := rows[idx]
+			if r.Dir && !r.Root {
+				if err := m.S.ToggleDir(m.Context(), r.Path); err != nil {
+					m.toast("加载目录失败：" + err.Error())
+				}
+			}
+		}
+		if idx, ok := tree.Chosen(); ok && idx >= 0 && idx < len(rows) {
+			r := rows[idx]
+			// Shift+click on a file inserts its @ reference (as the Web UI does)
+			// instead of opening it.
+			if info, ok := vui.Canvas().ClickInfo(); ok && info.Modifiers&vui.Shift != 0 && !r.Dir {
+				m.panel.treeSel.Clear()
+				m.insertAtRef(r.Path)
 				return
 			}
-			if err := m.S.ToggleDir(m.Context(), r.Path); err != nil {
-				m.toast("加载目录失败：" + err.Error())
+			if r.Dir {
+				if r.Root {
+					m.copyPanelText(r.Path, "已复制工作区路径："+r.Path)
+					return
+				}
+				if err := m.S.ToggleDir(m.Context(), r.Path); err != nil {
+					m.toast("加载目录失败：" + err.Error())
+				}
+				return
 			}
-			return
+			m.openPanelPath(r.Path)
 		}
-		m.openPanelPath(r.Path)
-	}
+
+		vui.Row().FillWidth().Height(1).Background(m.borderSoft())
+		vui.Row().FillWidth().PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("单击文件在会话区查看；右键添加到会话或外部打开").FontSize(11).Color(m.muted2()).Ellipsis()
+		})
+	})
 }
 
 func (m *Model) changesView() {
 	t := vui.PageTheme()
 	c := &m.S.Panel.Changes
-	if c.Error != "" {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text(c.Error).Small().Color(t.Danger)
-			if vui.Button("重试").Small().Clicked() {
-				_ = m.S.RefreshChanges(m.Context())
-			}
-		})
-		return
-	}
-	if c.Fallback {
-		if len(c.ThreadChanges) == 0 {
-			vui.Text("当前工作区不是 Git 仓库，且本会话还没有文件改动").Small().Muted()
-			return
-		}
-		vui.Text("本会话写入的文件").Small().Muted()
-		for i := range c.ThreadChanges {
-			ch := c.ThreadChanges[i]
-			vui.KeyInt(i)
-			if vui.Button(ch.Path).Ghost().Small().FillWidth().Clicked() {
-				m.openPanelPath(ch.Path)
-			}
-		}
-		return
-	}
-	if c.Data == nil {
-		vui.Text("加载变更…").Small().Muted()
-		return
-	}
-	d := c.Data
-	vui.Row().Gap(6).Children(func() {
-		if d.Detached {
-			vui.Badge("detached")
-		} else {
-			vui.Badge(d.Branch)
-		}
-		if d.Ahead > 0 {
-			vui.Text(fmt.Sprintf("↑%d", d.Ahead)).Small().Muted()
-		}
-		if d.Behind > 0 {
-			vui.Text(fmt.Sprintf("↓%d", d.Behind)).Small().Muted()
-		}
-		vui.Text(fmt.Sprintf("共 %d 个文件", d.Counts.Total)).Small().Muted().Grow(1)
-	})
-	if len(c.Groups) == 0 {
-		vui.Text("没有未提交的更改").Small().Muted()
-		return
-	}
-	vui.Scroll().FillWidth().Grow(1).Children(func() {
-		for gi := range c.Groups {
-			g := c.Groups[gi]
-			vui.Column().FillWidth().Gap(3).Children(func() {
-				vui.Row().FillWidth().Gap(6).Children(func() {
-					vui.Text(g.Title).Small().Bold()
-					vui.Text(strconv.Itoa(len(g.Files))).Small().Muted()
-				})
-				for fi := range g.Files {
-					f := g.Files[fi]
-					vui.KeyInt(gi*10000 + fi)
-					side := "worktree"
-					if g.Kind == "staged" {
-						side = "staged"
-					}
-					add, del := f.Additions, f.Deletions
-					if side == "staged" && (f.StagedAdditions > 0 || f.StagedDeletions > 0) {
-						add, del = f.StagedAdditions, f.StagedDeletions
-					} else if side == "worktree" && (f.WorktreeAdditions > 0 || f.WorktreeDeletions > 0) {
-						add, del = f.WorktreeAdditions, f.WorktreeDeletions
-					}
-					label := f.Path
-					if f.OldPath != "" && f.OldPath != f.Path {
-						label = f.OldPath + " → " + f.Path
-					}
-					vui.Row().FillWidth().Gap(4).Children(func() {
-						vui.Icon(FileIconFor(f.Path))
-						if vui.Button(label).Ghost().Small().Grow(1).Clicked() {
-							_ = m.S.OpenDiffTab(m.Context(), f.Path, side)
-						}
-						if f.Binary {
-							vui.Text("二进制").Small().Muted()
-						} else {
-							if add > 0 {
-								vui.Text("+" + strconv.Itoa(add)).Small().Color(t.Success)
-							}
-							if del > 0 {
-								vui.Text("-" + strconv.Itoa(del)).Small().Color(t.Danger)
-							}
-						}
-					})
+	vui.Column().FillWidth().FillHeight().Children(func() {
+		if c.Error != "" {
+			vui.Row().Pad(12).Gap(6).Children(func() {
+				vui.Text(c.Error).Small().Color(t.Danger)
+				if vui.Button("重试").Small().Clicked() {
+					_ = m.S.RefreshChanges(m.Context())
 				}
 			})
+			return
 		}
+		if c.Fallback {
+			if len(c.ThreadChanges) == 0 {
+				vui.Row().Pad(12).Children(func() {
+					vui.Text("当前工作区不是 Git 仓库，且本会话还没有文件改动").Small().Muted()
+				})
+				return
+			}
+			vui.Row().PadSides(10, 12, 8, 12).Children(func() { vui.Text("本会话写入的文件").Small().Muted() })
+			for i := range c.ThreadChanges {
+				ch := c.ThreadChanges[i]
+				vui.KeyInt(i)
+				if vui.Button(ch.Path).Ghost().Small().FillWidth().Clicked() {
+					m.openPanelPath(ch.Path)
+				}
+			}
+			return
+		}
+		if c.Data == nil {
+			vui.Row().Pad(12).Children(func() { vui.Text("加载变更…").Small().Muted() })
+			return
+		}
+		d := c.Data
+		vui.Row().FillWidth().PadSides(10, 12, 8, 12).Items(vui.Center).Gap(6).Children(func() {
+			vui.Icon(GitBranch)
+			if d.Detached {
+				vui.Badge("detached")
+			} else if d.Branch != "" {
+				vui.Text(d.Branch).FontSize(12).Color(t.Foreground).Ellipsis()
+			}
+			if d.Ahead > 0 {
+				vui.Text(fmt.Sprintf("↑%d", d.Ahead)).Small().Muted()
+			}
+			if d.Behind > 0 {
+				vui.Text(fmt.Sprintf("↓%d", d.Behind)).Small().Muted()
+			}
+			vui.Row().Grow(1)
+			vui.Text(fmt.Sprintf("%d 个文件", d.Counts.Total)).Small().Muted()
+		})
+		if len(c.Groups) == 0 {
+			vui.Row().Pad(12).Children(func() { vui.Text("没有未提交的更改").Small().Muted() })
+			return
+		}
+		vui.Scroll().FillWidth().Grow(1).Children(func() {
+			for gi := range c.Groups {
+				g := c.Groups[gi]
+				vui.KeyInt(gi)
+				vui.Column().FillWidth().Gap(1).PadSides(2, 6, 6, 6).Children(func() {
+					vui.Row().FillWidth().PadSides(4, 6, 4, 8).Gap(6).Children(func() {
+						vui.Text(g.Title).FontSize(11).Color(t.MutedForeground).Grow(1)
+						vui.Text(strconv.Itoa(len(g.Files))).FontSize(11).Color(t.MutedForeground)
+					})
+					for fi := range g.Files {
+						f := g.Files[fi]
+						vui.KeyInt(gi*10000 + fi)
+						side := "worktree"
+						if g.Kind == "staged" {
+							side = "staged"
+						}
+						add, del := f.Additions, f.Deletions
+						if side == "staged" && (f.StagedAdditions > 0 || f.StagedDeletions > 0) {
+							add, del = f.StagedAdditions, f.StagedDeletions
+						} else if side == "worktree" && (f.WorktreeAdditions > 0 || f.WorktreeDeletions > 0) {
+							add, del = f.WorktreeAdditions, f.WorktreeDeletions
+						}
+						label := f.Path
+						if f.OldPath != "" && f.OldPath != f.Path {
+							label = f.OldPath + " → " + f.Path
+						}
+						vui.Row().FillWidth().Height(27).Items(vui.Center).Gap(5).PadLeft(8).PadRight(8).Children(func() {
+							vui.Icon(FileIconFor(f.Path))
+							if vui.Button(label).Ghost().Small().Grow(1).Clicked() {
+								m.openDiff(f.Path, side)
+							}
+							if f.Binary {
+								vui.Text("二进制").Small().Muted()
+							} else {
+								if add > 0 {
+									vui.Text("+" + strconv.Itoa(add)).Small().Color(t.Success)
+								}
+								if del > 0 {
+									vui.Text("-" + strconv.Itoa(del)).Small().Color(t.Danger)
+								}
+							}
+						})
+					}
+				})
+			}
+		})
+		vui.Row().FillWidth().Height(1).Background(t.Border)
+		vui.Row().FillWidth().PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("点击文件查看改动").FontSize(11).Color(t.MutedForeground)
+		})
 	})
 }
 
 func (m *Model) openPanelPath(path string) {
-	m.S.Panel.Open = true
-	if m.Local != nil {
-		m.Local.RightPanelOpen = true
-		_ = m.Local.Save()
-	}
 	if isImagePath(path) {
 		m.S.Panel.OpenFile(path)
 		m.S.Panel.View = app.FileViewState{Path: path}
+		m.mainTab = app.TabKindView + ":" + path
 		m.loadPanelImage(path)
 		return
 	}
+	m.openFile(path)
+}
+
+// openFile opens (or reuses) a file preview tab and shows it in the
+// conversation column.
+func (m *Model) openFile(path string) {
+	// The tab is opened before its preview loads, so the conversation column
+	// switches to it even when the read fails: the error belongs in the tab.
+	m.mainTab = app.TabKindView + ":" + path
 	if err := m.S.OpenFileTab(m.Context(), path); err != nil {
 		m.toast("打开文件失败：" + err.Error())
+	}
+}
+
+// openDiff opens (or reuses) a diff tab and shows it in the conversation
+// column.
+func (m *Model) openDiff(path, side string) {
+	m.mainTab = app.TabKindDiff + ":" + path
+	if err := m.S.OpenDiffTab(m.Context(), path, side); err != nil {
+		m.toast("打开改动失败：" + err.Error())
 	}
 }
 
@@ -373,74 +420,97 @@ func (m *Model) loadPanelImage(path string) {
 
 func (m *Model) filePreviewView() {
 	t := vui.PageTheme()
-	tab := m.S.Panel.ActiveTab()
+	tab := m.S.Panel.TabByID(m.mainTab)
+	if tab == nil {
+		tab = m.S.Panel.ActiveTab()
+	}
 	if tab == nil {
 		return
 	}
 	v := &m.S.Panel.View
-	vui.Row().FillWidth().Gap(6).Children(func() {
-		vui.Text(v.Path).Small().Bold().Grow(1).Ellipsis()
-		if isImagePath(v.Path) {
-			label := "加载图片"
-			if m.panel.imageLoading {
-				label = "加载中…"
-			} else if m.panel.imageErr != "" && m.panel.imageFor == v.Path {
-				label = "重试"
+	isMd := strings.EqualFold(filepath.Ext(v.Path), ".md") || strings.EqualFold(filepath.Ext(v.Path), ".markdown")
+	vui.Column().FillWidth().FillHeight().Background(t.Background).Children(func() {
+		// .diff-head: 13px 16px, gap 10, .diff-title 13px semibold mono, .diff-sub
+		// 11.5px --muted-2 that wraps under it.
+		vui.Row().FillWidth().PadSides(13, 16, 13, 16).Items(vui.Center).Gap(10).Children(func() {
+			vui.Column().Grow(1).Gap(2).Children(func() {
+				vui.Text(filepath.Base(v.Path)).Mono().Weight(gfx.WeightSemibold).FontSize(13).Ellipsis()
+				vui.Wrap(v.Path).FontSize(11.5).Color(m.muted2()).Grow(1)
+			})
+			if isImagePath(v.Path) {
+				label := "加载图片"
+				if m.panel.imageLoading {
+					label = "加载中…"
+				} else if m.panel.imageErr != "" && m.panel.imageFor == v.Path {
+					label = "重试"
+				}
+				if vui.Button(label).Small().Ghost().Clicked() {
+					m.loadPanelImage(v.Path)
+				}
+			} else if isMd {
+				mode := v.Mode
+				if mode == "" {
+					mode = "preview"
+				}
+				label := "源码"
+				if mode == "source" {
+					label = "预览"
+				}
+				if vui.Button(label).Ghost().Small().FontSize(13).Color(m.muted2()).Tooltip("切换预览/源码").Clicked() {
+					if mode == "preview" {
+						m.S.SetFileViewMode("source")
+					} else {
+						m.S.SetFileViewMode("preview")
+					}
+				}
 			}
-			if vui.Button(label).Small().Clicked() {
-				m.loadPanelImage(v.Path)
-			}
-		} else if strings.EqualFold(filepath.Ext(v.Path), ".md") || strings.EqualFold(filepath.Ext(v.Path), ".markdown") {
-			mode := v.Mode
-			if mode == "" {
-				mode = "preview"
-			}
-			if vui.Button("预览").Small().Primary().Disabled(mode == "preview").Clicked() {
-				m.S.SetFileViewMode("preview")
-			}
-			if vui.Button("源码").Small().Primary().Disabled(mode == "source").Clicked() {
-				m.S.SetFileViewMode("source")
-			}
-		}
-		if vui.Button("刷新").Small().Clicked() {
-			_ = m.S.LoadFileView(m.Context(), v.Path)
-		}
-	})
-
-	if v.Error != "" {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text(v.Error).Small().Color(t.Danger)
-			if vui.Button("重试").Small().Clicked() {
-				_ = m.S.LoadFileView(m.Context(), v.Path)
-			}
+			// .fp-file-actions: the preview's 文件操作 menu — the same items
+			// the tree rows carry (添加到会话, 复制路径, 打开, 在文件管理器显示).
+			treeRow := panelTreeRow{Path: v.Path}
+			actions := iconButton("文件操作", FileActions)
+			vui.Menu(actions, &m.panel.fileMenu, m.rowMenu(treeRow))
 		})
-		return
-	}
-	if v.Loading {
-		vui.Text("加载中…").Small().Muted()
-		return
-	}
-	if isImagePath(v.Path) {
-		if m.panel.imageErr != "" && m.panel.imageFor == v.Path {
-			vui.Text("图片预览失败：" + m.panel.imageErr).Small().Color(t.Danger)
+		vui.Row().FillWidth().Height(1).Background(t.Border)
+
+		if v.Error != "" {
+			vui.Column().FillWidth().Grow(1).Pad(14).Gap(6).Children(func() {
+				vui.Text(v.Error).Small().Color(t.Danger)
+				if vui.Button("重试").Small().Clicked() {
+					_ = m.S.LoadFileView(m.Context(), v.Path)
+				}
+			})
 			return
 		}
-		vui.Text("图片文件").Small().Muted()
-		vui.Text("点击「加载图片」放大预览，支持缩放与平移。").Small().Muted()
-		return
-	}
-	if strings.EqualFold(filepath.Ext(v.Path), ".md") || strings.EqualFold(filepath.Ext(v.Path), ".markdown") {
-		if v.Mode == "" || v.Mode == "preview" {
-			m.markdownFileView(v)
+		if v.Loading {
+			vui.Column().FillWidth().Grow(1).Pad(14).Children(func() {
+				vui.Text("加载中…").Small().Muted()
+			})
 			return
 		}
-	}
-	m.sourceFileView(v)
+		if isImagePath(v.Path) {
+			vui.Column().FillWidth().Grow(1).Pad(14).Gap(6).Children(func() {
+				if m.panel.imageErr != "" && m.panel.imageFor == v.Path {
+					vui.Text("图片预览失败：" + m.panel.imageErr).Small().Color(t.Danger)
+					return
+				}
+				vui.Text("图片文件").Small().Muted()
+				vui.Text("点击「加载图片」放大预览，支持缩放与平移。").Small().Muted()
+			})
+			return
+		}
+		vui.Column().FillWidth().Grow(1).PadSides(14, 16, 20, 16).Children(func() {
+			if isMd && (v.Mode == "" || v.Mode == "preview") {
+				m.markdownFileView(v)
+				return
+			}
+			m.sourceFileView(v)
+		})
+	})
 }
 
 func (m *Model) markdownFileView(v *app.FileViewState) {
 	st := &m.panel.md
-	width := m.rightWidth() - 40
+	width := m.mainColumnWidth() - 40
 	if width < 240 {
 		width = 240
 	}
@@ -605,74 +675,79 @@ func (m *Model) panelDiffView() {
 	t := vui.PageTheme()
 	m.syncPanelCaches()
 	d := &m.S.Panel.Diff
-	vui.Row().FillWidth().Gap(6).Children(func() {
-		vui.Text(d.Path).Small().Bold().Grow(1).Ellipsis()
-		if d.Side == "staged" {
-			vui.Badge("已暂存")
-		} else {
-			vui.Badge("工作区")
-		}
-	})
-	if d.Error != "" {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text(d.Error).Small().Color(t.Danger)
-			if vui.Button("重试").Small().Clicked() {
-				_ = m.S.LoadDiff(m.Context(), d.Path, d.Side)
+	vui.Column().FillWidth().FillHeight().Background(t.Card).Children(func() {
+		vui.Row().FillWidth().PadSides(9, 12, 9, 12).Items(vui.Center).Gap(8).Children(func() {
+			vui.Column().Grow(1).Gap(1).Children(func() {
+				vui.Text(filepath.Base(d.Path)).Bold().FontSize(12).Ellipsis()
+				vui.Text(d.Path).FontSize(11).Color(t.MutedForeground).Ellipsis()
+			})
+			// Version switch: both buttons stay visible so the available sides
+			// are obvious; a side that does not exist for this file is disabled.
+			staged, worktree := m.diffSides(d.Path)
+			if vui.Button("工作区").Small().Ghost().Disabled(d.Side == "worktree" || !worktree).
+				Clicked() {
+				_ = m.S.SetDiffSide(m.Context(), "worktree")
+			}
+			if vui.Button("已暂存").Small().Ghost().Disabled(d.Side == "staged" || !staged).
+				Clicked() {
+				_ = m.S.SetDiffSide(m.Context(), "staged")
 			}
 		})
-		return
-	}
-	if d.Loading || d.Data == nil {
-		vui.Text("加载改动…").Small().Muted()
-		return
-	}
+		vui.Row().FillWidth().Height(1).Background(t.Border)
 
-	// Version switch: both buttons stay visible so the available sides are
-	// obvious; a side that does not exist for this file is disabled.
-	staged, worktree := m.diffSides(d.Path)
-	vui.Row().Gap(6).Children(func() {
-		if vui.Button("工作区").Small().Primary().Disabled(d.Side == "worktree" || !worktree).Clicked() {
-			_ = m.S.SetDiffSide(m.Context(), "worktree")
-		}
-		if vui.Button("已暂存").Small().Primary().Disabled(d.Side == "staged" || !staged).Clicked() {
-			_ = m.S.SetDiffSide(m.Context(), "staged")
-		}
-	})
-	if d.Data.Binary || d.Data.Truncated {
-		msg := "二进制文件，无法显示文本差异"
-		if d.Data.Truncated {
-			msg = "改动过大，已截断显示"
-		}
-		vui.Text(msg).Small().Muted()
-		if d.Data.Diff == "" {
+		if d.Error != "" {
+			vui.Column().FillWidth().Grow(1).Pad(14).Gap(6).Children(func() {
+				vui.Text(d.Error).Small().Color(t.Danger)
+				if vui.Button("重试").Small().Clicked() {
+					_ = m.S.LoadDiff(m.Context(), d.Path, d.Side)
+				}
+			})
 			return
 		}
-	}
+		if d.Loading || d.Data == nil {
+			vui.Column().FillWidth().Grow(1).Pad(14).Children(func() {
+				vui.Text("加载改动…").Small().Muted()
+			})
+			return
+		}
+		if d.Data.Binary || d.Data.Truncated {
+			msg := "二进制文件，无法显示文本差异"
+			if d.Data.Truncated {
+				msg = "改动过大，已截断显示"
+			}
+			vui.Row().PadX(14).PadY(6).Children(func() { vui.Text(msg).Small().Muted() })
+			if d.Data.Diff == "" {
+				return
+			}
+		}
 
-	if m.panel.diffData != d.Data || m.panel.diffPath != d.Path || m.panel.diffSide != d.Side || m.panel.diffDark != m.Dark() {
-		m.panel.diffData = d.Data
-		m.panel.diffPath = d.Path
-		m.panel.diffSide = d.Side
-		m.panel.diffDark = m.Dark()
-		m.panel.diffRaw = d.Data.Diff
-		m.panel.diffResult = syntax.DiffRowsFor(d.Path, d.Data.Diff, "", "")
-		m.panel.diffParsed = syntax.ParseGitDiff(d.Data.Diff)
-	}
-	if m.panel.diff == nil {
-		m.panel.diff = &codeeditor.Diff{}
-	}
-	if m.panel.diffParsed.RenamedFrom != "" {
-		vui.Text("重命名自 " + m.panel.diffParsed.RenamedFrom).Small().Muted()
-	}
-	vui.Text(fmt.Sprintf("+%d  -%d", m.panel.diffParsed.Added, m.panel.diffParsed.Removed)).Small().Muted()
-	m.panel.diff.Snapshot = components.CodeDiffSnapshot{
-		Result:    m.panel.diffResult,
-		Layout:    components.CodeDiffUnified,
-		Language:  syntax.LanguageForPath(d.Path),
-		Highlight: m.panel.hlEditor,
-		ReadOnly:  true,
-	}
-	codeeditor.DiffView("改动:"+d.Path, m.panel.diff).FillWidth().Grow(1)
+		if m.panel.diffData != d.Data || m.panel.diffPath != d.Path || m.panel.diffSide != d.Side || m.panel.diffDark != m.Dark() {
+			m.panel.diffData = d.Data
+			m.panel.diffPath = d.Path
+			m.panel.diffSide = d.Side
+			m.panel.diffDark = m.Dark()
+			m.panel.diffRaw = d.Data.Diff
+			m.panel.diffResult = syntax.DiffRowsFor(d.Path, d.Data.Diff, "", "")
+			m.panel.diffParsed = syntax.ParseGitDiff(d.Data.Diff)
+		}
+		if m.panel.diff == nil {
+			m.panel.diff = &codeeditor.Diff{}
+		}
+		vui.Row().PadSides(4, 14, 4, 14).Gap(8).Children(func() {
+			if m.panel.diffParsed.RenamedFrom != "" {
+				vui.Text("重命名自 " + m.panel.diffParsed.RenamedFrom).Small().Muted()
+			}
+			vui.Text(fmt.Sprintf("+%d  -%d", m.panel.diffParsed.Added, m.panel.diffParsed.Removed)).Small().Muted()
+		})
+		m.panel.diff.Snapshot = components.CodeDiffSnapshot{
+			Result:    m.panel.diffResult,
+			Layout:    components.CodeDiffUnified,
+			Language:  syntax.LanguageForPath(d.Path),
+			Highlight: m.panel.hlEditor,
+			ReadOnly:  true,
+		}
+		codeeditor.DiffView("改动:"+d.Path, m.panel.diff).FillWidth().Grow(1)
+	})
 }
 
 func (m *Model) diffSides(path string) (staged, worktree bool) {

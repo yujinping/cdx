@@ -81,6 +81,25 @@ func clickHit(t *testing.T, d *vapp.Driver, label string) {
 	t.Fatalf("hit %q not found", label)
 }
 
+// hoverHit moves the pointer over a hit and repaints. Hover-gated controls
+// (the sidebar row actions) are only declared while the pointer is on the row.
+func hoverHit(t *testing.T, d *vapp.Driver, label string) {
+	t.Helper()
+	for _, h := range d.Snapshot().Hits {
+		if h.Label == label && !h.Container {
+			b := h.Bounds
+			if err := d.Move(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+				t.Fatalf("hover %q: %v", label, err)
+			}
+			if err := d.Paint(); err != nil {
+				t.Fatalf("paint after hover %q: %v", label, err)
+			}
+			return
+		}
+	}
+	t.Fatalf("hit %q not found to hover", label)
+}
+
 // The first frame is the three-pane shell: top bar, sidebar, conversation and
 // the right panel.
 func TestShellInitialFrame(t *testing.T) {
@@ -88,27 +107,35 @@ func TestShellInitialFrame(t *testing.T) {
 	d := openDriver(t, m)
 
 	snap := d.Snapshot()
-	for _, want := range []string{"CDX", "侧栏", "会话"} {
+	for _, want := range []string{"CDX", "会话"} {
 		if !hasText(snap, want) {
 			t.Errorf("first frame is missing text %q", want)
 		}
 	}
-	for _, want := range []string{"新对话", "主题", "侧栏开关", "搜索", "命令面板", "右栏开关", "设置", "诊断"} {
+	// The top bar holds 设置 and 右栏开关; the rest of the chrome lives in the
+	// sidebar (the brand row, 新对话 and the workspace header).
+	for _, want := range []string{
+		"新对话", "设置", "右栏开关",
+		"切换深浅色", "收起侧栏", "搜索会话", "视图选项", "添加目录",
+	} {
 		if !hasHit(snap, want) {
 			t.Errorf("first frame is missing button %q", want)
 		}
 	}
 	// The right panel is closed on first launch, like the Web UI; the toolbar
-	// switch opens it.
-	if hasText(snap, "右栏") {
+	// switch opens it on its fixed 文件 tab.
+	if hasHit(snap, "关闭侧栏") {
 		t.Fatal("right panel should start closed")
 	}
 	clickHit(t, d, "右栏开关")
 	if !m.S.Panel.Open {
 		t.Fatal("右栏开关 did not open the right panel")
 	}
-	if !hasText(d.Snapshot(), "右栏") {
-		t.Fatal("right panel did not show after opening")
+	snap = d.Snapshot()
+	for _, want := range []string{"文件", "刷新", "铺满", "关闭侧栏"} {
+		if !hasHit(snap, want) {
+			t.Errorf("right panel did not show its header after opening: missing %q", want)
+		}
 	}
 	clickHit(t, d, "右栏开关")
 	if m.S.Panel.Open {
@@ -127,8 +154,8 @@ func TestCmdKOpensPalette(t *testing.T) {
 	if !m.paletteOpen {
 		t.Fatal("Cmd+K did not open the palette")
 	}
-	if !hasText(d.Snapshot(), "切换会话") {
-		t.Fatal("palette modal title is missing")
+	if !hasTextContaining(d.Snapshot(), "快速切换会话") {
+		t.Fatal("palette query placeholder is missing")
 	}
 	if err := d.Key(gfx.KeyEscape, 0); err != nil {
 		t.Fatal(err)
@@ -162,7 +189,7 @@ func TestThemeButtonFlipsBackground(t *testing.T) {
 	d := openDriver(t, m)
 
 	before := d.Snapshot().Primitives[0].Color
-	clickHit(t, d, "主题")
+	clickHit(t, d, "切换深浅色")
 	after := d.Snapshot().Primitives[0].Color
 	if before == after {
 		t.Fatalf("page background did not change on theme toggle: %+v", before)

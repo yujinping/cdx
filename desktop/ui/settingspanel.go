@@ -136,19 +136,21 @@ func (m *Model) selectedCostKeys() []string {
 }
 
 func (m *Model) settingsModal() {
-	vui.Modal(&m.settingsOpen, "设置", vui.ModalSpec{Width: 720, Height: 650}, func() {
-		tabs := vui.Tabs(&m.settingsTab,
-			[]string{settingsTabGeneral, settingsTabOptimize},
-			func(tab string) string {
-				if tab == settingsTabOptimize {
-					return "优化"
-				}
-				return "常规"
-			})
-		if tabs.Changed() && m.settingsTab == settingsTabOptimize {
+	t := vui.PageTheme()
+	prevTab := m.settingsTab
+	// .settings-dialog: 700×600 (min(700px, 100vw-32px) / min(600px, 100vh-48px)).
+	vui.Modal(&m.settingsOpen, "设置", vui.ModalSpec{Width: 700, Height: 600}, func() {
+		vui.Text("界面偏好保存在本机，同一端口的所有标签页生效").FontSize(12).Color(m.muted2())
+		// .settings-tabs: margin-top 16, gap 4, a hairline under the tabs only.
+		vui.Row().FillWidth().Height(38).PadTop(16).Gap(4).Children(func() {
+			underlineTab(&m.settingsTab, settingsTabGeneral, "常规")
+			underlineTab(&m.settingsTab, settingsTabOptimize, "优化")
+		})
+		vui.Row().FillWidth().Height(1).Background(t.Border)
+		if m.settingsTab != prevTab && m.settingsTab == settingsTabOptimize {
 			m.refreshCostReview()
 		}
-		vui.Column().FillWidth().Grow(1).Gap(10).Children(func() {
+		vui.Column().FillWidth().Grow(1).Gap(10).PadTop(8).Children(func() {
 			if m.settingsTab == settingsTabOptimize {
 				m.settingsOptimizeTab()
 				return
@@ -162,74 +164,110 @@ func (m *Model) settingsModal() {
 	})
 }
 
+// settingsToggleRow is one checkbox with its explanation under it
+// (.settings-row in the Web UI) and reports whether the box was clicked.
+func (m *Model) settingsToggleRow(v *bool, label, desc string) bool {
+	changed := false
+	vui.Column().FillWidth().Gap(2).Children(func() {
+		box := vui.Checkbox(v, label)
+		changed = box.Changed()
+		if desc != "" {
+			// The Web UI's .settings-row is a two-column grid: the explanation
+			// starts under the label, past the checkbox and its gap, and wraps
+			// at the row's right edge (.settings-desc, --muted-2, 12px).
+			vui.Row().FillWidth().PadLeft(24).Children(func() {
+				vui.Wrap(desc).FontSize(12).Color(m.muted2()).Grow(1)
+			})
+		}
+	})
+	return changed
+}
+
 func (m *Model) settingsGeneralTab() {
 	ctx := m.Context()
-	if vui.Switch(&m.settings.collapseProcess, "会话区收起过程").Changed() {
-		_ = m.S.SetCollapseProcess(m.settings.collapseProcess)
-		m.settings.syncLocalFrom(m.Local)
-	}
-	if vui.Switch(&m.settings.keepTitleOnShortCommand, "短指令不更改会话标题").Changed() {
-		if err := m.S.SetKeepTitleOnShortCommand(ctx, m.settings.keepTitleOnShortCommand); err != nil {
-			m.settings.syncServerFrom(m.S)
-		}
-	}
-	if vui.Switch(&m.settings.notify, "回合完成后弹出桌面通知").Changed() {
-		_ = m.S.SetNotify(m.settings.notify)
-		m.settings.syncLocalFrom(m.Local)
-	}
-	if vui.Switch(&m.settings.gitIgnoreFilter, "隐藏 .gitignore 忽略的文件").Changed() {
-		if err := m.S.SetGitIgnoreFilter(ctx, m.settings.gitIgnoreFilter); err != nil {
-			m.settings.syncServerFrom(m.S)
-		}
-	}
-	if vui.Switch(&m.settings.changesTab, "右侧栏显示「变更」").Changed() {
-		if err := m.S.SetChangesTab(ctx, m.settings.changesTab); err != nil {
-			m.settings.syncServerFrom(m.S)
-		}
-	}
-	if vui.Switch(&m.settings.showCost, "显示花费").Changed() {
-		_ = m.S.SetShowCost(m.settings.showCost)
-		m.settings.syncLocalFrom(m.Local)
-	}
-
-	vui.Column().Gap(8).Children(func() {
-		permissionChoices := []string{"read-only", "workspace-write", "full-access"}
-		permissionNames := map[string]string{
-			"read-only":       "仅可查看",
-			"workspace-write": "工作区内修改",
-			"full-access":     "完全权限",
-		}
-		vui.Row().Items(vui.Center).Gap(12).Children(func() {
-			vui.Text("新会话默认权限").Width(180).Shrink(0)
-			combo := vui.Combobox(&m.settings.defaultPermission, permissionChoices,
-				func(v string) string { return permissionNames[v] }, "新会话默认权限").Width(240)
-			if combo.Changed() {
-				if err := m.S.SetDefaultPermission(ctx, m.settings.defaultPermission); err != nil {
+	vui.Scroll().FillWidth().Grow(1).Children(func() {
+		vui.Column().FillWidth().Gap(14).Children(func() {
+			if m.settingsToggleRow(&m.settings.collapseProcess, "会话区收起过程",
+				"默认开启：思考、命令、文件改动、工具调用合并成一行「过程」，只完整显示你的消息与最终答复；运行中跟随当前步骤") {
+				_ = m.S.SetCollapseProcess(m.settings.collapseProcess)
+				m.settings.syncLocalFrom(m.Local)
+			}
+			if m.settingsToggleRow(&m.settings.keepTitleOnShortCommand, "短指令不更改会话标题",
+				"默认开启：整条消息只是“批准”“继续”“好的”等短指令时保留当前标题；标题由本地生成，不会请求模型或额外消耗 token") {
+				if err := m.S.SetKeepTitleOnShortCommand(ctx, m.settings.keepTitleOnShortCommand); err != nil {
 					m.settings.syncServerFrom(m.S)
 				}
 			}
-		})
-
-		vui.Row().Items(vui.Center).Gap(12).Children(func() {
-			vui.Text("工作区置顶上限").Width(180).Shrink(0)
-			combo := vui.Combobox(&m.settings.pinnedMax, []int{1, 3, 5, 10},
-				func(v int) string { return fmt.Sprintf("%d", v) }, "工作区置顶上限").Width(240)
-			if combo.Changed() {
-				if err := m.S.SetPinnedMax(ctx, m.settings.pinnedMax); err != nil {
+			if m.settingsToggleRow(&m.settings.notify, "回合完成后弹出桌面通知",
+				"默认关闭；仅在窗口处于后台时提醒，点击通知回到该会话") {
+				_ = m.S.SetNotify(m.settings.notify)
+				m.settings.syncLocalFrom(m.Local)
+			}
+			if m.settingsToggleRow(&m.settings.gitIgnoreFilter, "隐藏 .gitignore 忽略的文件",
+				"默认开启，整个工作区生效：右栏文件树里不再出现被忽略的文件和文件夹；目录选择器不受影响") {
+				if err := m.S.SetGitIgnoreFilter(ctx, m.settings.gitIgnoreFilter); err != nil {
 					m.settings.syncServerFrom(m.S)
 				}
 			}
-		})
-
-		vui.Row().Items(vui.Center).Gap(12).Children(func() {
-			vui.Text("已读条数").Width(180).Shrink(0)
-			combo := vui.Combobox(&m.settings.attentionReadLimit, []int{0, 1, 3, 5, 10},
-				func(v int) string { return fmt.Sprintf("%d", v) }, "已读条数").Width(240)
-			if combo.Changed() {
-				if err := m.S.SetAttentionReadLimit(ctx, m.settings.attentionReadLimit); err != nil {
+			if m.settingsToggleRow(&m.settings.changesTab, "右侧栏显示「变更」",
+				"默认关闭，整个工作区生效：开启后右栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起") {
+				if err := m.S.SetChangesTab(ctx, m.settings.changesTab); err != nil {
 					m.settings.syncServerFrom(m.S)
 				}
 			}
+			if m.settingsToggleRow(&m.settings.showCost, "显示花费",
+				"默认关闭：在本轮与累计花费可用时显示在输入框下方") {
+				_ = m.S.SetShowCost(m.settings.showCost)
+				m.settings.syncLocalFrom(m.Local)
+			}
+
+			permissionChoices := []string{"read-only", "workspace-write", "full-access"}
+			permissionNames := map[string]string{
+				"read-only":       "仅可查看",
+				"workspace-write": "工作区内修改",
+				"full-access":     "完全权限",
+			}
+			vui.Column().FillWidth().Gap(3).Children(func() {
+				vui.Row().Items(vui.Center).Gap(12).Children(func() {
+					vui.Text("新会话默认权限").Width(180).Shrink(0)
+					combo := vui.Combobox(&m.settings.defaultPermission, permissionChoices,
+						func(v string) string { return permissionNames[v] }, "新会话默认权限").Width(240)
+					if combo.Changed() {
+						if err := m.S.SetDefaultPermission(ctx, m.settings.defaultPermission); err != nil {
+							m.settings.syncServerFrom(m.S)
+						}
+					}
+				})
+				vui.Text("仅影响新会话初始权限；会话开始后仍可在输入框上方调整").FontSize(12).Color(vui.PageTheme().MutedForeground)
+			})
+
+			vui.Column().FillWidth().Gap(3).Children(func() {
+				vui.Row().Items(vui.Center).Gap(12).Children(func() {
+					vui.Text("工作区置顶上限").Width(180).Shrink(0)
+					combo := vui.Combobox(&m.settings.pinnedMax, []int{1, 3, 5, 10},
+						func(v int) string { return fmt.Sprintf("%d", v) }, "工作区置顶上限").Width(240)
+					if combo.Changed() {
+						if err := m.S.SetPinnedMax(ctx, m.settings.pinnedMax); err != nil {
+							m.settings.syncServerFrom(m.S)
+						}
+					}
+				})
+				vui.Text("默认 3，范围 1–9；满员时自动取消最早的置顶，调低上限会取消较旧的置顶").FontSize(12).Color(vui.PageTheme().MutedForeground)
+			})
+
+			vui.Column().FillWidth().Gap(3).Children(func() {
+				vui.Row().Items(vui.Center).Gap(12).Children(func() {
+					vui.Text("已读条数").Width(180).Shrink(0)
+					combo := vui.Combobox(&m.settings.attentionReadLimit, []int{0, 1, 3, 5, 10},
+						func(v int) string { return fmt.Sprintf("%d", v) }, "已读条数").Width(240)
+					if combo.Changed() {
+						if err := m.S.SetAttentionReadLimit(ctx, m.settings.attentionReadLimit); err != nil {
+							m.settings.syncServerFrom(m.S)
+						}
+					}
+				})
+				vui.Text("「关注」视图里保留最近已读的会话条数；0 不显示已读分组").FontSize(12).Color(vui.PageTheme().MutedForeground)
+			})
 		})
 	})
 }

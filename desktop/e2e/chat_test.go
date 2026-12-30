@@ -231,7 +231,15 @@ func TestDIAG01(t *testing.T) {
 		sendMessage(t, a, "你好")
 		waitIdle(t, a, 10*time.Second)
 
-		clickLabel(t, a, "诊断")
+		// 「诊断」不在顶栏，改由应用菜单「视图 → 诊断」打开：这里走菜单
+		// 绑定的同一条命令。
+		if len(buttonsByLabel(a.Session.Snapshot(), "诊断")) > 0 {
+			t.Fatalf("顶栏不应再有「诊断」入口：%s", screenTexts(a))
+		}
+		a.Model.Commands().OpenDiag()
+		if err := a.Session.Frame(); err != nil {
+			t.Fatalf("Frame：%v", err)
+		}
 		waitFor(t, a, 8*time.Second, "诊断弹层", func(s vapp.Snapshot) bool {
 			d := a.State.Diag
 			return d != nil && d.CdxRssBytes > 0 && d.Goroutines > 0 && d.AppServer.PID > 0 &&

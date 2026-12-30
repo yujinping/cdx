@@ -21,6 +21,7 @@ type composerState struct {
 	permMenu      bool
 	modelMenu     bool
 	effortMenu    bool
+	effortPicked  bool
 	branchMenu    bool
 	workspaceMenu bool
 	usageMenu     bool
@@ -66,16 +67,123 @@ func (m *Model) composerView() {
 	m.syncCompletion()
 	m.ensureBranches()
 
-	vui.Column().FillWidth().Pad(12).Gap(8).Background(t.Background).Children(func() {
-		m.composerQueueView()
-		m.composerAttachmentsView()
-		m.composerFullAccessStrip()
-		m.composerControlsView()
-		m.composerInputView()
-		m.completionView()
+	// #composer-wrap: padding 10px 20px 12px; the branch bar above the card
+	// carries a -4px top margin, so the wrap starts 6px down while it shows.
+	top := float32(10)
+	if m.hasComposerMetaRow() {
+		top = 6
+	}
+	vui.Column().FillWidth().PadSides(top, 20, 12, 20).Background(t.Background).Children(func() {
+		vui.Column().FillWidth().MaxWidth(contentMax).Self(vui.Center).Children(func() {
+			m.composerFullAccessStrip()
+			m.composerBranchBar()
+			m.composerQueueView()
+			m.composerCard()
+			m.completionView()
+			m.composerHintView()
+		})
 	})
 	m.composerRiskModal()
 	m.composerWorkspaceModal()
+}
+
+// composerHintView is the empty stats line under the card (#composer-wrap
+// .hint: 8px above, 20px tall). The Web UI keeps it even when it has no pills,
+// and the composer card sits on it.
+func (m *Model) composerHintView() {
+	vui.Column().FillWidth().PadTop(8).Children(func() {
+		// The drop hint takes the hint line's fixed 20px, so hovering a file
+		// over the composer does not move the card under the pointer.
+		if m.composer.drop.Over() {
+			vui.Text("松开以添加图片附件").Small().Muted().Height(20)
+			return
+		}
+		vui.Row().FillWidth().Height(20)
+	})
+}
+
+// composerBranchBar is the row above the input card: the workspace, the branch
+// and the turn/usage pills (the Web UI's .branch-bar).
+func (m *Model) composerBranchBar() {
+	if m.S == nil {
+		return
+	}
+	if !m.hasComposerMetaRow() {
+		return
+	}
+	// .branch-bar: 28px of content, 2px below (its -4px top margin is the
+	// wrap's padding above), 6px between its pills.
+	vui.Row().FillWidth().Height(30).PadBottom(2).Items(vui.Center).Gap(6).Children(func() {
+		m.workspacePicker()
+		m.branchPicker()
+		vui.Row().Grow(1)
+		m.turnsView()
+		m.usageCapsuleView()
+	})
+}
+
+// hasComposerMetaRow mirrors the Web UI's updateMetaRow: the branch row exists
+// when a workspace, a branch, a turn count or a usage snapshot has something to
+// show, so the cost row is not lost when no workspace is selected yet.
+func (m *Model) hasComposerMetaRow() bool {
+	if m.S.CurrentCwd() != "" || m.S.Git.Branches != nil {
+		return true
+	}
+	if cur := m.S.Current; cur != nil && len(cur.Turns) > 0 {
+		return true
+	}
+	u := &m.S.Usage
+	return usageChoiceIndex(u) >= 0 || (u.ShowCost && u.Cost != nil)
+}
+
+// composerCard is the rounded input box: the attachments, the text area and
+// the toolbar row under it (#composer in the Web UI).
+func (m *Model) composerCard() {
+	t := vui.PageTheme()
+	vui.Column().FillWidth().Border(1, t.Border).Radius(16).Background(t.CardElevated).
+		PadSides(12, 12, 8, 12).Children(func() {
+		m.composerAttachmentsView()
+		m.composerInputView()
+		m.composerFootView()
+	})
+}
+
+// composerFootView is the toolbar inside the composer card: permissions on the
+// left, model, effort and send on the right (.composer-foot).
+func (m *Model) composerFootView() {
+	// .composer-foot is 2px 4px 2px 2px under an inline-level textarea, whose
+	// baseline leaves the 6px the Web card shows between the field and the
+	// toolbar; the padding stands in for it so the send button lanes line up.
+	vui.Row().FillWidth().Items(vui.Center).Gap(8).PadSides(8, 4, 2, 2).Children(func() {
+		m.permissionPicker()
+		vui.Row().Grow(1)
+		m.modelPicker()
+		m.effortPicker()
+		// refreshSendButton in the Web UI: a running turn with an empty
+		// composer offers 停止; anything typed while it runs turns the button
+		// back into 发送 and queues the message. Empty and idle is a disabled
+		// send (opacity .36).
+		hasInput := strings.TrimSpace(m.S.Draft()) != "" || len(m.S.DraftImages()) > 0
+		running := m.S.Current != nil && m.S.Current.Running
+		if running && !hasInput {
+			if vui.Button("").Icon(CircleStop).IconOnly().Label("停止").Tooltip("停止本轮").
+				Primary().Radius(999).Width(34).Height(34).Clicked() {
+				if err := m.S.Stop(m.Context()); err != nil {
+					m.toast(err.Error())
+				}
+			}
+			return
+		}
+		tip := "发送（Enter）"
+		if running {
+			tip = "发送并排队（Enter）"
+		}
+		send := vui.Button("").Icon(ArrowUp).IconOnly().Label("发送").Tooltip(tip).
+			Primary().Radius(999).Width(34).Height(34).Disabled(!hasInput)
+		if send.Clicked() {
+			m.submitComposer()
+		}
+	})
 }
 
 // runAutoSend sends the message a finished turn queued for automatic sending.
@@ -289,28 +397,30 @@ func (m *Model) composerFullAccessStrip() {
 
 // ---------------------------------------------------------------- controls
 
-func (m *Model) composerControlsView() {
-	vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
-		m.workspacePicker()
-		m.branchPicker()
-		m.modelPicker()
-		m.effortPicker()
-		m.permissionPicker()
-		vui.Row().Grow(1)
-		m.turnsView()
-		m.usageCapsuleView()
-	})
-}
-
 // workspacePicker switches the workspace a new conversation starts in, and
 // carries the workspace operations (pin, copy path, reveal, remove, add).
 func (m *Model) workspacePicker() {
-	if m.S == nil || m.S.CurrentID != "" || m.S.WorkDir == "" {
+	if m.S == nil {
+		return
+	}
+	cwd := m.S.CurrentCwd()
+	if cwd == "" {
+		cwd = m.S.WorkDir
+	}
+	if cwd == "" {
+		return
+	}
+	t := vui.PageTheme()
+	name := filepath.Base(cwd)
+	if m.S.CurrentID != "" {
+		vui.Row().Items(vui.Center).Gap(4).PadX(4).Children(func() {
+			vui.Icon(Folder)
+			vui.Text(name).FontSize(12).Color(t.MutedForeground)
+		})
 		return
 	}
 	ctx := m.Context()
-	label := "工作区：" + filepath.Base(m.S.WorkDir)
-	btn := vui.Button(label).Small()
+	btn := pickerButton(name, Folder)
 	if btn.Clicked() {
 		m.composer.workspaceMenu = !m.composer.workspaceMenu
 	}
@@ -421,12 +531,15 @@ func (m *Model) branchPicker() {
 			name = "HEAD"
 		}
 	}
-	label := "分支：" + name
+	t := vui.PageTheme()
 	if m.S.CurrentID != "" {
-		vui.Text(label).Small().Muted()
+		vui.Row().Items(vui.Center).Gap(4).PadX(4).Children(func() {
+			vui.Icon(GitBranch)
+			vui.Text(name).FontSize(12).Color(t.MutedForeground)
+		})
 		return
 	}
-	btn := vui.Button(label).Small()
+	btn := pickerButton(name, GitBranch)
 	if btn.Clicked() {
 		m.composer.branchMenu = !m.composer.branchMenu
 	}
@@ -446,7 +559,7 @@ func (m *Model) modelPicker() {
 	if mo := m.S.ModelOption(); mo != nil && mo.Label != "" {
 		label = mo.Label
 	}
-	btn := vui.Button("模型：" + label).Small()
+	btn := pickerButton(label, gfx.Icon{})
 	if btn.Clicked() {
 		m.composer.modelMenu = !m.composer.modelMenu
 	}
@@ -471,24 +584,50 @@ func (m *Model) modelPicker() {
 	})
 }
 
+// effortOptions is the model's allowed effort list, defaulting to the four
+// presets the Web UI offers when a model does not name its own.
+func (m *Model) effortOptions() []string {
+	if mo := m.S.ModelOption(); mo != nil && len(mo.Efforts) > 0 {
+		return mo.Efforts
+	}
+	return []string{"low", "medium", "high", "xhigh"}
+}
+
+// effectiveEffort mirrors the Web UI's effort dropdown (buildEffortOptions):
+// until the user picks a value in this session, the model's defaultEffort is
+// shown as the selection, so a fresh window reads 高 rather than 默认.
+func (m *Model) effectiveEffort() string {
+	if m.composer.effortPicked {
+		return m.S.Effort
+	}
+	mo := m.S.ModelOption()
+	if mo == nil || mo.DefaultEffort == "" {
+		return ""
+	}
+	for _, e := range m.effortOptions() {
+		if e == mo.DefaultEffort {
+			return e
+		}
+	}
+	return ""
+}
+
 // effortPicker picks the reasoning effort; 默认 follows the model's default.
 func (m *Model) effortPicker() {
-	btn := vui.Button("强度：" + effortLabel(m.S.Effort)).Small()
+	cur := m.effectiveEffort()
+	btn := pickerButton(effortLabel(cur), gfx.Icon{})
 	if btn.Clicked() {
 		m.composer.effortMenu = !m.composer.effortMenu
 	}
 	vui.Menu(btn, &m.composer.effortMenu, func(menu *vui.MenuItems) {
-		if menu.Item("默认").Checked(m.S.Effort == "").Clicked() {
+		if menu.Item("默认").Checked(cur == "").Clicked() {
 			m.S.SetEffort("")
+			m.composer.effortPicked = true
 		}
-		efforts := []string{"low", "medium", "high", "xhigh"}
-		if mo := m.S.ModelOption(); mo != nil && len(mo.Efforts) > 0 {
-			efforts = mo.Efforts
-		}
-		for i := range efforts {
-			value := efforts[i]
-			if menu.Item(effortLabel(value)).Checked(m.S.Effort == value).Clicked() {
+		for _, value := range m.effortOptions() {
+			if menu.Item(effortLabel(value)).Checked(cur == value).Clicked() {
 				m.S.SetEffort(value)
+				m.composer.effortPicked = true
 			}
 		}
 	})
@@ -502,7 +641,7 @@ func (m *Model) permissionPicker() {
 		value = app.DefaultPermission(m.S.Settings)
 	}
 	preset := app.PermissionPresetOf(value)
-	btn := vui.Button("权限：" + preset.Label).Small()
+	btn := pickerButton(preset.Label, Shield)
 	if btn.Clicked() {
 		m.composer.permMenu = !m.composer.permMenu
 	}
@@ -564,7 +703,11 @@ func (m *Model) turnsView() {
 	if m.S.Current.HasEarlier {
 		label = fmt.Sprintf("%d+ 轮", n)
 	}
-	vui.Text(label).Small().Muted()
+	t := vui.PageTheme()
+	vui.Row().Items(vui.Center).Gap(4).PadX(4).Children(func() {
+		vui.Icon(MessageSquare)
+		vui.Text(label).FontSize(11).Color(t.MutedForeground)
+	})
 }
 
 // usageCapsuleValue maps a pill choice back to the preference value saved.
@@ -584,7 +727,7 @@ func (m *Model) usageCapsuleView() {
 	u := &m.S.Usage
 	if cur := usageChoiceIndex(u); cur >= 0 {
 		choice := u.Choices[cur]
-		btn := vui.Button(choice.Label).Small().Ghost()
+		btn := pickerButton(choice.Label, gfx.Icon{})
 		if choice.Tip != "" {
 			btn = btn.Tooltip(choice.Tip)
 		}
@@ -627,30 +770,17 @@ func usageChoiceIndex(u *app.UsageState) int {
 
 func (m *Model) composerInputView() {
 	t := vui.PageTheme()
-	vui.Row().FillWidth().Items(vui.End).Gap(8).Pad(8).Background(t.Muted).Children(func() {
-		area := vui.TextArea(&m.draftField, "消息", "输入消息…").Height(76).Grow(1).EnterRouting(true)
-		area.OnKey(m.composerKey)
-		area.OnPaste(m.composerPaste)
-		area.DropFiles(&m.composer.drop)
-		if _, paths := m.composer.drop.Dropped(); len(paths) > 0 {
-			m.attachDropped(paths)
-		}
-		if m.composer.drop.Over() {
-			vui.Text("松开以添加图片附件").Small().Muted()
-		}
-		running := m.S.Current != nil && m.S.Current.Running
-		if running {
-			if vui.Button("停止").Small().Clicked() {
-				if err := m.S.Stop(m.Context()); err != nil {
-					m.toast(err.Error())
-				}
-			}
-			return
-		}
-		if vui.Button("发送").Small().Primary().Clicked() {
-			m.submitComposer()
-		}
-	})
+	// #input: 37px for one 23.2px row (4 + 23.2 + 10). The control's minimum
+	// height is its own, so it is not held at the theme's 64px textarea.
+	area := vui.TextArea(&m.draftField, "消息", "给 AI 派个活…（/ 或 $ 技能，@ 文件）").
+		Height(37).MinHeight(37).FontSize(14.5).LineHeight(23.2).FillWidth().EnterRouting(true).
+		Border(0, t.Card).Background(t.Card)
+	area.OnKey(m.composerKey)
+	area.OnPaste(m.composerPaste)
+	area.DropFiles(&m.composer.drop)
+	if _, paths := m.composer.drop.Dropped(); len(paths) > 0 {
+		m.attachDropped(paths)
+	}
 }
 
 // completionView is the popup above the composer: @ files or /$ skills.

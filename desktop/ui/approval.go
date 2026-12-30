@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
@@ -47,7 +48,7 @@ func (m *Model) approvalCardsView() {
 	if len(cards) == 0 {
 		return
 	}
-	vui.Column().FillWidth().Gap(8).PadX(16).PadY(8).Children(func() {
+	vui.Column().FillWidth().MaxWidth(1040).Self(vui.Center).Gap(8).PadSides(8, 20, 8, 20).Children(func() {
 		for i := range cards {
 			vui.KeyInt(i)
 			m.approvalCardView(cards[i])
@@ -57,26 +58,46 @@ func (m *Model) approvalCardsView() {
 
 func (m *Model) approvalCardView(card app.ApprovalCard) {
 	t := vui.PageTheme()
-	box := vui.Column().FillWidth().Gap(7).Pad(12).Background(t.Card).Border(1, t.Border).Radius(8)
+	// .approval: 11px 13px, 11px radius, the warn-tinted hairline and the
+	// raised shadow the Web keeps on the card.
+	// The border keeps the dark --warn yellow at 32% in both themes, as the
+	// stylesheet's `rgba(234, 179, 8, 0.32)` does.
+	box := vui.Column().FillWidth().PadSides(11, 13, 11, 13).Gap(6).Background(t.Card).
+		Border(1, gfx.RGBA(234, 179, 8, 0.32)).Radius(11).Shadow(gfx.ShadowLG)
 	box.Children(func() {
-		vui.Row().FillWidth().Gap(8).Children(func() {
-			vui.Text(card.Title).Bold().Grow(1)
+		// .approval-head: the h4's 20px line and its 6px bottom margin, so the
+		// command block that follows sits 12px below the title as it does in CSS.
+		vui.Row().FillWidth().Gap(8).PadBottom(6).Children(func() {
+			vui.Text(card.Title).Bold().FontSize(13).LineHeight(20).Color(t.Warning).Grow(1)
 			if !card.IsCurrent && card.ThreadLabel != "" {
 				vui.Badge("其它会话 · " + card.ThreadLabel)
 			}
 		})
 
-		if card.Command != "" {
-			vui.Text(card.Command).Mono()
-		}
-		if card.Reason != "" {
-			vui.Text(card.Reason).Muted()
-		}
-		if card.Cwd != "" {
-			vui.Text("目录：" + card.Cwd).Muted().Ellipsis()
-		}
 		if len(card.RiskTags) > 0 {
 			vui.Text("高风险 · " + strings.Join(card.RiskTags, " · ")).Color(t.Danger).Bold()
+		}
+		if card.Command != "" {
+			// .cmd-line: 12.5px mono, 9px 12px, its own fill, the "$ " prefix in
+			// the muted colour (.cmd-line::before).
+			vui.Column().FillWidth().PadSides(9, 12, 9, 12).Background(m.cmdBg()).Radius(8).Children(func() {
+				vui.Row().FillWidth().Gap(6).Children(func() {
+					vui.Text("$").Mono().FontSize(12.5).LineHeight(19).Color(m.muted2())
+					vui.Text(card.Command).Mono().FontSize(12.5).LineHeight(19).Grow(1)
+				})
+			})
+		}
+		if card.Cwd != "" {
+			// .cmd-meta: 11px mono, 5px 12px, a hairline under the directory.
+			vui.Column().FillWidth().Children(func() {
+				vui.Row().FillWidth().PadSides(5, 12, 5, 12).Children(func() {
+					vui.Text(card.Cwd).Mono().FontSize(11).LineHeight(13).Color(m.muted2()).Ellipsis()
+				})
+				vui.Row().FillWidth().Height(1).Background(m.borderSoft())
+			})
+		}
+		if card.Reason != "" {
+			vui.Text(card.Reason).FontSize(12.5).Color(t.MutedForeground)
 		}
 		if card.GrantRoot != "" {
 			vui.Text("授权范围：" + card.GrantRoot).Muted()
@@ -105,16 +126,16 @@ func (m *Model) approvalCardView(card app.ApprovalCard) {
 		case app.ApprovalUserInput:
 			m.userInputForm(card)
 		case app.ApprovalElicitation:
-			vui.Row().Gap(6).Children(func() {
-				if vui.Button("拒绝").Small().Clicked() {
+			vui.Row().Gap(8).PadTop(4).Children(func() {
+				if approvalButton("拒绝").Clicked() {
 					_ = m.S.RespondElicitation(m.Context(), card.Request.ID, "decline")
 				}
-				if vui.Button("取消").Small().Clicked() {
+				if approvalButton("取消").Clicked() {
 					_ = m.S.RespondElicitation(m.Context(), card.Request.ID, "cancel")
 				}
 			})
 		default:
-			if vui.Button("拒绝").Small().Clicked() {
+			if approvalButton("拒绝").Clicked() {
 				_ = m.S.RejectUnknown(m.Context(), card.Request.ID)
 			}
 		}
@@ -127,39 +148,55 @@ func (m *Model) approvalCardView(card app.ApprovalCard) {
 	}
 }
 
+// approvalButton is the Web UI's .approval-actions .btn: 12.5px, 6px 11px,
+// 33px tall, 9px radius.
+func approvalButton(label string) vui.Box {
+	return vui.Button(label).Small().FontSize(12.5).Height(33).Radius(9).PadSides(6, 11, 6, 11)
+}
+
+// approvalDangerButton is .btn.danger: a red-ink button on a pale red fill in
+// the light theme, a translucent red on the dark one.
+func (m *Model) approvalDangerButton(label string) vui.Box {
+	btn := approvalButton(label).DangerOutline()
+	if m.Dark() {
+		return btn.Color(gfx.RGB24(0xfca5a5)).Border(1, gfx.RGBA(248, 113, 113, 0.45)).
+			Background(gfx.RGBA(248, 113, 113, 0.13))
+	}
+	return btn.Color(gfx.RGB24(0xb91c1c)).Border(1, gfx.RGB24(0xfca5a5)).Background(gfx.RGB24(0xfef2f2))
+}
+
 func (m *Model) approvalDecisionButtons(card app.ApprovalCard) {
-	vui.Row().Gap(6).Children(func() {
-		if vui.Button("允许一次").Small().Primary().Clicked() {
+	// .approval-actions: gap 8, 10px above the row (6 of card gap + 4 pad).
+	vui.Row().Gap(8).PadTop(4).Children(func() {
+		if approvalButton("允许一次").Primary().Clicked() {
 			_ = m.S.Approve(m.Context(), card.Request.ID, "accept")
 		}
-		if vui.Button("本会话都允许").Small().Clicked() {
+		if approvalButton("本会话都允许").Clicked() {
 			_ = m.S.Approve(m.Context(), card.Request.ID, "session")
 		}
 		if card.HasAmendment {
-			if vui.Button("始终允许此命令").Small().Clicked() {
+			if approvalButton("始终允许此命令").Clicked() {
 				_ = m.S.Approve(m.Context(), card.Request.ID, "amend")
 			}
 		}
-	})
-	vui.Row().Gap(6).Children(func() {
-		if vui.Button("拒绝").Small().Clicked() {
+		if m.approvalDangerButton("拒绝").Clicked() {
 			_ = m.S.Approve(m.Context(), card.Request.ID, "decline")
 		}
-		if vui.Button("取消本回合").Small().Clicked() {
+		if approvalButton("取消本回合").Clicked() {
 			_ = m.S.Approve(m.Context(), card.Request.ID, "cancel")
 		}
 	})
 }
 
 func (m *Model) permissionButtons(card app.ApprovalCard) {
-	vui.Row().Gap(6).Children(func() {
-		if vui.Button("仅本回合允许").Small().Primary().Clicked() {
+	vui.Row().Gap(8).PadTop(4).Children(func() {
+		if approvalButton("仅本回合允许").Primary().Clicked() {
 			_ = m.S.RespondPermission(m.Context(), card.Request.ID, "turn")
 		}
-		if vui.Button("本会话允许").Small().Clicked() {
+		if approvalButton("本会话允许").Clicked() {
 			_ = m.S.RespondPermission(m.Context(), card.Request.ID, "session")
 		}
-		if vui.Button("拒绝").Small().Clicked() {
+		if m.approvalDangerButton("拒绝").Clicked() {
 			_ = m.S.RespondPermission(m.Context(), card.Request.ID, "deny")
 		}
 	})
@@ -205,11 +242,11 @@ func (m *Model) userInputForm(card app.ApprovalCard) {
 			}
 		})
 	}
-	vui.Row().Gap(6).Children(func() {
-		if vui.Button("提交").Small().Primary().Clicked() {
+	vui.Row().Gap(8).PadTop(4).Children(func() {
+		if approvalButton("提交").Primary().Clicked() {
 			_ = m.S.SubmitUserInput(m.Context(), card.Request.ID, answers)
 		}
-		if vui.Button("跳过").Small().Clicked() {
+		if approvalButton("跳过").Clicked() {
 			_ = m.S.SkipUserInput(m.Context(), card.Request.ID)
 		}
 	})

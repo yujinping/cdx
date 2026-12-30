@@ -14,7 +14,7 @@ func waitBranchPicker(t *testing.T, a *App, branch string) {
 	waitFor(t, a, 10*time.Second, "分支 "+branch, func(s vapp.Snapshot) bool {
 		g := a.State.Git.Branches
 		return g != nil && g.Repo && g.Branch == branch &&
-			len(buttonsByLabel(s, "分支："+branch)) > 0
+			len(buttonsByLabel(s, branch)) > 0
 	})
 }
 
@@ -27,7 +27,7 @@ func TestGIT01(t *testing.T) {
 
 		// 新会话前：分支下拉显示当前分支 main，菜单里能选 feature。
 		waitBranchPicker(t, a, "main")
-		clickLabel(t, a, "分支：main")
+		clickLabel(t, a, "main")
 		waitFor(t, a, 5*time.Second, "分支菜单", func(s vapp.Snapshot) bool {
 			labels := menuLabels(s)
 			return hasLabel(labels, "main") && hasLabel(labels, "feature")
@@ -42,8 +42,8 @@ func TestGIT01(t *testing.T) {
 		sendMessage(t, a, "通知")
 		waitIdle(t, a, 15*time.Second)
 		waitFor(t, a, 5*time.Second, "分支只读", func(s vapp.Snapshot) bool {
-			return a.State.CurrentID != "" && painted(s, "分支：main") &&
-				len(buttonsByLabel(s, "分支：main")) == 0
+			return a.State.CurrentID != "" && painted(s, "main") &&
+				len(buttonsByLabel(s, "main")) == 0
 		})
 	})
 }
@@ -61,7 +61,7 @@ func TestGIT02(t *testing.T) {
 		}()
 
 		waitBranchPicker(t, a, "main")
-		clickLabel(t, a, "分支：main")
+		clickLabel(t, a, "main")
 		waitFor(t, a, 5*time.Second, "分支菜单", func(s vapp.Snapshot) bool {
 			return hasLabel(menuLabels(s), "feature")
 		})
@@ -74,8 +74,8 @@ func TestGIT02(t *testing.T) {
 		sendMessage(t, a, "通知")
 		waitIdle(t, a, 15*time.Second)
 		waitFor(t, a, 5*time.Second, "分支只读 feature", func(s vapp.Snapshot) bool {
-			return a.State.CurrentID != "" && painted(s, "分支：feature") &&
-				len(buttonsByLabel(s, "分支：feature")) == 0
+			return a.State.CurrentID != "" && painted(s, "feature") &&
+				len(buttonsByLabel(s, "feature")) == 0
 		})
 	})
 }
