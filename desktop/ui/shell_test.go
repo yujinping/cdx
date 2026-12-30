@@ -58,6 +58,17 @@ func hasTextContaining(s vapp.Snapshot, want string) bool {
 	return false
 }
 
+// hasTextWrapped matches a run of text the layout broke into per-line labels.
+func hasTextWrapped(s vapp.Snapshot, want string) bool {
+	strip := func(v string) string { return strings.Join(strings.Fields(v), "") }
+	want = strip(want)
+	var all strings.Builder
+	for _, l := range s.Labels {
+		all.WriteString(strip(l.Value))
+	}
+	return strings.Contains(all.String(), want)
+}
+
 func hasHit(s vapp.Snapshot, label string) bool {
 	for _, h := range s.Hits {
 		if h.Label == label && !h.Container {

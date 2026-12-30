@@ -8,6 +8,7 @@ import (
 	"time"
 
 	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/imagepreview"
@@ -114,10 +115,26 @@ func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalCon
 	return m
 }
 
+// The Web UI's scrollbars: a 12px track, an inset of 4 leaving a 4px thumb
+// (public/style.css ::-webkit-scrollbar). Every scroll area that declares
+// scrollbars shares this geometry. Viva paints a bar over the scroll area's
+// right edge rather than taking its width out of the layout, so each scroll
+// area leaves scrollbarGutter free on the right: the content ends where the
+// track begins, as it does beside the Web UI's classic scrollbar.
+const (
+	scrollbarSize   = 12
+	scrollbarGutter = scrollbarSize
+)
+
 // PageConfig is the Viva page this model draws: the view function and the
 // theme it paints with.
 func (m *Model) PageConfig() vui.PageConfig {
-	return vui.PageConfig{View: m.page, Theme: &m.theme}
+	return vui.PageConfig{
+		View:          m.page,
+		Theme:         &m.theme,
+		ScrollbarSize: scrollbarSize,
+		BarStyle:      components.ScrollBarStyle{Inset: 4},
+	}
 }
 
 // Start subscribes to /api/events for the lifetime of ctx, loads the first

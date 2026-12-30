@@ -214,7 +214,7 @@ func (m *Model) fileTreeView() {
 			if r.Loading {
 				vui.Text("加载中…").Small().Muted()
 			}
-		}).Label("文件树").Grow(1)
+		}).Label("文件树").Grow(1).PadRight(scrollbarGutter).AlwaysScrollbars()
 
 		if idx, ok := tree.Toggled(); ok && idx >= 0 && idx < len(rows) {
 			r := rows[idx]
@@ -353,7 +353,7 @@ func (m *Model) changesView() {
 					}
 				})
 			}
-		})
+		}).PadRight(scrollbarGutter).AlwaysScrollbars()
 		vui.Row().FillWidth().Height(1).Background(t.Border)
 		vui.Row().FillWidth().PadSides(8, 12, 8, 12).Children(func() {
 			vui.Text("点击文件查看改动").FontSize(11).Color(t.MutedForeground)
@@ -547,7 +547,7 @@ func (m *Model) markdownFileView(v *app.FileViewState) {
 				m.draft = m.S.Draft()
 			}
 		})
-	})
+	}).PadRight(scrollbarGutter).AlwaysScrollbars()
 }
 
 // sourceFileView renders a text file with line numbers, lightweight syntax
@@ -655,7 +655,7 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 	// aligned and lets textview own selection across the whole file.
 	vui.Scroll().FillWidth().Grow(1).Children(func() {
 		m.panel.tv.Declare(spec).FillWidth()
-	})
+	}).PadRight(scrollbarGutter).AlwaysScrollbars()
 }
 
 func stripLineNumbers(text string, prefix int) string {

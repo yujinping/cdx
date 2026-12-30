@@ -103,7 +103,7 @@ func (m *Model) paletteModal() {
 						}
 					}
 				})
-			})
+			}).PadRight(scrollbarGutter).AlwaysScrollbars()
 		})
 	})
 }

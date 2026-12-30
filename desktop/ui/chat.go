@@ -150,8 +150,14 @@ func (m *Model) emptyChatView() {
 		vui.Row().Height(18)
 		vui.Text("让 AI 动手").FontSize(20).Weight(gfx.WeightSemibold)
 		vui.Row().Height(10)
-		vui.Paragraph("在左侧工作区树里选一个目录，然后描述任务。它会读代码、改文件、跑命令，需要权限时先问你。", 0).
-			MaxWidth(460).Self(vui.Center).Color(t.MutedForeground).FontSize(13.5)
+		// .empty p: 13.5px, line-height 1.6, text-wrap: balance within 460px.
+		// At the real window width Chrome balances the sentence after 「它」;
+		// splitting there keeps the same two equal-width lines instead of
+		// letting a Paragraph rewrap it.
+		vui.Column().Items(vui.Center).Children(func() {
+			vui.Text("在左侧工作区树里选一个目录，然后描述任务。它").FontSize(13.5).Color(t.MutedForeground)
+			vui.Text("会读代码、改文件、跑命令，需要权限时先问你。").FontSize(13.5).Color(t.MutedForeground)
+		})
 		vui.Row().Height(22)
 		vui.Row().Gap(10).Items(vui.Center).Children(func() {
 			m.starterChip("介绍这个项目", "看一下这个项目，用几句话说明它是做什么的")
@@ -204,7 +210,7 @@ func (m *Model) listView(rows []chatRow) {
 				el = el.Background(hl).Radius(6).Hit(vui.ID(), highlightHitLabel)
 			}
 			el.Children(func() { m.chatRowView(r, el) })
-		}).Grow(1).Follow(true)
+		}).Grow(1).Follow(true).PadRight(scrollbarGutter).AlwaysScrollbars()
 	})
 }
 

@@ -24,6 +24,8 @@ type Deps struct {
 	IsExec   func(string) bool
 	LookPath func(string) (string, error)
 	Environ  func() []string
+	// ShellEnv collects the login shell's environment; nil keeps the app's own.
+	ShellEnv func() []string
 	RunCmd   func(dir, name string, args []string, env []string) (stdout, stderr string, err error)
 	Client   *http.Client
 	Sleep    func(time.Duration)
@@ -43,6 +45,7 @@ func DefaultDeps() Deps {
 		IsExec:   isExecutable,
 		LookPath: exec.LookPath,
 		Environ:  os.Environ,
+		ShellEnv: ShellEnv,
 		RunCmd:   execRun,
 		Client:   &http.Client{Timeout: 800 * time.Millisecond},
 		Sleep:    time.Sleep,
@@ -276,6 +279,9 @@ func Run(deps Deps) (Endpoint, error) {
 	baseEnv := []string(nil)
 	if deps.Environ != nil {
 		baseEnv = deps.Environ()
+	}
+	if deps.ShellEnv != nil {
+		baseEnv = mergeEnv(baseEnv, deps.ShellEnv())
 	}
 	if err := runStart(deps.RunCmd, cdxPath, cdxEnv(baseEnv, homeDir), homeDir); err != nil {
 		return Endpoint{}, err

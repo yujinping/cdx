@@ -113,14 +113,23 @@ func underlineTab[T comparable](value *T, tab T, label string) vui.Box {
 // optional leading icon, the label, then the chevron. The label stays the
 // button's accessible name so hit tests still address the control.
 func pickerButton(label string, icon gfx.Icon) vui.Box {
+	return pickerButtonColored(label, icon, gfx.Color{})
+}
+
+// pickerButtonColored is pickerButton with an explicit ink colour (the Web
+// UI's .dd.danger .dd-trigger); a zero colour keeps the muted default.
+func pickerButtonColored(label string, icon gfx.Icon, fg gfx.Color) vui.Box {
 	t := vui.PageTheme()
+	if fg == (gfx.Color{}) {
+		fg = t.MutedForeground
+	}
 	btn := vui.Button(label).Ghost().Height(28).PadLeft(8).PadRight(6).Gap(4)
 	btn.Children(func() {
 		if icon.HasContent() {
-			vui.Icon(icon).Width(14).Height(14).Color(t.MutedForeground)
+			vui.Icon(icon).Width(14).Height(14).Color(fg)
 		}
-		vui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(t.MutedForeground).Ellipsis()
-		vui.Icon(ChevronDown).Width(12).Height(12).Color(t.MutedForeground)
+		vui.Text(label).FontSize(13).Weight(gfx.WeightMedium).Color(fg).Ellipsis()
+		vui.Icon(ChevronDown).Width(12).Height(12).Color(fg)
 	})
 	return btn
 }

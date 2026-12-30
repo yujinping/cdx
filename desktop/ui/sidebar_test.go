@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 
 	"github.com/yujinping/cdx/api"
@@ -130,6 +134,129 @@ func TestSidebarWorkspaceTree(t *testing.T) {
 	}
 }
 
+// The default tree follows the compressed Web forest: synthetic branch nodes,
+// current ancestors expanded, child indentation, and fold state on click.
+func TestSidebarRendersCompressedWorkspaceTree(t *testing.T) {
+	m, _ := newTestModel(t)
+	cwd := "/Users/edy/workspace/yujinping.top/cdx"
+	m.S.WorkDir = cwd
+	m.S.Workspaces = []api.WorkspaceView{
+		{Path: cwd, Exists: true},
+		{Path: "/Users/edy/workspace/yujinping.top/dsh-auth", Exists: true},
+		// A second unrelated branch keeps yujinping.top as a synthetic folder;
+		// with only one branch the Web forest flattens the single top folder.
+		{Path: "/Users/edy/workspace/nanguang-projects/other", Exists: true},
+	}
+	m.S.Threads = []app.ThreadRow{
+		{ID: "t1", Name: "当前会话", Cwd: cwd, UpdatedAt: 3},
+		{ID: "t2", Name: "另一会话", Cwd: "/Users/edy/workspace/yujinping.top/dsh-auth", UpdatedAt: 2},
+	}
+	d := openDriver(t, m)
+	snap := d.Snapshot()
+	// A list row's own hit spans the full width; the clickable header button
+	// inside carries the indent.
+	parent, okParent := innermostHitByLabel(snap, "工作区 yujinping.top")
+	child, okChild := innermostHitByLabel(snap, "工作区 cdx")
+	if !okParent || !okChild {
+		t.Fatalf("synthetic tree rows missing: %v", labelValues(snap))
+	}
+	if child.Bounds.X <= parent.Bounds.X {
+		t.Fatalf("child workspace is not indented: parent X=%v child X=%v", parent.Bounds.X, child.Bounds.X)
+	}
+	if !hasText(snap, "当前会话") || hasText(snap, "另一会话") {
+		t.Fatalf("current branch should expand only the current workspace: %v", labelValues(snap))
+	}
+
+	clickHit(t, d, "工作区 yujinping.top")
+	if hasHit(d.Snapshot(), "工作区 cdx") {
+		t.Fatal("clicking a synthetic directory did not collapse its subtree")
+	}
+}
+
+// A pinned workspace shows the pin before its name and trades the count for
+// ellipsis then plus on hover, matching the Web row order.
+func TestSidebarWorkspaceRowVisualOrder(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work/cdx"
+	m.S.Workspaces = []api.WorkspaceView{{Path: "/work/cdx", Exists: true, Pinned: true}}
+	d := openDriver(t, m)
+	hoverHit(t, d, "工作区 cdx")
+	snap := d.Snapshot()
+	pin, ok := hitByLabel(snap, "已置顶：cdx")
+	if !ok {
+		t.Fatalf("pin hit is missing: %v", snap.Hits)
+	}
+	var name *gfx.Rect
+	for i := range snap.Labels {
+		if snap.Labels[i].Value == "cdx" {
+			name = &snap.Labels[i].Bounds
+			break
+		}
+	}
+	if name == nil || pin.Bounds.X+pin.Bounds.Width > name.X+1 {
+		t.Fatalf("pin is not before the workspace name: pin=%+v name=%v", pin.Bounds, name)
+	}
+	menu, okMenu := hitByLabel(snap, "工作区操作：cdx")
+	plus, okPlus := hitByLabel(snap, "在此新建会话：cdx")
+	if !okMenu || !okPlus || menu.Bounds.X >= plus.Bounds.X {
+		t.Fatalf("hover actions are not ordered menu then plus: menu=%+v plus=%+v", menu.Bounds, plus.Bounds)
+	}
+}
+
+// At rest the Web UI hides .ws-acts and .row-menu (display:none), so the
+// workspace count and the conversation timestamp sit against the row's right
+// edge and a long title ellipsizes instead of pushing the timestamp away.
+func TestSidebarRestActionsDoNotShiftMeta(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.Now = func() time.Time { return time.Unix(200, 0) }
+	cwd := "/work/a"
+	m.S.WorkDir = cwd
+	m.S.Workspaces = []api.WorkspaceView{{Path: cwd, Exists: true}}
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Name: "一个很长很长很长很长很长很长很长很长很长很长的会话标题", Cwd: cwd, UpdatedAt: 195}}
+	d := openDriver(t, m)
+	snap := d.Snapshot()
+	edge := m.sideWidth()
+	var when *gfx.Rect
+	for i := range snap.Labels {
+		if snap.Labels[i].Value == "刚刚" {
+			when = &snap.Labels[i].Bounds
+			break
+		}
+	}
+	if when == nil {
+		t.Fatalf("thread timestamp is missing: %v", labelValues(snap))
+	}
+	if when.X+when.Width < edge-24 {
+		t.Fatalf("timestamp is not flush with the row's right edge: when=%+v edge=%v", *when, edge)
+	}
+	var count *gfx.Rect
+	for i := range snap.Labels {
+		if snap.Labels[i].Value == "1" && snap.Labels[i].Bounds.X > edge-40 {
+			count = &snap.Labels[i].Bounds
+			break
+		}
+	}
+	if count == nil {
+		t.Fatalf("workspace count is not flush with the row's right edge: %v", labelValues(snap))
+	}
+	var title *gfx.Rect
+	for i := range snap.Labels {
+		if strings.HasPrefix(snap.Labels[i].Value, "一个很长") {
+			title = &snap.Labels[i].Bounds
+			if !strings.HasSuffix(snap.Labels[i].Value, "…") {
+				t.Fatalf("long title is not ellipsized: %q", snap.Labels[i].Value)
+			}
+			break
+		}
+	}
+	if title == nil {
+		t.Fatalf("thread title is missing: %v", labelValues(snap))
+	}
+	if title.X+title.Width > when.X {
+		t.Fatalf("long title is not clipped before the timestamp: title=%+v when=%+v", *title, *when)
+	}
+}
+
 // TestSidebarWorkspaceMenu: pin, copy path, reveal and remove.
 func TestSidebarWorkspaceMenu(t *testing.T) {
 	m, f := newTestModel(t)
@@ -141,7 +268,11 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
 	snap := d.Snapshot()
-	for _, want := range []string{"置顶", "复制绝对路径", "在文件管理器中显示", "从列表移除"} {
+	revealLabel := "在文件管理器中显示"
+	if runtime.GOOS == "darwin" {
+		revealLabel = "在 Finder 中显示"
+	}
+	for _, want := range []string{"置顶", "复制绝对路径", revealLabel, "从列表移除"} {
 		if !hasHit(snap, want) {
 			t.Fatalf("workspace menu is missing %q: %v", want, snap.Hits)
 		}
@@ -164,7 +295,7 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	f.RevealFn = func(_ context.Context, path string) error { revealed = path; return nil }
 	hoverHit(t, d, "工作区 a")
 	clickHit(t, d, "工作区操作：a")
-	clickHit(t, d, "在文件管理器中显示")
+	clickHit(t, d, revealLabel)
 	if revealed != "/work/a" {
 		t.Fatalf("revealed %q, want /work/a", revealed)
 	}
@@ -188,8 +319,8 @@ func TestSidebarWorkspaceMenu(t *testing.T) {
 	}
 }
 
-// TestSidebarAddWorkspaceModal: browse directories through /api/fs, pick one,
-// or paste a path.
+// TestSidebarAddWorkspaceModal: the Web-compatible 660px directory picker has
+// path jump, shortcuts, a scrollable list, and confirms the browsed directory.
 func TestSidebarAddWorkspaceModal(t *testing.T) {
 	m, f := newTestModel(t)
 	m.S.WorkDir = "/work"
@@ -199,11 +330,19 @@ func TestSidebarAddWorkspaceModal(t *testing.T) {
 		}
 		switch dir {
 		case "/work":
-			return api.FSResponse{OK: true, Path: "/work", Parent: "/", Dirs: []api.DirEntry{
-				{Name: "proj", Path: "/work/proj", Type: "dir"},
+			dirs := make([]api.DirEntry, 0, 32)
+			dirs = append(dirs, api.DirEntry{Name: "proj", Path: "/work/proj", Type: "dir"})
+			for i := 0; i < 31; i++ {
+				name := fmt.Sprintf("d%d", i)
+				dirs = append(dirs, api.DirEntry{Name: name, Path: "/work/" + name, Type: "dir", Hidden: i == 30})
+			}
+			return api.FSResponse{OK: true, Path: "/work", Parent: "/", Home: "/Users/edy", Root: "/", Dirs: dirs}, nil
+		case "/tmp/direct":
+			return api.FSResponse{OK: true, Path: "/tmp/direct", Parent: "/tmp", Home: "/Users/edy", Root: "/", Dirs: []api.DirEntry{
+				{Name: "nested", Path: "/tmp/direct/nested", Type: "dir"},
 			}}, nil
 		case "/work/proj":
-			return api.FSResponse{OK: true, Path: "/work/proj", Parent: "/work"}, nil
+			return api.FSResponse{OK: true, Path: "/work/proj", Parent: "/work", Home: "/Users/edy", Root: "/"}, nil
 		}
 		return api.FSResponse{}, errors.New("no such dir")
 	}
@@ -214,17 +353,26 @@ func TestSidebarAddWorkspaceModal(t *testing.T) {
 
 	clickHit(t, d, "添加目录")
 	snap := d.Snapshot()
-	if !hasText(snap, "添加工作区") {
+	if !hasText(snap, "选择工作目录") {
 		t.Fatalf("add-workspace modal title is missing: %v", snap.Labels)
+	}
+	for _, label := range []string{"工作目录路径", "跳转", "主目录", "桌面", "文档", "下载", "根目录", "取消", "确认"} {
+		if !hasHit(snap, label) && !hasText(snap, label) {
+			t.Fatalf("directory picker is missing %q: %v", label, labelValues(snap))
+		}
 	}
 	if !hasHit(snap, "proj") {
 		t.Fatalf("directory listing is missing proj: %v", snap.Hits)
+	}
+	list, ok := hitByLabel(snap, "工作目录列表")
+	if !ok || list.Bounds.Width < 560 || list.Bounds.Height < 120 || list.Bounds.Height > 520 {
+		t.Fatalf("directory list is not a bounded scroll region: %+v", list.Bounds)
 	}
 	clickHit(t, d, "proj")
 	if m.sidebar.addDir != "/work/proj" {
 		t.Fatalf("browsed dir = %q, want /work/proj", m.sidebar.addDir)
 	}
-	clickHit(t, d, "添加当前目录")
+	clickHit(t, d, "确认")
 	if len(f.WsOpCalls) != 1 || f.WsOpCalls[0] != "add|/work/proj" {
 		t.Fatalf("WsOpCalls = %v, want add|/work/proj", f.WsOpCalls)
 	}
@@ -235,13 +383,16 @@ func TestSidebarAddWorkspaceModal(t *testing.T) {
 		t.Fatalf("the added workspace is not in the tree: %v", d.Snapshot().Hits)
 	}
 
-	// Typed path.
 	clickHit(t, d, "添加目录")
-	clickHit(t, d, "工作区路径")
+	clickHit(t, d, "工作目录路径")
 	if err := d.Type("/tmp/direct"); err != nil {
 		t.Fatal(err)
 	}
-	clickHit(t, d, "添加")
+	clickHit(t, d, "跳转")
+	if m.sidebar.addDir != "/tmp/direct" {
+		t.Fatalf("path jump browsed %q, want /tmp/direct", m.sidebar.addDir)
+	}
+	clickHit(t, d, "确认")
 	if len(f.WsOpCalls) != 2 || f.WsOpCalls[1] != "add|/tmp/direct" {
 		t.Fatalf("WsOpCalls = %v, want add|/tmp/direct", f.WsOpCalls)
 	}
@@ -303,19 +454,44 @@ func TestSidebarSearch(t *testing.T) {
 	}
 }
 
-// TestSidebarViewMenu: sort, archived filter and refresh, with the checked
-// state following the current settings.
+// TestSidebarViewMenu: all five Web groups and their order/state.
 func TestSidebarViewMenu(t *testing.T) {
 	m, f := newTestModel(t)
 	d := openDriver(t, m)
 
 	clickHit(t, d, "视图选项")
 	snap := d.Snapshot()
-	for _, want := range []string{"最近更新", "按名称", "隐藏已归档", "仅显示已归档", "刷新会话"} {
+	for _, want := range []string{"显示方式", "按工作区", "按工作区树", "关注", "每个工作区会话上限", "启用上限", "排序方式", "最近更新", "按名称", "筛选会话", "隐藏已归档", "仅显示已归档", "刷新会话"} {
 		if !hasHit(snap, want) {
-			t.Fatalf("the view menu is missing %q: %v", want, snap.Hits)
+			if !hasText(snap, want) {
+				t.Fatalf("the view menu is missing %q: %v", want, labelValues(snap))
+			}
 		}
 	}
+	order := []string{"按工作区", "按工作区树", "关注", "启用上限", "最近更新", "按名称", "隐藏已归档", "仅显示已归档", "刷新会话"}
+	lastY := float32(-1)
+	for _, label := range order {
+		hit, ok := hitByLabel(snap, label)
+		if !ok || (lastY >= 0 && hit.Bounds.Y <= lastY) {
+			t.Fatalf("view menu order is wrong at %q: %v", label, snap.Hits)
+		}
+		lastY = hit.Bounds.Y
+	}
+	clickHit(t, d, "启用上限")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"5 条", "10 条", "15 条", "20 条", "关闭上限"} {
+		if !hasHit(d.Snapshot(), want) {
+			t.Fatalf("session-limit submenu is missing %q", want)
+		}
+	}
+	clickHit(t, d, "15 条")
+	if !m.Local.SessionLimitEnabled || m.Local.SessionLimitCount != 15 {
+		t.Fatalf("session limit = %+v", m.Local)
+	}
+
+	clickHit(t, d, "视图选项")
 	clickHit(t, d, "按名称")
 	if m.S.SortMode != "title" || m.Local.SortMode != "title" {
 		t.Fatalf("sort mode = %q / local %q, want title", m.S.SortMode, m.Local.SortMode)
@@ -336,6 +512,37 @@ func TestSidebarViewMenu(t *testing.T) {
 	clickHit(t, d, "刷新会话")
 	if len(f.ThreadsCalls) <= before {
 		t.Fatal("刷新会话 did not reload the thread list")
+	}
+}
+
+// Attention mode replaces workspace rows with the Web priority groups and
+// keeps the header actions available.
+func TestSidebarAttentionViewAndFlatSwitch(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work/a"
+	m.S.Threads = []app.ThreadRow{
+		{ID: "wait", Name: "等你", Cwd: "/work/a", Awaiting: true},
+		{ID: "run", Name: "运行", Cwd: "/work/a", Running: true},
+		{ID: "unread", Name: "未看", Cwd: "/work/a", Unread: true},
+	}
+	m.S.ViewMode = app.ViewModeAttention
+	d := openDriver(t, m)
+	snap := d.Snapshot()
+	for _, want := range []string{"等你处理", "运行中", "刚完成未看", "等你", "运行", "未看"} {
+		if !hasText(snap, want) {
+			t.Fatalf("attention view is missing %q: %v", want, labelValues(snap))
+		}
+	}
+	if hasHit(snap, "工作区 a") {
+		t.Fatal("attention view must not render workspace rows")
+	}
+	clickHit(t, d, "视图选项")
+	clickHit(t, d, "按工作区")
+	if m.S.ViewMode != app.ViewModeWorkspace || m.Local.ViewMode != app.ViewModeWorkspace {
+		t.Fatalf("view mode = %q / %q", m.S.ViewMode, m.Local.ViewMode)
+	}
+	if !hasHit(d.Snapshot(), "工作区 a") {
+		t.Fatal("flat workspace view did not return workspace rows")
 	}
 }
 
@@ -668,4 +875,20 @@ func TestSidebarExportRequest(t *testing.T) {
 	if !strings.Contains(string(b), "# 导出测试") {
 		t.Fatalf("exported markdown = %q", string(b))
 	}
+}
+
+// innermostHitByLabel picks the narrowest matching hit: when a List row and
+// the button inside it share a name, the button's bounds are the indented one.
+func innermostHitByLabel(s vapp.Snapshot, label string) (gfx.Hit, bool) {
+	var best gfx.Hit
+	found := false
+	for _, h := range s.Hits {
+		if h.Label != label || h.Container {
+			continue
+		}
+		if !found || h.Bounds.Width < best.Bounds.Width {
+			best, found = h, true
+		}
+	}
+	return best, found
 }

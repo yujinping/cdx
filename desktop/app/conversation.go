@@ -374,7 +374,9 @@ func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 	// Preserve runtime metadata on the row (or insert it if missing).
 	row := detail.Thread
 	row.Cwd = firstNonEmpty(row.Cwd, s.WorkDir)
+	wasUnread := false
 	if existing := s.ThreadByID(id); existing != nil {
+		wasUnread = existing.Unread
 		merged := MergeThreadRecord(*existing, row)
 		merged.Running = conv.Running
 		merged.Awaiting = conv.Awaiting
@@ -385,10 +387,27 @@ func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 		row.Awaiting = conv.Awaiting
 		s.Threads = append([]ThreadRow{row}, s.Threads...)
 	}
+	if wasUnread {
+		s.AttentionReadQueue = EnqueueAttentionRead(s.AttentionReadQueue, id, s.attentionReadLimit())
+	}
 	s.applyResumePermission(detail)
 	s.refreshCounts()
 	s.applyUsage(id, data.usage)
 	return true
+}
+
+func (s *State) attentionReadLimit() int {
+	if !s.SettingsLoaded {
+		return 3
+	}
+	limit := s.Settings.AttentionReadLimit
+	if limit < 0 {
+		return 0
+	}
+	if limit > 9 {
+		return 9
+	}
+	return limit
 }
 
 func (s *State) setOpenError(seq int, err error, id string) {

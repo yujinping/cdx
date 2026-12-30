@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -98,11 +99,17 @@ func TestSettingsModalGeneralToggles(t *testing.T) {
 	}
 	for _, want := range []string{
 		"会话区收起过程", "短指令不更改会话标题", "回合完成后弹出桌面通知",
-		"隐藏 .gitignore 忽略的文件", "右侧栏显示「变更」", "显示花费",
+		"隐藏 .gitignore 忽略的文件", "右侧栏显示「变更」",
 	} {
 		if !hasHit(snap, want) {
 			t.Errorf("settings modal is missing switch %q", want)
 		}
+	}
+	if hasHit(snap, "显示花费") {
+		t.Fatal("显示花费 switch must not be rendered")
+	}
+	if !hasTextContaining(snap, "默认开启，整个工作区生效") {
+		t.Fatalf("gitignore description should match Web's 默认开启 copy: %v", labelValues(snap))
 	}
 
 	// Server-side switch goes through POST /api/settings.
@@ -112,12 +119,6 @@ func TestSettingsModalGeneralToggles(t *testing.T) {
 	}
 	if v, _ := savedField(f.SaveSetCalls, "gitIgnoreFilter"); v != false {
 		t.Fatalf("gitIgnoreFilter = %v, want false", v)
-	}
-
-	// Local switch is written to the desktop config only.
-	clickHit(t, d, "显示花费")
-	if !m.Local.ShowCost || !m.S.Usage.ShowCost {
-		t.Fatal("显示花费 did not persist to the local config")
 	}
 
 	clickHit(t, d, "完成")
@@ -208,13 +209,123 @@ func TestSettingsOptimizeTabLoadsCostAndApplies(t *testing.T) {
 		t.Fatalf("重新检查 called /api/cost %d times, want 1 more", costCalls-before)
 	}
 
-	// The cache-break guard is a local preference.
+	// The cache-break guard is a local preference in the fixed action bar.
 	if !m.Local.CacheBreakWarn {
 		t.Fatal("cache break warning should default to on")
 	}
 	clickHit(t, d, "缓存破坏提醒")
 	if m.Local.CacheBreakWarn {
 		t.Fatal("缓存破坏提醒 did not toggle the local preference")
+	}
+}
+
+// TestSettingsOptimizeTabMatchesWeb: the optimize pane mirrors the Web UI's
+// #pane-cost — a subtitle, section headings, three-column rows with status
+// pills and an accent recommendation, the pricing note and the footer action
+// bar — and has no 完成 button.
+func TestSettingsOptimizeTabMatchesWeb(t *testing.T) {
+	m, f := newTestModel(t)
+	defaultSettingsFake(f)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.CostFn = func(context.Context) (api.CostResponse, error) {
+		return api.CostResponse{
+			OK: true, Provider: "aliyun-bailian", Model: "deepseek-v4.1-flash-1214",
+			ConfigPath: home + "/.codex/config.toml", BackupsDir: home + "/.codex-web/backups",
+			Items: []api.CostConfigItem{
+				{
+					Key: "tool_output_token_limit", Label: "单次工具输出上限",
+					Current: json.RawMessage(`10000`), Recommended: json.RawMessage(`10000`), Unit: "tokens",
+					Why:    "cat 大文件、跑测试、git diff 的输出只存一份；不设上限时历史每轮都会重发。",
+					Status: "ok", Editable: true,
+				},
+				{
+					Key: "project_doc_max_bytes", Label: "AGENTS.md 注入上限",
+					Current: json.RawMessage(`32768`), Recommended: json.RawMessage(`16384`), Unit: "bytes",
+					Why:    "避免项目说明文件反复进入每一轮请求。",
+					Status: "different", Editable: true, Apply: true,
+				},
+				{
+					Key: "model_context_window", Label: "模型上下文窗口",
+					Current: json.RawMessage(`1000000`), Why: "按模型实际值设置；cdx 不会替你改这一项。",
+					Status: "info",
+				},
+			},
+			Pricing: api.CostPricing{
+				Currency: "CNY", Timezone: "Asia/Shanghai", PeakStart: 8, PeakEnd: 22,
+				Source: "built-in", File: home + "/.codex-web/pricing.json",
+			},
+		}, nil
+	}
+	d := openDriver(t, m)
+	clickHit(t, d, "设置")
+	clickRole(t, d, gfx.RoleTab, "优化")
+	snap := d.Snapshot()
+
+	for _, want := range []string{
+		"aliyun-bailian · deepseek-v4.1-flash-1214 · ~/.codex/config.toml",
+		"配置体检", "价格与写入",
+		"单次工具输出上限", "tool_output_token_limit", "已符合",
+		"10.0k tokens", "→ 10.0k tokens",
+		"AGENTS.md 注入上限", "与建议不同", "32.8k bytes", "→ 16.4k bytes",
+		"模型上下文窗口", "只读", "1.0M",
+		"价格：内置 · CNY/百万 tokens · 忙时 8:00–22:00 · Asia/Shanghai",
+		"~/.codex-web/pricing.json", "~/.codex-web/backups",
+		"为避免当前会话缓存失效，应用后不热加载，新会话生效。",
+		"缓存破坏提醒", "重新检查", "应用选中项（1）",
+	} {
+		if !hasTextContaining(snap, want) {
+			t.Errorf("optimize tab is missing %q", want)
+		}
+	}
+	for _, old := range []string{"当前：", "建议："} {
+		if hasTextContaining(snap, old) {
+			t.Errorf("optimize tab still renders the old %q rows", old)
+		}
+	}
+	for _, l := range snap.Labels {
+		if l.Value == "ok" || l.Value == "different" || l.Value == "info" {
+			t.Errorf("raw status %q still rendered", l.Value)
+		}
+	}
+	// The read-only row has no recommendation arrow.
+	if hasTextContaining(snap, "→ 1000000") || hasTextContaining(snap, "→ 1.0M") {
+		t.Error("read-only row should not show a recommendation")
+	}
+	// 优化 Tab 没有完成按钮；常规 Tab 才有。
+	if _, ok := hitByLabel(snap, "完成"); ok {
+		t.Error("optimize tab still renders 完成")
+	}
+	clickRole(t, d, gfx.RoleTab, "常规")
+	if _, ok := hitByLabel(d.Snapshot(), "完成"); !ok {
+		t.Error("常规 tab lost 完成")
+	}
+}
+
+// TestSettingsOptimizeApplyDisabledWithoutSelection: the apply button reads
+// 应用选中项 (no count) and is disabled when nothing is checked.
+func TestSettingsOptimizeApplyDisabledWithoutSelection(t *testing.T) {
+	m, f := newTestModel(t)
+	defaultSettingsFake(f)
+	f.CostFn = func(context.Context) (api.CostResponse, error) {
+		return api.CostResponse{OK: true, Items: []api.CostConfigItem{
+			{Key: "k", Label: "只读项", Current: json.RawMessage(`1`), Status: "info"},
+		}}, nil
+	}
+	d := openDriver(t, m)
+	clickHit(t, d, "设置")
+	clickRole(t, d, gfx.RoleTab, "优化")
+	hit, ok := hitByLabel(d.Snapshot(), "应用选中项")
+	if !ok {
+		t.Fatal("no 应用选中项 button")
+	}
+	if !hit.Disabled {
+		t.Error("应用选中项 should be disabled with no selection")
+	}
+	if hasTextContaining(d.Snapshot(), "应用选中项（0）") {
+		t.Error("empty selection should not show a count")
 	}
 }
 
@@ -699,7 +810,10 @@ func TestBitmapFromImageIsPremultipliedBGRA(t *testing.T) {
 func TestFormatConfigValue(t *testing.T) {
 	cases := map[string]string{
 		`"medium"`: "medium",
-		`2048`:     "2048",
+		`999`:      "999",
+		`2048`:     "2.0k",
+		`10000`:    "10.0k",
+		`1000000`:  "1.0M",
 		`true`:     "true",
 		``:         "未设置",
 	}

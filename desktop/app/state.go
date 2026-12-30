@@ -31,28 +31,32 @@ type State struct {
 	Hidden         []string
 	RateLimits     json.RawMessage
 
-	Threads        []ThreadRow
-	ThreadsCursor  string
-	ThreadsHasMore bool
-	SearchQuery    string
-	SortMode       string // "updated" | "title"
-	ArchivedFilter string // "hide" | "only"
-	WorkDir        string
+	Threads             []ThreadRow
+	ThreadsCursor       string
+	ThreadsHasMore      bool
+	SearchQuery         string
+	SortMode            string // "updated" | "title"
+	ArchivedFilter      string // "hide" | "only"
+	ViewMode            string // "tree" | "workspace" | "attention"
+	SessionLimitEnabled bool
+	SessionLimitCount   int
+	WorkDir             string
 
 	// Composer selection state.
 	Model      string
 	Effort     string
 	Permission string // read-only | workspace-write | full-access
 
-	Current       *Conversation
-	CurrentID     string
-	Completion    Completion
-	Pending       []api.PendingRequest
-	Skills        []api.Skill
-	AutoSend      *QueuedMessage
-	Unread        int
-	SwitchingTo   string
-	ThreadRefresh bool
+	Current            *Conversation
+	CurrentID          string
+	Completion         Completion
+	Pending            []api.PendingRequest
+	Skills             []api.Skill
+	AutoSend           *QueuedMessage
+	Unread             int
+	AttentionReadQueue []string
+	SwitchingTo        string
+	ThreadRefresh      bool
 
 	Git    GitState
 	Panel  RightPanel
@@ -97,18 +101,21 @@ func New(b Backend, local *platform.LocalConfig) *State {
 		local = platform.DefaultLocalConfig()
 	}
 	s := &State{
-		Backend:        b,
-		Local:          local,
-		Now:            time.Now,
-		Conn:           ConnConnecting,
-		SortMode:       local.SortMode,
-		ArchivedFilter: local.ArchivedFilter,
-		manualNames:    map[string]bool{},
-		readStates:     map[string]json.RawMessage{},
-		usageByThread:  map[string]api.UsageSnapshot{},
-		drafts:         map[string]string{},
-		draftImages:    map[string][]string{},
-		imageNames:     map[string]string{},
+		Backend:             b,
+		Local:               local,
+		Now:                 time.Now,
+		Conn:                ConnConnecting,
+		SortMode:            local.SortMode,
+		ArchivedFilter:      local.ArchivedFilter,
+		ViewMode:            local.ViewMode,
+		SessionLimitEnabled: local.SessionLimitEnabled,
+		SessionLimitCount:   local.SessionLimitCount,
+		manualNames:         map[string]bool{},
+		readStates:          map[string]json.RawMessage{},
+		usageByThread:       map[string]api.UsageSnapshot{},
+		drafts:              map[string]string{},
+		draftImages:         map[string][]string{},
+		imageNames:          map[string]string{},
 	}
 	if s.SortMode != "title" {
 		s.SortMode = "updated"
@@ -116,6 +123,10 @@ func New(b Backend, local *platform.LocalConfig) *State {
 	if s.ArchivedFilter != "only" {
 		s.ArchivedFilter = "hide"
 	}
+	if s.ViewMode != ViewModeWorkspace && s.ViewMode != ViewModeAttention {
+		s.ViewMode = ViewModeTree
+	}
+	s.SessionLimitEnabled, s.SessionLimitCount = NormalizeWorkspaceSessionLimit(s.SessionLimitEnabled, s.SessionLimitCount)
 	s.Panel = newRightPanel(s.SettingsChangesTab())
 	s.Usage = newUsageState(local)
 	return s
@@ -267,7 +278,7 @@ func (s *State) ConsumeThreadRefresh() bool {
 }
 
 // FullAccess reports whether the composer is in the unrestricted mode (used to
-// render the red head strip and auto-approve command/file requests).
+// colour the permission picker and auto-approve command/file requests).
 func (s *State) FullAccess() bool { return s.Permission == "full-access" }
 
 // ModelOption returns the current model's metadata from bootstrap.

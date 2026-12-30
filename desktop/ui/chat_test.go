@@ -31,6 +31,10 @@ func TestChatEmptyState(t *testing.T) {
 	if !hasText(snap, "让 AI 动手") {
 		t.Fatal("empty conversation is missing 让 AI 动手")
 	}
+	if !hasText(snap, "在左侧工作区树里选一个目录，然后描述任务。它") ||
+		!hasText(snap, "会读代码、改文件、跑命令，需要权限时先问你。") {
+		t.Fatalf("empty description is not balanced into two controlled lines: %v", labelValues(snap))
+	}
 	for _, want := range []string{"介绍这个项目", "跑测试并修复", "Review 改动"} {
 		if !hasHit(snap, want) {
 			t.Fatalf("empty conversation is missing starter chip %q: %v", want, snap.Hits)

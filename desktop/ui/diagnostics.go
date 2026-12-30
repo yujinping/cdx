@@ -92,6 +92,21 @@ func formatUptime(ms int64) string {
 	return fmt.Sprintf("%d 天", days)
 }
 
+// fmtConfigNumber mirrors the Web UI's fmtNum: 10000 → 10.0k, 1000000 → 1.0M.
+func fmtConfigNumber(n json.Number) string {
+	f, err := n.Float64()
+	if err != nil {
+		return n.String()
+	}
+	switch {
+	case f >= 1e6:
+		return fmt.Sprintf("%.1fM", f/1e6)
+	case f >= 1e3:
+		return fmt.Sprintf("%.1fk", f/1e3)
+	}
+	return n.String()
+}
+
 func formatConfigValue(raw json.RawMessage, unit string) string {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -112,7 +127,7 @@ func formatConfigValue(raw json.RawMessage, unit string) string {
 	case string:
 		text = v
 	case json.Number:
-		text = v.String()
+		text = fmtConfigNumber(v)
 	case bool:
 		text = strconv.FormatBool(v)
 	case nil:

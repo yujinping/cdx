@@ -388,8 +388,8 @@ func TestComposerPasteDuplicateImageToastsOnce(t *testing.T) {
 	}
 }
 
-// 切换完全权限必须先在确认弹窗里勾选，生效后显示红色提示条并可退出。
-func TestComposerFullAccessNeedsAckAndShowsStrip(t *testing.T) {
+// 切换完全权限必须先在确认弹窗里勾选；生效后只有危险色权限选择器，没有红条。
+func TestComposerFullAccessNeedsAckAndUsesDangerPicker(t *testing.T) {
 	m, _ := newTestModel(t)
 	m.S.Permission = "workspace-write"
 	d := openDriver(t, m)
@@ -409,7 +409,8 @@ func TestComposerFullAccessNeedsAckAndShowsStrip(t *testing.T) {
 		t.Fatalf("确认前权限已改变: %q", m.S.Permission)
 	}
 	snap := d.Snapshot()
-	if !hasTextContaining(snap, "确认启用完全权限？") || !hasTextContaining(snap, "不受工作区限制") {
+	if !hasTextContaining(snap, "确认启用完全权限？") ||
+		!hasTextWrapped(snap, "启用完全权限后，智能体将不受工作区限制：可以读写任意文件、访问网络，并在不再询问的情况下执行命令。仅建议在你信任当前任务时使用。") {
 		t.Fatalf("确认弹窗文案缺失: %v", labelValues(snap))
 	}
 	hit, ok := hitByLabel(snap, "启用完全权限")
@@ -445,11 +446,25 @@ func TestComposerFullAccessNeedsAckAndShowsStrip(t *testing.T) {
 		t.Fatal("确认后弹窗应关闭")
 	}
 	snap = d.Snapshot()
-	if !hasTextContaining(snap, "完全权限已开启") || !hasHit(snap, "退出完全权限") {
-		t.Fatalf("完全权限红条未显示: %v", labelValues(snap))
+	if hasTextContaining(snap, "完全权限已开启") || hasHit(snap, "退出完全权限") {
+		t.Fatalf("full-access strip must not render: %v", labelValues(snap))
+	}
+	dangerColor := gfx.Color{}
+	for _, label := range snap.Labels {
+		if label.Value == "完全权限" {
+			dangerColor = label.Color
+			break
+		}
+	}
+	if dangerColor != gfx.RGB24(0xc62828) {
+		t.Fatalf("full-access picker color = %+v, want light danger red", dangerColor)
 	}
 
-	clickHit(t, d, "退出完全权限")
+	clickHit(t, d, "完全权限")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "工作区内修改")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
@@ -541,6 +556,14 @@ func TestComposerWorkspacePickerFiltersChoices(t *testing.T) {
 	}
 	if hasHit(snap, "hidden") || hasHit(snap, "gone") {
 		t.Fatal("隐藏或不存在的工作区不应出现")
+	}
+	if !hasTextContaining(snap, "/work/w1") || !hasTextContaining(snap, "/work/w2") {
+		t.Fatalf("workspace picker is missing full-path descriptions: %v", labelValues(snap))
+	}
+	for _, action := range []string{"置顶工作区", "取消置顶", "复制工作区路径", "在文件管理器显示", "移出工作区", "添加工作区…"} {
+		if hasHit(snap, action) {
+			t.Fatalf("workspace picker still contains management action %q", action)
+		}
 	}
 	clickHit(t, d, "w2")
 	if err := d.Paint(); err != nil {
@@ -644,8 +667,9 @@ func TestComposerUsageCapsuleAndTurns(t *testing.T) {
 	}
 }
 
-// 显示花费时展示本轮与累计金额。
-func TestComposerCostRow(t *testing.T) {
+// The old local 显示花费 switch is gone, so its independent cost row is gone
+// even when an old config still carries the compatibility fields.
+func TestComposerDoesNotRenderLegacyCostRow(t *testing.T) {
 	m, _ := newTestModel(t)
 	// The cost line lives in the branch bar above the composer, which needs a
 	// workspace to show.
@@ -653,8 +677,8 @@ func TestComposerCostRow(t *testing.T) {
 	m.S.Usage.ShowCost = true
 	m.S.Usage.Cost = &app.CostSummary{Currency: "USD", Turn: 1.23456, Total: 10}
 	d := openDriver(t, m)
-	if !hasTextContaining(d.Snapshot(), "本轮 $1.2346 · 累计 $10.0000") {
-		t.Fatalf("花费行缺失: %v", labelValues(d.Snapshot()))
+	if hasTextContaining(d.Snapshot(), "本轮 $1.2346") {
+		t.Fatalf("legacy cost row should not render: %v", labelValues(d.Snapshot()))
 	}
 }
 

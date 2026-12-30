@@ -2,10 +2,13 @@ package ui
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strings"
 
 	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
@@ -34,7 +37,7 @@ func (m *Model) openAddWorkspace() {
 		dir = "/"
 	}
 	m.sidebar.addOpen = true
-	m.sidebar.addPath = ""
+	m.sidebar.addIndex = -1
 	m.loadSidebarDirs(dir)
 }
 
@@ -50,72 +53,263 @@ func (m *Model) loadSidebarDirs(dir string) {
 		dir = resp.Path
 	}
 	m.sidebar.addDir = dir
+	if m.sidebar.addField.Text() != dir {
+		m.sidebar.addField.SetText(dir)
+	}
 	m.sidebar.addParent = resp.Parent
 	m.sidebar.addDirs = resp.Dirs
+	if resp.Home != "" {
+		m.sidebar.addHome = resp.Home
+	}
+	m.sidebar.addIndex = -1
+	m.sidebar.addList.ScrollTo(0, 0)
 }
 
-// addWorkspaceFrom adds the chosen directory and closes the dialog on
-// success.
+// addWorkspaceFrom adds the browsed directory, switches to it, starts a new
+// conversation and closes the dialog on success (the Web UI's picker-choose).
 func (m *Model) addWorkspaceFrom(path string) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return
 	}
-	if err := m.S.AddWorkspace(m.Context(), path); err != nil {
+	ctx := m.Context()
+	if err := m.S.AddWorkspace(ctx, path); err != nil {
 		return
 	}
 	m.sidebar.addOpen = false
-	m.sidebar.addPath = ""
+	m.S.SelectWorkspace(ctx, path)
+	m.S.NewThread()
+	m.syncDraft()
 	m.expandWorkspace(path)
+	m.toast("已添加工作区")
 }
 
-// addWorkspaceModal picks a directory from /api/fs or accepts a typed path.
+// dirPickerRow is one line in the directory picker's list: the parent entry,
+// one child directory, or the empty message.
+type dirPickerRow struct {
+	label  string
+	path   string
+	up     bool
+	hidden bool
+	empty  bool
+	index  int
+}
+
+func (m *Model) dirPickerRows() []dirPickerRow {
+	rows := make([]dirPickerRow, 0, len(m.sidebar.addDirs)+2)
+	if m.sidebar.addParent != "" && m.sidebar.addParent != m.sidebar.addDir {
+		rows = append(rows, dirPickerRow{label: ".. 上一级", path: m.sidebar.addParent, up: true, index: -1})
+	}
+	for _, d := range m.sidebar.addDirs {
+		name := d.Name
+		if name == "" {
+			name = d.Path
+		}
+		rows = append(rows, dirPickerRow{label: name, path: d.Path, hidden: d.Hidden, index: len(rows)})
+	}
+	if len(m.sidebar.addDirs) == 0 {
+		rows = append(rows, dirPickerRow{label: "这个目录下没有子目录", empty: true, index: -1})
+	}
+	return rows
+}
+
+// addWorkspaceModal is the Web UI's #picker: a 660px dialog with a path jump,
+// quick shortcuts, a bounded scrolling list and a footer showing the browsed
+// directory with 取消 / 确认.
 func (m *Model) addWorkspaceModal() {
 	if !m.sidebar.addOpen {
 		return
 	}
-	vui.Modal(&m.sidebar.addOpen, "添加工作区", vui.ModalSpec{Width: 480}, func() {
-		vui.Column().FillWidth().Gap(8).Children(func() {
-			vui.Text(m.sidebar.addDir).Small().Muted().Ellipsis()
+	width := float32(660)
+	height := float32(680)
+	if bounds := vui.PageBounds(); bounds.Width > 0 && bounds.Height > 0 {
+		width = float32(math.Min(float64(width), float64(bounds.Width-32)))
+		height = float32(math.Min(float64(height), float64(bounds.Height-32)))
+	}
+	vui.Modal(&m.sidebar.addOpen, "选择工作目录", vui.ModalSpec{Width: width, Height: height}, func() {
+		vui.Column().FillWidth().FillHeight().Gap(8).Children(func() {
 			vui.Row().FillWidth().Gap(6).Children(func() {
-				if m.sidebar.addParent != "" {
-					parent := m.sidebar.addParent
-					if vui.Button("上级目录").Small().Clicked() {
-						m.loadSidebarDirs(parent)
+				field := vui.TextField(&m.sidebar.addField, "工作目录路径", "/path/to/project",
+					vui.SelectAllOnFocus()).AutoFocus().Mono().Grow(1)
+				field.OnKey(func(ev gfx.KeyEvent) gfx.EventResult {
+					switch ev.Key {
+					case gfx.KeyDown:
+						m.moveDirPicker(1)
+						return gfx.EventResult{Handled: true, Repaint: true}
+					case gfx.KeyUp:
+						m.moveDirPicker(-1)
+						return gfx.EventResult{Handled: true, Repaint: true}
+					}
+					return gfx.EventResult{}
+				})
+				if field.Changed() {
+					m.sidebar.addIndex = -1
+				}
+				if field.Clicked() {
+					if ed := m.sidebar.addField.GetEditor(); ed != nil {
+						ed.SetSelection(text.Range{Start: 0, End: ed.RuneCount()})
 					}
 				}
-				if vui.Button("添加当前目录").Small().Primary().Clicked() {
-					m.addWorkspaceFrom(m.sidebar.addDir)
+				if field.Submitted() {
+					m.jumpDirPicker()
+				}
+				if vui.Button("跳转").Small().Ghost().Clicked() {
+					m.jumpDirPicker()
 				}
 			})
-			vui.Column().FillWidth().Height(240).Gap(2).Children(func() {
-				if len(m.sidebar.addDirs) == 0 {
-					vui.Text("没有子目录").Small().Muted()
-				}
-				for _, d := range m.sidebar.addDirs {
-					dir := d
-					name := dir.Name
-					if name == "" {
-						name = dir.Path
-					}
-					vui.Key("dir:" + dir.Path)
-					if vui.Button(name).Ghost().Small().FillWidth().Clicked() {
-						m.loadSidebarDirs(dir.Path)
-					}
-				}
-			})
-			field := vui.TextField(&m.sidebar.addPath, "工作区路径", "输入绝对路径…")
-			if field.Submitted() {
-				m.addWorkspaceFrom(m.sidebar.addPath)
-			}
+			m.dirPickerQuickRow()
+			m.dirPickerListView()
 		})
 	}, func() {
-		if vui.Button("取消").Small().Clicked() {
-			m.sidebar.addOpen = false
+		vui.Row().FillWidth().Items(vui.Center).Gap(8).Children(func() {
+			here := m.sidebar.addDir
+			if runes := []rune(here); len(runes) > 64 {
+				here = "…" + string(runes[len(runes)-63:])
+			}
+			vui.Text(here).Mono().FontSize(11.5).Color(m.muted2()).Ellipsis().Grow(1)
+			if vui.Button("取消").Small().Ghost().Clicked() {
+				m.sidebar.addOpen = false
+			}
+			if vui.Button("确认").Small().Primary().Clicked() {
+				m.addWorkspaceFrom(m.sidebar.addDir)
+			}
+		})
+	})
+}
+
+// jumpDirPicker browses the path typed into the picker's field, or the row
+// the arrow keys highlighted.
+func (m *Model) jumpDirPicker() {
+	if m.sidebar.addIndex >= 0 {
+		rows := m.dirPickerRows()
+		if m.sidebar.addIndex < len(rows) && !rows[m.sidebar.addIndex].empty {
+			m.loadSidebarDirs(rows[m.sidebar.addIndex].path)
+			return
 		}
-		if vui.Button("添加").Small().Primary().Clicked() {
-			m.addWorkspaceFrom(m.sidebar.addPath)
+	}
+	path := strings.TrimSpace(m.sidebar.addField.Text())
+	if path == "" {
+		return
+	}
+	m.loadSidebarDirs(path)
+}
+
+// moveDirPicker moves the arrow-key highlight through the directory rows.
+func (m *Model) moveDirPicker(delta int) {
+	rows := m.dirPickerRows()
+	dirs := make([]int, 0, len(rows))
+	for i := range rows {
+		if !rows[i].empty && !rows[i].up {
+			dirs = append(dirs, i)
 		}
+	}
+	if len(dirs) == 0 {
+		return
+	}
+	next := 0
+	for pos, row := range dirs {
+		if row == m.sidebar.addIndex {
+			next = (pos + delta + len(dirs)) % len(dirs)
+			m.sidebar.addIndex = dirs[next]
+			m.sidebar.addList.ScrollIntoView(m.sidebar.addIndex)
+			return
+		}
+	}
+	if delta > 0 {
+		m.sidebar.addIndex = dirs[0]
+	} else {
+		m.sidebar.addIndex = dirs[len(dirs)-1]
+	}
+	m.sidebar.addList.ScrollIntoView(m.sidebar.addIndex)
+}
+
+// dirPickerQuickRow is the .quick row of shortcut directories; home comes
+// from /api/fs (or bootstrap) rather than a hard-coded user path.
+func (m *Model) dirPickerQuickRow() {
+	home := m.sidebar.addHome
+	if home == "" && m.S != nil && m.S.Boot != nil {
+		home = m.S.Boot.Home
+	}
+	quick := []struct{ label, path string }{
+		{"主目录", home},
+		{"桌面", home + "/Desktop"},
+		{"文档", home + "/Documents"},
+		{"下载", home + "/Downloads"},
+		{"根目录", "/"},
+	}
+	vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
+		for _, q := range quick {
+			if q.path == "" {
+				continue
+			}
+			path := q.path
+			if vui.Button(q.label).Ghost().Small().Radius(999).Clicked() {
+				m.loadSidebarDirs(path)
+			}
+		}
+	})
+}
+
+// dirPickerListView is the .picker-list: a fixed, bounded scroll region that
+// fills the dialog's remaining height.
+func (m *Model) dirPickerListView() {
+	rows := m.dirPickerRows()
+	m.sidebar.addList.Key = func(i int) int {
+		if i < 0 || i >= len(rows) {
+			return i + 1
+		}
+		if rows[i].empty {
+			return m.sidebarKey("dirpicker:empty")
+		}
+		return m.sidebarKey("dirpicker:" + rows[i].path)
+	}
+	m.sidebar.addList.Label = func(i int) string {
+		if i < 0 || i >= len(rows) {
+			return ""
+		}
+		return rows[i].label
+	}
+	m.sidebar.addList.NoTypeahead = true
+	vui.List(&m.sidebar.addList, len(rows), func(row vui.ListRow) {
+		if row.Index < 0 || row.Index >= len(rows) {
+			return
+		}
+		r := rows[row.Index]
+		row.Element.FillWidth().PadX(0).PadY(0).Children(func() {
+			m.dirPickerRowView(r)
+		})
+	}).Grow(1).MinHeight(120).PadRight(scrollbarGutter).Hit(vui.ID(), "工作目录列表").AlwaysScrollbars()
+}
+
+func (m *Model) dirPickerRowView(r dirPickerRow) {
+	t := vui.PageTheme()
+	if r.empty {
+		vui.Row().FillWidth().Grow(1).Items(vui.Center).Justify(vui.Center).Children(func() {
+			vui.Text(r.label).FontSize(12.5).Color(m.muted2())
+		})
+		return
+	}
+	elem := vui.Button("").Ghost().Small().FillWidth().Height(32).TextStart().PadSides(8, 10, 8, 10).
+		Radius(8).Hit(vui.ID(), r.label)
+	if r.index >= 0 && r.index == m.sidebar.addIndex {
+		elem = elem.Background(m.panel2())
+	}
+	if elem.Clicked() {
+		m.loadSidebarDirs(r.path)
+	}
+	elem.Children(func() {
+		vui.Row().FillWidth().Items(vui.Center).Gap(9).Children(func() {
+			ico := "▸"
+			if r.up {
+				ico = "↩"
+			}
+			vui.Text(ico).FontSize(12).Color(m.muted2())
+			ink := t.MutedForeground
+			if r.up || r.hidden {
+				ink = m.muted2()
+			}
+			vui.Text(r.label).FontSize(13).Color(ink).Ellipsis().Grow(1)
+		})
 	})
 }
 

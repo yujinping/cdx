@@ -28,19 +28,22 @@ type WindowState struct {
 // LocalConfig is the desktop app's own preferences. It lives outside the cdx
 // state directory and is independent of the Web UI's localStorage.
 type LocalConfig struct {
-	Theme            string      `json:"theme,omitempty"` // "" follows the system; "light" | "dark"
-	Window           WindowState `json:"window"`
-	SidebarWidth     float32     `json:"sidebarWidth,omitempty"`
-	SidebarCollapsed bool        `json:"sidebarCollapsed,omitempty"`
-	RightPanelWidth  float32     `json:"rightPanelWidth,omitempty"`
-	RightPanelOpen   bool        `json:"rightPanelOpen,omitempty"`
-	ShowCost         bool        `json:"showCost,omitempty"`
-	CacheBreakWarn   bool        `json:"cacheBreakWarn"`
-	CollapseProcess  bool        `json:"collapseProcess"`
-	Notify           bool        `json:"notify,omitempty"`
-	UsageCapsule     string      `json:"usageCapsule,omitempty"`   // "context" | "tok" | "cache"
-	SortMode         string      `json:"sortMode,omitempty"`       // "updated" | "title"
-	ArchivedFilter   string      `json:"archivedFilter,omitempty"` // "hide" | "only"
+	Theme               string      `json:"theme,omitempty"` // "" follows the system; "light" | "dark"
+	Window              WindowState `json:"window"`
+	SidebarWidth        float32     `json:"sidebarWidth,omitempty"`
+	SidebarCollapsed    bool        `json:"sidebarCollapsed,omitempty"`
+	RightPanelWidth     float32     `json:"rightPanelWidth,omitempty"`
+	RightPanelOpen      bool        `json:"rightPanelOpen,omitempty"`
+	ShowCost            bool        `json:"showCost,omitempty"`
+	CacheBreakWarn      bool        `json:"cacheBreakWarn"`
+	CollapseProcess     bool        `json:"collapseProcess"`
+	Notify              bool        `json:"notify,omitempty"`
+	UsageCapsule        string      `json:"usageCapsule,omitempty"`   // "context" | "tok" | "cache"
+	SortMode            string      `json:"sortMode,omitempty"`       // "updated" | "title"
+	ArchivedFilter      string      `json:"archivedFilter,omitempty"` // "hide" | "only"
+	ViewMode            string      `json:"viewMode,omitempty"`       // "tree" | "workspace" | "attention"
+	SessionLimitEnabled bool        `json:"sessionLimitEnabled,omitempty"`
+	SessionLimitCount   int         `json:"sessionLimitCount,omitempty"`
 
 	path string
 }
@@ -48,13 +51,15 @@ type LocalConfig struct {
 // DefaultLocalConfig returns the defaults used when no config file exists.
 func DefaultLocalConfig() *LocalConfig {
 	return &LocalConfig{
-		SidebarWidth:    DefaultSidebarWidth,
-		RightPanelWidth: DefaultRightPanelWidth,
-		UsageCapsule:    "context",
-		SortMode:        "updated",
-		ArchivedFilter:  "hide",
-		CacheBreakWarn:  true,
-		CollapseProcess: true,
+		SidebarWidth:      DefaultSidebarWidth,
+		RightPanelWidth:   DefaultRightPanelWidth,
+		UsageCapsule:      "context",
+		SortMode:          "updated",
+		ArchivedFilter:    "hide",
+		ViewMode:          "tree",
+		SessionLimitCount: 10,
+		CacheBreakWarn:    true,
+		CollapseProcess:   true,
 	}
 }
 
@@ -139,6 +144,16 @@ func (c *LocalConfig) clamp() {
 	case "hide", "only":
 	default:
 		c.ArchivedFilter = "hide"
+	}
+	switch c.ViewMode {
+	case "tree", "workspace", "attention":
+	default:
+		c.ViewMode = "tree"
+	}
+	switch c.SessionLimitCount {
+	case 5, 10, 15, 20:
+	default:
+		c.SessionLimitCount = 10
 	}
 	switch c.Theme {
 	case "", "light", "dark":

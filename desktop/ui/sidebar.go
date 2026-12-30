@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"runtime"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -24,6 +24,9 @@ type sidebarState struct {
 	rows    []sidebarRow
 	rowKeys map[string]int
 
+	// addList is the directory picker's scrolling list.
+	addList vui.ListState
+
 	// wsExpanded overrides the default expansion of a workspace (expanded when
 	// it is the current working directory).
 	wsExpanded map[string]bool
@@ -38,10 +41,12 @@ type sidebarState struct {
 	// The add-workspace dialog: the typed path and the directory the /api/fs
 	// picker is showing.
 	addOpen   bool
-	addPath   string
+	addField  vui.Field
 	addDir    string
 	addParent string
 	addDirs   []api.DirEntry
+	addHome   string
+	addIndex  int
 
 	renameOpen bool
 	renameID   string
@@ -53,23 +58,30 @@ type sidebarState struct {
 	loadMoreFor string
 }
 
-// sidebarRowKind tells the rows apart: a workspace header, a conversation, and
-// a note under an empty workspace.
+// sidebarRowKind tells the rows apart: a workspace header, a conversation, a
+// note under an empty workspace, and the attention view's groups and rows.
 type sidebarRowKind uint8
 
 const (
 	sidebarRowWorkspace sidebarRowKind = iota
 	sidebarRowThread
 	sidebarRowNote
+	sidebarRowAttentionHead
+	sidebarRowAttentionThread
+	sidebarRowAttentionNote
 )
 
 type sidebarRow struct {
-	key    string
-	kind   sidebarRowKind
-	path   string
-	group  app.WorkspaceGroup
-	thread app.ThreadRow
-	note   string
+	key       string
+	kind      sidebarRowKind
+	path      string
+	node      app.WorkspaceTreeNode
+	depth     int
+	thread    app.ThreadRow
+	workspace string
+	note      string
+	label     string
+	count     int
 	// first and last mark the edges of a workspace's expanded block, where the
 	// Web UI's .ws-threads margins (3px above, 9px below) sit.
 	first bool
@@ -102,15 +114,23 @@ func (m *Model) sidebarView() {
 
 	vui.Row().Width(m.sideSplit.Pos).FillHeight().Shrink(0).Children(func() {
 		vui.Column().FillHeight().Grow(1).Background(m.sidebarBg()).Children(func() {
-			vui.Column().FillWidth().Grow(1).PadSides(10, 12, 10, 12).Children(func() {
-				m.sidebarBrand()
-				m.sidebarNewButton()
-				m.sidebarHead()
-				if m.sidebar.searchOpen {
-					m.sidebarSearchBox()
-				}
+			vui.Column().FillWidth().Grow(1).Children(func() {
+				// The chrome above and the footer below keep the sidebar's 12px
+				// gutter; the tree runs edge to edge so its scrollbar sits on the
+				// sidebar's right edge, as the Web UI's .ws-tree does
+				// (margin: 0 -12px 0 -4px; padding: 0 4px 6px).
+				vui.Column().FillWidth().PadSides(10, 12, 0, 12).Children(func() {
+					m.sidebarBrand()
+					m.sidebarNewButton()
+					m.sidebarHead()
+					if m.sidebar.searchOpen {
+						m.sidebarSearchBox()
+					}
+				})
 				m.sidebarListView()
-				m.sidebarFooterView()
+				vui.Column().FillWidth().PadSides(0, 12, 10, 12).Children(func() {
+					m.sidebarFooterView()
+				})
 			})
 		})
 	})
@@ -218,9 +238,43 @@ func (m *Model) sidebarHead() {
 	vui.Row().FillWidth().Height(6)
 }
 
-// sidebarViewMenu is the 「视图选项」 menu: sort, archived filter and refresh.
+// sidebarViewMenu is the 「视图选项」 menu, mirroring public/sidemenu.js:
+// display mode, the per-workspace session limit, sort, archived filter and
+// refresh, in that order.
 func (m *Model) sidebarViewMenu(menu *vui.MenuItems) {
 	ctx := m.Context()
+	menu.Label("显示方式")
+	if menu.Item("按工作区").Checked(m.S.ViewMode == app.ViewModeWorkspace).Clicked() {
+		m.S.SetViewMode(app.ViewModeWorkspace)
+	}
+	if menu.Item("按工作区树").Checked(m.S.ViewMode == app.ViewModeTree).Clicked() {
+		m.S.SetViewMode(app.ViewModeTree)
+	}
+	if menu.Item("关注").Checked(m.S.ViewMode == app.ViewModeAttention).Clicked() {
+		m.S.SetViewMode(app.ViewModeAttention)
+	}
+	menu.Separator()
+	menu.Label("每个工作区会话上限")
+	limitLabel := "启用上限"
+	if m.S.SessionLimitEnabled {
+		limitLabel = fmt.Sprintf("已启用 · %d 条", m.S.SessionLimitCount)
+	}
+	menu.Sub(limitLabel, func(sub *vui.MenuItems) {
+		if !m.S.SessionLimitEnabled {
+			m.S.SetSessionLimit(true, m.S.SessionLimitCount)
+		}
+		sub.Label("每个工作区显示数量")
+		for _, count := range []int{5, 10, 15, 20} {
+			if sub.Item(fmt.Sprintf("%d 条", count)).Checked(m.S.SessionLimitCount == count).Clicked() {
+				m.S.SetSessionLimit(true, count)
+			}
+		}
+		sub.Separator()
+		if sub.Item("关闭上限").Clicked() {
+			m.S.SetSessionLimit(false, m.S.SessionLimitCount)
+		}
+	})
+	menu.Separator()
 	menu.Label("排序方式")
 	if menu.Item("最近更新").Checked(m.S.SortMode != "title").Clicked() {
 		m.S.SetSortMode("updated")
@@ -307,11 +361,13 @@ func (m *Model) sidebarListView() {
 		// .ws, .ws-children and .ws-threads become row padding: 1px around a
 		// workspace header (plus its 4px .ws margin when nothing follows),
 		// 3px above the first child row and 9px below the last.
-		el := row.Element.PadX(0).PadY(0)
+		// The list spans the sidebar edge to edge; the 12px left gutter and
+		// the 4px right padding the Web UI paints on .ws-tree come back here.
+		el := row.Element.PadLeft(12).PadRight(4)
 		switch {
-		case r.kind == sidebarRowWorkspace:
-			el = row.Element.PadX(0).PadTop(1)
-			if m.workspaceExpanded(r.path) {
+		case r.kind == sidebarRowWorkspace || r.kind == sidebarRowAttentionHead:
+			el = el.PadTop(1)
+			if r.kind == sidebarRowWorkspace && m.workspaceExpanded(r.path) {
 				el = el.PadBottom(1)
 			} else {
 				el = el.PadBottom(5)
@@ -325,7 +381,7 @@ func (m *Model) sidebarListView() {
 			}
 		}
 		el.Children(func() { m.sidebarRowView(r) })
-	}).Grow(1)
+	}).Grow(1).PadRight(scrollbarGutter).AlwaysScrollbars()
 
 	// 无限滚动：滚到底加载下一页，全部工作区收起时不触发。列表就在页面里
 	// 声明（和右栏的懒加载一样），按游标记住已经试过的那一页：失败了不重试，
@@ -336,31 +392,113 @@ func (m *Model) sidebarListView() {
 	}
 }
 
-// sidebarRows flattens the workspace groups into list rows.
+// sidebarRows flattens the current view's rows: the compressed workspace tree,
+// the flat workspace list, or the attention groups.
 func (m *Model) sidebarRows() []sidebarRow {
+	switch m.S.ViewMode {
+	case app.ViewModeAttention:
+		return m.attentionRows()
+	case app.ViewModeWorkspace:
+		return m.treeWorkspaceRows(m.flatWorkspaceNodes())
+	default:
+		return m.treeWorkspaceRows(app.BuildWorkspaceTree(m.S.WorkspaceGroups()))
+	}
+}
+
+// flatWorkspaceNodes turns the flat grouped list into depth-0 tree nodes, the
+// Web UI's "按工作区" view.
+func (m *Model) flatWorkspaceNodes() []app.WorkspaceTreeNode {
 	groups := m.S.WorkspaceGroups()
-	rows := make([]sidebarRow, 0, len(groups)*3)
+	nodes := make([]app.WorkspaceTreeNode, 0, len(groups))
 	for _, g := range groups {
-		rows = append(rows, sidebarRow{key: "ws:" + g.Path, kind: sidebarRowWorkspace, path: g.Path, group: g})
-		if !m.workspaceExpanded(g.Path) {
+		total := len(g.Threads)
+		candidate := g.CandidateTotal
+		if candidate < total {
+			candidate = total
+		}
+		nodes = append(nodes, app.WorkspaceTreeNode{
+			Path: g.Path, Name: app.WorkspaceName(g.Path), Pinned: g.Pinned, Exists: g.Exists,
+			Threads: g.Threads, Total: total, CandidateTotal: candidate,
+		})
+	}
+	return nodes
+}
+
+func (m *Model) treeWorkspaceRows(nodes []app.WorkspaceTreeNode) []sidebarRow {
+	rows := make([]sidebarRow, 0, len(nodes)*3)
+	m.appendWorkspaceRows(&rows, nodes, 0)
+	return rows
+}
+
+// appendWorkspaceRows flattens one node level in the Web UI's visual order:
+// the node row, then its children, then its own conversations in the threaded
+// guide block.
+func (m *Model) appendWorkspaceRows(rows *[]sidebarRow, nodes []app.WorkspaceTreeNode, depth int) {
+	for i := range nodes {
+		node := nodes[i]
+		*rows = append(*rows, sidebarRow{key: "ws:" + node.Path, kind: sidebarRowWorkspace, path: node.Path, node: node, depth: depth})
+		if !m.workspaceExpanded(node.Path) {
 			continue
 		}
-		if len(g.Threads) == 0 {
+		m.appendWorkspaceRows(rows, node.Children, depth+1)
+		if len(node.Threads) == 0 {
+			if node.Exists && len(node.Children) > 0 {
+				continue
+			}
 			note := "还没有会话"
-			if !g.Exists {
+			if !node.Exists {
 				note = "目录不存在"
 			}
-			rows = append(rows, sidebarRow{key: "note:" + g.Path, kind: sidebarRowNote, path: g.Path, note: note, first: true, last: true})
+			*rows = append(*rows, sidebarRow{key: "note:" + node.Path, kind: sidebarRowNote, path: node.Path, note: note, depth: depth, first: true, last: true})
 			continue
 		}
-		for i, t := range g.Threads {
-			rows = append(rows, sidebarRow{
-				key: "thread:" + t.ID, kind: sidebarRowThread, path: g.Path, thread: t, group: g,
-				first: i == 0, last: i == len(g.Threads)-1,
+		for j, t := range node.Threads {
+			*rows = append(*rows, sidebarRow{
+				key: "thread:" + t.ID, kind: sidebarRowThread, path: node.Path, thread: t, depth: depth,
+				first: j == 0, last: j == len(node.Threads)-1,
 			})
 		}
 	}
+}
+
+// attentionRows is the 「关注」 view: the four priority groups from
+// public/attentionview.js, built from each workspace's full thread list.
+func (m *Model) attentionRows() []sidebarRow {
+	var threads []app.ThreadRow
+	for _, g := range m.S.WorkspaceGroups() {
+		threads = append(threads, g.AllThreads...)
+	}
+	groups := app.AttentionGroups(threads, m.S.CurrentID, m.S.AttentionReadQueue, m.attentionReadLimit())
+	rows := make([]sidebarRow, 0, len(groups)*3)
+	for _, g := range groups {
+		rows = append(rows, sidebarRow{key: "attn:" + g.Key, kind: sidebarRowAttentionHead, label: g.Label, count: len(g.Items)})
+		for i, item := range g.Items {
+			rows = append(rows, sidebarRow{
+				key: "thread:" + item.Thread.ID, kind: sidebarRowAttentionThread, thread: item.Thread,
+				workspace: item.Workspace, first: i == 0, last: i == len(g.Items)-1,
+			})
+		}
+	}
+	if len(rows) == 0 {
+		rows = append(rows, sidebarRow{key: "attn:empty", kind: sidebarRowAttentionNote, note: "现在没有需要关注的会话"})
+	}
 	return rows
+}
+
+// attentionReadLimit is the server-side 已读条数 setting, defaulting to 3
+// until the settings load.
+func (m *Model) attentionReadLimit() int {
+	if m.S == nil || !m.S.SettingsLoaded {
+		return 3
+	}
+	limit := m.S.Settings.AttentionReadLimit
+	if limit < 0 {
+		return 0
+	}
+	if limit > 9 {
+		return 9
+	}
+	return limit
 }
 
 func (m *Model) sidebarRowKeyAt(i int) int {
@@ -389,9 +527,11 @@ func (m *Model) sidebarRowLabel(i int) string {
 	r := m.sidebar.rows[i]
 	switch r.kind {
 	case sidebarRowWorkspace:
-		return "工作区 " + workspaceName(r.path)
-	case sidebarRowThread:
+		return "工作区 " + workspaceNodeName(r.node)
+	case sidebarRowThread, sidebarRowAttentionThread:
 		return app.ThreadLabel(r.thread)
+	case sidebarRowAttentionHead:
+		return r.label
 	default:
 		return r.note
 	}
@@ -403,6 +543,12 @@ func (m *Model) sidebarRowView(r sidebarRow) {
 		m.sidebarWorkspaceRow(r)
 	case sidebarRowThread:
 		m.sidebarThreadRow(r)
+	case sidebarRowAttentionHead:
+		m.sidebarAttentionHeadRow(r)
+	case sidebarRowAttentionThread:
+		m.sidebarAttentionThreadRow(r)
+	case sidebarRowAttentionNote:
+		m.sidebarAttentionNoteRow(r)
 	default:
 		m.sidebarNoteRow(r)
 	}
@@ -417,31 +563,30 @@ func (m *Model) sidebarThreadGutter(height float32) {
 // sidebarNoteRow is the 「还没有会话」 line under an expanded, empty
 // workspace (public/style.css .ws-empty): it continues the guide line.
 func (m *Model) sidebarNoteRow(r sidebarRow) {
-	vui.Row().FillWidth().Height(30).Items(vui.Center).PadLeft(16).Gap(7).Children(func() {
+	vui.Row().FillWidth().Height(30).Items(vui.Center).PadLeft(16 + float32(r.depth)*14).Gap(7).Children(func() {
 		m.sidebarThreadGutter(30)
 		vui.Text(r.note).FontSize(12).Color(m.muted2()).PadLeft(8)
 	})
 }
 
-// workspaceName is the last path element, or the path itself for a root.
-func workspaceName(path string) string {
-	name := path
-	if i := strings.LastIndex(strings.TrimRight(path, "/"), "/"); i >= 0 {
-		name = path[i+1:]
+// workspaceNodeName is the label a node row shows: its basename, or the full
+// path for a root.
+func workspaceNodeName(node app.WorkspaceTreeNode) string {
+	if node.Name != "" {
+		return node.Name
 	}
-	if name == "" {
-		name = path
-	}
-	return name
+	return app.WorkspaceName(node.Path)
 }
 
-// workspaceExpanded reports whether the workspace shows its conversations: by
-// default the current working directory is open, the rest are folded.
+// workspaceExpanded reports whether a node shows its children and
+// conversations: by default the current working directory and every ancestor
+// on its path are open, the rest are folded.
 func (m *Model) workspaceExpanded(path string) bool {
 	if v, ok := m.sidebar.wsExpanded[path]; ok {
 		return v
 	}
-	return path == m.S.CurrentCwd() || path == m.S.WorkDir
+	cwd := m.S.CurrentCwd()
+	return path == cwd || app.WorkspacePathIsAncestor(path, cwd)
 }
 
 func (m *Model) toggleWorkspaceExpanded(path string) {
@@ -461,65 +606,155 @@ func (m *Model) expandWorkspace(path string) {
 // hasExpandedWorkspace reports whether any workspace shows its conversations
 // (the Web UI only loads more threads when one does).
 func (m *Model) hasExpandedWorkspace() bool {
-	for _, g := range m.S.WorkspaceGroups() {
-		if m.workspaceExpanded(g.Path) {
-			return true
-		}
+	if m.S.ViewMode == app.ViewModeAttention {
+		return false
 	}
-	return false
+	var nodes []app.WorkspaceTreeNode
+	if m.S.ViewMode == app.ViewModeWorkspace {
+		nodes = m.flatWorkspaceNodes()
+	} else {
+		nodes = app.BuildWorkspaceTree(m.S.WorkspaceGroups())
+	}
+	var walk func([]app.WorkspaceTreeNode) bool
+	walk = func(list []app.WorkspaceTreeNode) bool {
+		for _, node := range list {
+			if m.workspaceExpanded(node.Path) {
+				return true
+			}
+			if walk(node.Children) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(nodes)
 }
 
-// sidebarWorkspaceRow is one workspace header: the toggle, the pin mark, the
-// count, the new-conversation button and the workspace menu.
+// sidebarWorkspaceRow is one workspace or synthetic directory row in the
+// Web UI's visual order: chevron, folder (synthetic), pin, name, count, and on
+// hover the menu then the new-conversation button.
 func (m *Model) sidebarWorkspaceRow(r sidebarRow) {
-	g := r.group
-	name := workspaceName(g.Path)
-	expanded := m.workspaceExpanded(g.Path)
-	open := m.wsMenuOpen(g.Path)
-	row := vui.Row().FillWidth().Height(33).Items(vui.Center).PadLeft(5).PadRight(2).Gap(4).
+	node := r.node
+	name := workspaceNodeName(node)
+	expanded := m.workspaceExpanded(node.Path)
+	open := m.wsMenuOpen(node.Path)
+	row := vui.Row().FillWidth().Height(33).Items(vui.Center).PadLeft(9+float32(r.depth)*14).PadRight(2).Gap(6).
 		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true}).
 		Transition().Hover(vui.Look{}.Background(m.panel2()))
 	row.Children(func() {
-		hdr := vui.Button("").Ghost().Small().Grow(1).Hit(vui.ID(), "工作区 "+name)
+		hdr := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Hit(vui.ID(), "工作区 "+name)
 		hdr.Children(func() {
 			vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
 				if expanded {
-					vui.Icon(ChevronDown).Width(14).Height(14).Color(m.muted2())
+					vui.Icon(ChevronDown).Width(13).Height(13).Color(m.muted2())
 				} else {
-					vui.Icon(ChevronRight).Width(14).Height(14).Color(m.muted2())
+					vui.Icon(ChevronRight).Width(13).Height(13).Color(m.muted2())
 				}
-				vui.Text(name).FontSize(12.5).Weight(gfx.WeightMedium).Ellipsis().Grow(1).Color(m.textDim())
+				if node.Synthetic {
+					if expanded {
+						vui.Icon(FolderOpen).Width(13).Height(13).Color(m.muted2())
+					} else {
+						vui.Icon(Folder).Width(13).Height(13).Color(m.muted2())
+					}
+				}
+				if node.Pinned {
+					pin := vui.Row().Items(vui.Center).Hit(vui.ID(), "已置顶："+name)
+					pin.Children(func() {
+						vui.Icon(Pin).Width(12).Height(12).Color(m.muted2())
+					})
+				}
+				ink := m.textDim()
+				if node.Synthetic {
+					ink = m.muted2()
+				}
+				vui.Text(name).FontSize(12.5).Weight(gfx.WeightMedium).Ellipsis().Grow(1).Color(ink)
 			})
 		})
 		if hdr.Clicked() {
-			m.toggleWorkspaceExpanded(g.Path)
-		}
-		if g.Pinned {
-			vui.Row().Items(vui.Center).Children(func() { vui.Icon(Pin).Color(m.muted2()) })
+			m.toggleWorkspaceExpanded(node.Path)
 		}
 	})
-	// At rest the row shows the thread count; while the pointer or the keyboard
-	// is on it the Web UI trades it for the new-conversation and workspace-menu
-	// buttons (.ws-acts). The buttons are always declared and fade in through
-	// StateFrom: a control that only exists in some frames loses its click in
-	// Viva (the press and the event pass declare different trees).
+	// At rest the row shows the session count (shown/candidate when the
+	// session limit truncated it); on hover or keyboard focus the Web UI trades
+	// it for the workspace menu and the new-conversation button (.ws-acts).
 	row.Children(func() {
-		count := vui.Text(strconv.Itoa(len(g.Threads))).FontSize(10.5).Color(m.muted2())
-		count.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+		count := app.WorkspaceSessionCount(node)
+		lbl := vui.Text(count.Label).FontSize(10.5).Color(m.muted2()).Shrink(0)
+		lbl.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
 	})
+	// .ws-acts is display:none at rest in the Web UI, so the count stays flush
+	// with the row's right edge; overlay the actions so they take no width.
 	row.Children(func() {
-		plus := iconButton("在此新建会话："+name, Plus)
-		plus.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
-		if plus.Clicked() {
-			m.newThreadIn(g.Path)
-		}
-		menu := iconButton("工作区操作："+name, Ellipsis)
-		menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
-		if menu.Clicked() {
-			*open = !*open
-		}
-		vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarWorkspaceMenu(mi, g) })
+		vui.Row().Height(33).Absolute().Right(2).Top(0).Items(vui.Center).Gap(1).Children(func() {
+			menu := iconButton("工作区操作："+name, Ellipsis)
+			menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
+			if menu.Clicked() {
+				*open = !*open
+			}
+			vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarWorkspaceMenu(mi, node) })
+			plus := iconButton("在此新建会话："+name, Plus)
+			plus.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
+			if plus.Clicked() {
+				m.newThreadIn(node.Path)
+			}
+		})
 	})
+}
+
+// sidebarAttentionHeadRow is one priority group's heading in the 关注 view.
+func (m *Model) sidebarAttentionHeadRow(r sidebarRow) {
+	vui.Row().FillWidth().Height(26).Items(vui.Center).PadLeft(8).PadRight(2).Gap(6).Children(func() {
+		vui.Text(r.label).FontSize(11).Color(m.muted2())
+		vui.Row().Height(16).PadX(5).Radius(8).Background(m.panel2()).Items(vui.Center).Children(func() {
+			vui.Text(strconv.Itoa(r.count)).FontSize(10.5).Color(m.muted2())
+		})
+	})
+}
+
+// sidebarAttentionNoteRow is the empty 「关注」 view's message.
+func (m *Model) sidebarAttentionNoteRow(r sidebarRow) {
+	vui.Row().FillWidth().Height(30).Items(vui.Center).PadLeft(8).Children(func() {
+		vui.Text(r.note).FontSize(12).Color(m.muted2())
+	})
+}
+
+// revealWorkspaceLabel is the platform's wording for revealing a directory in
+// the file manager (the Web UI's revealMenuItem).
+func revealWorkspaceLabel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "在 Finder 中显示"
+	case "windows":
+		return "在资源管理器中显示"
+	}
+	return "在文件管理器中显示"
+}
+
+// sidebarWorkspaceMenu is the workspace's context menu (the ⋯ button).
+func (m *Model) sidebarWorkspaceMenu(menu *vui.MenuItems, node app.WorkspaceTreeNode) {
+	ctx := m.Context()
+	if node.Pinned {
+		if menu.Item("取消置顶").Clicked() {
+			vui.After(func() { _ = m.S.PinWorkspace(ctx, node.Path, false) })
+		}
+	} else if menu.Item("置顶").Clicked() {
+		vui.After(func() { _ = m.S.PinWorkspace(ctx, node.Path, true) })
+	}
+	if menu.Item("复制绝对路径").Clicked() {
+		m.copyText(node.Path, "已复制工作区路径")
+	}
+	if menu.Item(revealWorkspaceLabel()).Clicked() {
+		if err := m.B.Reveal(ctx, node.Path); err != nil {
+			m.toast("显示工作区失败：" + err.Error())
+		}
+	}
+	if node.Synthetic {
+		return
+	}
+	menu.Separator()
+	if menu.Item("从列表移除").Destructive().Clicked() {
+		vui.After(func() { _ = m.S.RemoveWorkspace(ctx, node.Path) })
+	}
 }
 
 // newThreadIn switches the workspace and starts a new conversation there.
@@ -543,30 +778,6 @@ func (m *Model) wsMenuOpen(path string) *bool {
 	return p
 }
 
-// sidebarWorkspaceMenu is the workspace's context menu (the ⋯ button).
-func (m *Model) sidebarWorkspaceMenu(menu *vui.MenuItems, g app.WorkspaceGroup) {
-	ctx := m.Context()
-	if g.Pinned {
-		if menu.Item("取消置顶").Clicked() {
-			vui.After(func() { _ = m.S.PinWorkspace(ctx, g.Path, false) })
-		}
-	} else if menu.Item("置顶").Clicked() {
-		vui.After(func() { _ = m.S.PinWorkspace(ctx, g.Path, true) })
-	}
-	if menu.Item("复制绝对路径").Clicked() {
-		m.copyText(g.Path, "已复制工作区路径")
-	}
-	if menu.Item("在文件管理器中显示").Clicked() {
-		if err := m.B.Reveal(ctx, g.Path); err != nil {
-			m.toast("显示工作区失败：" + err.Error())
-		}
-	}
-	menu.Separator()
-	if menu.Item("从列表移除").Destructive().Clicked() {
-		vui.After(func() { _ = m.S.RemoveWorkspace(ctx, g.Path) })
-	}
-}
-
 // sidebarThreadRow is one conversation: unread dot, title, runtime state and
 // the row menu.
 func (m *Model) sidebarThreadRow(r sidebarRow) {
@@ -579,7 +790,7 @@ func (m *Model) sidebarThreadRow(r sidebarRow) {
 	// --border-soft guide line, 7px to the row, 12.5px text. The row is 34px
 	// tall (the Web pitch of a 31px item plus 3px margins) with no outer padding
 	// so the guide lines of neighbours meet.
-	row := vui.Row().FillWidth().Height(34).Items(vui.Center).PadLeft(16).Gap(7).
+	row := vui.Row().FillWidth().Height(34).Items(vui.Center).PadLeft(16+float32(r.depth)*14).PadRight(8).Gap(7).
 		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
 	row.Children(func() {
 		m.sidebarThreadGutter(34)
@@ -588,16 +799,25 @@ func (m *Model) sidebarThreadRow(r sidebarRow) {
 		if th.Unread && !active {
 			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
 		}
-		btn := vui.Button(label).Ghost().Small().Grow(1).Height(32).TextStart().PadX(8).Radius(7).
-			FontSize(12.5).Weight(gfx.WeightRegular).Color(t.MutedForeground)
+		btn := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Height(32).TextStart().PadX(8).Radius(7).
+			Hit(vui.ID(), label)
 		if active {
 			// .thread-item.active: --row-active fill, --row-active-border rim
 			// (transparent in the dark sheet) and --text ink; never bold.
-			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder()).Color(t.Foreground)
+			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder())
 		}
 		if btn.Clicked() {
 			m.openSidebarThread(th.ID)
 		}
+		ink := t.MutedForeground
+		if active {
+			ink = t.Foreground
+		}
+		btn.Children(func() {
+			vui.Row().FillWidth().Items(vui.Center).Children(func() {
+				vui.Text(label).FontSize(12.5).Weight(gfx.WeightRegular).Ellipsis().Grow(1).Color(ink)
+			})
+		})
 		if th.Running {
 			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
 		} else if th.Awaiting {
@@ -607,6 +827,67 @@ func (m *Model) sidebarThreadRow(r sidebarRow) {
 	// The Web UI shows the relative time at rest and trades it for the ⋯ menu
 	// while the row is hovered (.thread-item:hover .when/.row-menu). Both are
 	// declared every frame and follow the row through StateFrom.
+	if when := relTimeText(th.UpdatedAt, m.now()); when != "" {
+		row.Children(func() {
+			at := vui.Text(when).FontSize(11).Color(m.muted2()).Shrink(0)
+			at.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+		})
+	}
+	// .row-menu is display:none at rest, so it overlays the row instead of
+	// shifting the timestamp.
+	row.Children(func() {
+		vui.Row().Height(34).Absolute().Right(2).Top(0).Items(vui.Center).Children(func() {
+			menu := iconButton("会话操作："+label, Ellipsis)
+			menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
+			if menu.Clicked() {
+				*open = !*open
+			}
+			vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarThreadMenu(mi, th) })
+		})
+	})
+}
+
+// sidebarAttentionThreadRow is one conversation in the 关注 view: unread dot,
+// workspace name, title, runtime state, relative time and the row menu
+// (public/app.js attentionItemHtml).
+func (m *Model) sidebarAttentionThreadRow(r sidebarRow) {
+	th := r.thread
+	label := app.ThreadLabel(th)
+	t := vui.PageTheme()
+	open := m.threadMenuOpen(th.ID)
+	active := th.ID == m.S.CurrentID
+	row := vui.Row().FillWidth().Height(32).Items(vui.Center).PadSides(6, 8, 6, 8).Gap(7).
+		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+	row.Children(func() {
+		if th.Unread && !active {
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
+		}
+		btn := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Height(28).TextStart().PadX(8).Radius(7).
+			Hit(vui.ID(), label)
+		if active {
+			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder())
+		}
+		if btn.Clicked() {
+			m.openSidebarThread(th.ID)
+		}
+		btn.Children(func() {
+			vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
+				if r.workspace != "" {
+					vui.Text(r.workspace).FontSize(11.5).Color(m.muted2()).Ellipsis()
+				}
+				ink := t.MutedForeground
+				if active {
+					ink = t.Foreground
+				}
+				vui.Text(label).FontSize(12.5).Color(ink).Ellipsis().Grow(1)
+			})
+		})
+		if th.Running {
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
+		} else if th.Awaiting {
+			vui.Row().Width(6).Height(6).Radius(3).Background(t.Warning)
+		}
+	})
 	if when := relTimeText(th.UpdatedAt, m.now()); when != "" {
 		row.Children(func() {
 			at := vui.Text(when).FontSize(11).Color(m.muted2())

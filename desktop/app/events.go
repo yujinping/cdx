@@ -183,6 +183,7 @@ func (s *State) applyNotification(method string, params json.RawMessage, tid str
 			row.Running = true
 			row.Unread = false
 		}
+		s.AttentionReadQueue = RemoveAttentionRead(s.AttentionReadQueue, id)
 		if id != "" && id == s.CurrentID && s.Current != nil {
 			s.Current.Running = true
 			s.Current.Awaiting = false
@@ -417,6 +418,7 @@ func (s *State) applyTurnCompleted(params json.RawMessage, tid string) {
 		if row := s.ThreadByID(id); row != nil {
 			row.Unread = false
 		}
+		s.AttentionReadQueue = EnqueueAttentionRead(s.AttentionReadQueue, id, s.attentionReadLimit())
 		if len(s.Current.Queue) > 0 {
 			next := s.Current.Queue[0]
 			s.Current.Queue = s.Current.Queue[1:]

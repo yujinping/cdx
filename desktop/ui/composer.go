@@ -15,8 +15,8 @@ import (
 )
 
 // composerState is the composer's widget state that must survive a frame:
-// which pickers are open, the full-access confirmation, the workspace dialog,
-// the file drop target and the branch load bookkeeping.
+// which pickers are open, the full-access confirmation, the file drop target
+// and the branch load bookkeeping.
 type composerState struct {
 	permMenu      bool
 	modelMenu     bool
@@ -29,10 +29,6 @@ type composerState struct {
 	// Full-access needs an explicit acknowledgement before it takes effect.
 	riskOpen bool
 	riskAck  bool
-
-	// The "add workspace" dialog.
-	wsAddOpen bool
-	wsAddPath string
 
 	// The composer is the drop target for images dragged from the system.
 	drop vui.FileDropState
@@ -58,8 +54,8 @@ func effortLabel(value string) string {
 }
 
 // composerView declares the message box at the bottom of the conversation:
-// the queue, the attachments, the full-access strip, the picker row, the text
-// area with send/stop, and the completion popup.
+// the queue, the attachments, the picker row, the text area with send/stop,
+// and the completion popup.
 func (m *Model) composerView() {
 	t := vui.PageTheme()
 	m.syncDraft()
@@ -75,7 +71,6 @@ func (m *Model) composerView() {
 	}
 	vui.Column().FillWidth().PadSides(top, 20, 12, 20).Background(t.Background).Children(func() {
 		vui.Column().FillWidth().MaxWidth(contentMax).Self(vui.Center).Children(func() {
-			m.composerFullAccessStrip()
 			m.composerBranchBar()
 			m.composerQueueView()
 			m.composerCard()
@@ -84,7 +79,6 @@ func (m *Model) composerView() {
 		})
 	})
 	m.composerRiskModal()
-	m.composerWorkspaceModal()
 }
 
 // composerHintView is the empty stats line under the card (#composer-wrap
@@ -122,18 +116,33 @@ func (m *Model) composerBranchBar() {
 	})
 }
 
+// composerWorkspaceVisible mirrors the Web UI's paintWorkspacePick: the
+// workspace control is shown when there is a workspace, and either a new
+// conversation can still pick one or the workspace is a git repository.
+func (m *Model) composerWorkspaceVisible() bool {
+	if m.S.CurrentCwd() == "" {
+		return false
+	}
+	canPick := m.S.CurrentID == "" && !(m.S.Current != nil && m.S.Current.Running)
+	repo := m.S.Git.Branches != nil && m.S.Git.Branches.Repo
+	return canPick || repo
+}
+
 // hasComposerMetaRow mirrors the Web UI's updateMetaRow: the branch row exists
-// when a workspace, a branch, a turn count or a usage snapshot has something to
-// show, so the cost row is not lost when no workspace is selected yet.
+// when a workspace, a branch, a turn count or a usage snapshot has something
+// to show.
 func (m *Model) hasComposerMetaRow() bool {
-	if m.S.CurrentCwd() != "" || m.S.Git.Branches != nil {
+	if m.composerWorkspaceVisible() {
+		return true
+	}
+	if m.S.CurrentCwd() != "" && m.S.Git.Branches != nil && m.S.Git.Branches.Repo {
 		return true
 	}
 	if cur := m.S.Current; cur != nil && len(cur.Turns) > 0 {
 		return true
 	}
 	u := &m.S.Usage
-	return usageChoiceIndex(u) >= 0 || (u.ShowCost && u.Cost != nil)
+	return usageChoiceIndex(u) >= 0
 }
 
 // composerCard is the rounded input box: the attachments, the text area and
@@ -380,39 +389,25 @@ func (m *Model) composerAttachmentsView() {
 	})
 }
 
-// composerFullAccessStrip is the red head strip that says the unrestricted
-// mode is on, with the way back to workspace-write.
-func (m *Model) composerFullAccessStrip() {
-	if !m.S.FullAccess() {
-		return
-	}
-	t := vui.PageTheme()
-	vui.Row().FillWidth().Items(vui.Center).Gap(8).PadX(10).PadY(4).Background(t.Danger).Children(func() {
-		vui.Text("完全权限已开启：不受工作区限制，敏感操作不再询问").Color(t.DangerForeground).Grow(1)
-		if vui.Button("退出完全权限").Small().Clicked() {
-			m.S.SetPermission("workspace-write")
-		}
-	})
-}
-
 // ---------------------------------------------------------------- controls
 
-// workspacePicker switches the workspace a new conversation starts in, and
-// carries the workspace operations (pin, copy path, reveal, remove, add).
+// workspacePicker switches the workspace a new conversation starts in. The
+// options follow public/workspaces.js; management actions live only in the
+// sidebar's workspace menu. Once a conversation starts it is read-only, and
+// like the Web UI's paintWorkspacePick it only remains when the workspace is a
+// git repository.
 func (m *Model) workspacePicker() {
 	if m.S == nil {
 		return
 	}
 	cwd := m.S.CurrentCwd()
-	if cwd == "" {
-		cwd = m.S.WorkDir
-	}
-	if cwd == "" {
+	if !m.composerWorkspaceVisible() {
 		return
 	}
+	canPick := m.S.CurrentID == "" && !(m.S.Current != nil && m.S.Current.Running)
 	t := vui.PageTheme()
 	name := filepath.Base(cwd)
-	if m.S.CurrentID != "" {
+	if !canPick {
 		vui.Row().Items(vui.Center).Gap(4).PadX(4).Children(func() {
 			vui.Icon(Folder)
 			vui.Text(name).FontSize(12).Color(t.MutedForeground)
@@ -425,79 +420,14 @@ func (m *Model) workspacePicker() {
 		m.composer.workspaceMenu = !m.composer.workspaceMenu
 	}
 	vui.Menu(btn, &m.composer.workspaceMenu, func(menu *vui.MenuItems) {
-		for i := range m.S.Workspaces {
-			w := m.S.Workspaces[i]
-			if !w.Exists || m.hiddenWorkspace(w.Path) {
-				continue
+		for _, choice := range app.WorkspaceChoices(m.S.Workspaces, cwd, m.S.Hidden) {
+			item := menu.Item(choice.Label).Checked(choice.Value == cwd)
+			if choice.Desc != "" {
+				item = item.Description(choice.Desc)
 			}
-			if menu.Item(filepath.Base(w.Path)).Checked(w.Path == m.S.WorkDir).Clicked() {
-				m.S.SelectWorkspace(ctx, w.Path)
+			if item.Clicked() {
+				m.S.SelectWorkspace(ctx, choice.Value)
 			}
-		}
-		menu.Separator()
-		if menu.Item("置顶工作区").Clicked() {
-			_ = m.S.PinWorkspace(ctx, m.S.WorkDir, true)
-		}
-		if menu.Item("取消置顶").Clicked() {
-			_ = m.S.PinWorkspace(ctx, m.S.WorkDir, false)
-		}
-		if menu.Item("复制工作区路径").Clicked() {
-			m.copyText(m.S.WorkDir, "已复制工作区路径")
-		}
-		if menu.Item("在文件管理器显示").Clicked() {
-			if err := m.B.Reveal(ctx, m.S.WorkDir); err != nil {
-				m.toast("显示工作区失败：" + err.Error())
-			}
-		}
-		if menu.Item("移出工作区").Clicked() {
-			if err := m.S.RemoveWorkspace(ctx, m.S.WorkDir); err != nil {
-				m.toast("移出工作区失败：" + err.Error())
-			}
-		}
-		menu.Separator()
-		if menu.Item("添加工作区…").Clicked() {
-			m.composer.wsAddOpen = true
-			m.composer.wsAddPath = ""
-		}
-	})
-}
-
-// hiddenWorkspace reports whether a workspace is in the hidden list.
-func (m *Model) hiddenWorkspace(path string) bool {
-	for _, h := range m.S.Hidden {
-		if h == path {
-			return true
-		}
-	}
-	return false
-}
-
-// composerWorkspaceModal asks for the path of a workspace to add.
-func (m *Model) composerWorkspaceModal() {
-	if !m.composer.wsAddOpen {
-		return
-	}
-	ctx := m.Context()
-	vui.Modal(&m.composer.wsAddOpen, "添加工作区", vui.ModalSpec{Width: 480}, func() {
-		vui.Column().FillWidth().Gap(8).Children(func() {
-			vui.Text("输入工作区的绝对路径")
-			field := vui.TextField(&m.composer.wsAddPath, "工作区路径", "/path/to/project")
-			if field.Submitted() {
-				_ = m.S.AddWorkspace(ctx, strings.TrimSpace(m.composer.wsAddPath))
-				m.composer.wsAddOpen = false
-				return
-			}
-		})
-	}, func() {
-		if vui.Button("取消").Small().Clicked() {
-			m.composer.wsAddOpen = false
-		}
-		if vui.Button("添加").Small().Primary().Clicked() {
-			if err := m.S.AddWorkspace(ctx, strings.TrimSpace(m.composer.wsAddPath)); err != nil {
-				m.toast("添加工作区失败：" + err.Error())
-				return
-			}
-			m.composer.wsAddOpen = false
 		}
 	})
 }
@@ -641,7 +571,16 @@ func (m *Model) permissionPicker() {
 		value = app.DefaultPermission(m.S.Settings)
 	}
 	preset := app.PermissionPresetOf(value)
-	btn := pickerButton(preset.Label, Shield)
+	fg := gfx.Color{}
+	if preset.Danger {
+		// .dd.danger .dd-trigger: #c62828 in the light sheet, #ff9e9e in the
+		// dark one.
+		fg = gfx.RGB24(0xc62828)
+		if m.Dark() {
+			fg = gfx.RGB24(0xff9e9e)
+		}
+	}
+	btn := pickerButtonColored(preset.Label, Shield, fg)
 	if btn.Clicked() {
 		m.composer.permMenu = !m.composer.permMenu
 	}
@@ -670,10 +609,9 @@ func (m *Model) composerRiskModal() {
 	if !m.composer.riskOpen {
 		return
 	}
-	vui.Modal(&m.composer.riskOpen, "启用完全权限", vui.ModalSpec{Width: 460}, func() {
+	vui.Modal(&m.composer.riskOpen, "确认启用完全权限？", vui.ModalSpec{Width: 460}, func() {
 		vui.Column().FillWidth().Gap(8).Children(func() {
-			vui.Text("确认启用完全权限？").Bold()
-			vui.Text("启用后不受工作区限制，可读写任意文件、访问网络，且不再询问。")
+			vui.Wrap("启用完全权限后，智能体将不受工作区限制：可以读写任意文件、访问网络，并在不再询问的情况下执行命令。仅建议在你信任当前任务时使用。")
 			vui.Checkbox(&m.composer.riskAck, "我已了解风险，并愿意继续")
 		})
 	}, func() {
@@ -746,12 +684,6 @@ func (m *Model) usageCapsuleView() {
 				}
 			}
 		})
-	}
-	// 花费行不依赖用量胶囊：没有用量数据时也能单独显示开关打开后的金额。
-	if u.ShowCost && u.Cost != nil {
-		vui.Text(fmt.Sprintf("本轮 %s · 累计 %s",
-			app.FormatCost(u.Cost.Turn, u.Cost.Currency),
-			app.FormatCost(u.Cost.Total, u.Cost.Currency))).Small().Muted()
 	}
 }
 

@@ -434,10 +434,12 @@ func (s *State) VisibleThreads() []ThreadRow {
 
 // WorkspaceGroup is one workspace section in the sidebar.
 type WorkspaceGroup struct {
-	Path    string
-	Pinned  bool
-	Exists  bool
-	Threads []ThreadRow
+	Path           string
+	Pinned         bool
+	Exists         bool
+	Threads        []ThreadRow
+	AllThreads     []ThreadRow
+	CandidateTotal int
 }
 
 // WorkspaceGroups groups the loaded threads under saved workspaces, the
@@ -452,6 +454,7 @@ func (s *State) WorkspaceGroups() []WorkspaceGroup {
 	seen := map[string]bool{}
 	paths := make([]string, 0, len(s.Workspaces)+2)
 	byPath := map[string]apiWorkspace{}
+	saved := map[string]bool{}
 	add := func(p string) {
 		if p == "" || seen[p] || (!ignoreHidden && hidden[p]) {
 			return
@@ -461,6 +464,7 @@ func (s *State) WorkspaceGroups() []WorkspaceGroup {
 	}
 	for _, w := range s.Workspaces {
 		byPath[w.Path] = apiWorkspace{Pinned: w.Pinned, Exists: w.Exists}
+		saved[w.Path] = true
 		add(w.Path)
 	}
 	add(s.WorkDir)
@@ -476,12 +480,20 @@ func (s *State) WorkspaceGroups() []WorkspaceGroup {
 			}
 		}
 		candidates = FilterThreads(candidates, s.SearchQuery)
+		allThreads := OrderThreads(candidates, s.SortMode)
+		visible, _ := WorkspaceSessionWindow(candidates, s.SessionLimitEnabled, s.SessionLimitCount, s.CurrentID)
 		w := byPath[p]
+		exists := true
+		if saved[p] {
+			exists = w.Exists
+		}
 		groups = append(groups, WorkspaceGroup{
-			Path:    p,
-			Pinned:  w.Pinned,
-			Exists:  w.Exists,
-			Threads: OrderThreads(candidates, s.SortMode),
+			Path:           p,
+			Pinned:         w.Pinned,
+			Exists:         exists,
+			Threads:        OrderThreads(visible, s.SortMode),
+			AllThreads:     allThreads,
+			CandidateTotal: len(candidates),
 		})
 	}
 	return groups
@@ -515,6 +527,29 @@ func (s *State) SetArchivedFilter(filter string) {
 	s.ArchivedFilter = filter
 	if s.Local != nil {
 		s.Local.ArchivedFilter = filter
+		s.saveLocal()
+	}
+}
+
+// SetViewMode selects tree, flat workspace, or attention mode and persists it.
+func (s *State) SetViewMode(mode string) {
+	if mode != ViewModeWorkspace && mode != ViewModeAttention {
+		mode = ViewModeTree
+	}
+	s.ViewMode = mode
+	if s.Local != nil {
+		s.Local.ViewMode = mode
+		s.saveLocal()
+	}
+}
+
+// SetSessionLimit enables or disables the per-workspace session window and
+// persists both the switch and its count.
+func (s *State) SetSessionLimit(enabled bool, count int) {
+	s.SessionLimitEnabled, s.SessionLimitCount = NormalizeWorkspaceSessionLimit(enabled, count)
+	if s.Local != nil {
+		s.Local.SessionLimitEnabled = s.SessionLimitEnabled
+		s.Local.SessionLimitCount = s.SessionLimitCount
 		s.saveLocal()
 	}
 }

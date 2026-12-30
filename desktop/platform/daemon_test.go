@@ -303,6 +303,123 @@ func TestRunStartFailureSkipsHealth(t *testing.T) {
 	}
 }
 
+// TestRunMergesShellEnv: the login shell environment is merged over the App's
+// (launchd's minimal) environment before cdx start, so the daemon inherits the
+// API keys a terminal would have.
+func TestRunMergesShellEnv(t *testing.T) {
+	state := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(state, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var startEnv []string
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ: func() []string {
+			return []string{"PATH=/usr/bin:/bin", "HOME=/Users/me", "APP_ONLY=1"}
+		},
+		ShellEnv: func() []string {
+			return []string{"PATH=/opt/homebrew/bin:/usr/bin", "ALIYUN_BAILIAN_API_KEY=sk-test"}
+		},
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
+	}
+	deps.RunCmd = func(_, name string, args, env []string) (string, string, error) {
+		startEnv = env
+		return "", "", nil
+	}
+	if _, err := Run(deps); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if v, ok := envValue(startEnv, "ALIYUN_BAILIAN_API_KEY"); !ok || v != "sk-test" {
+		t.Fatalf("cdx start env is missing the shell API key: %v", startEnv)
+	}
+	if v, _ := envValue(startEnv, "PATH"); v != "/opt/homebrew/bin:/usr/bin:/Users/me/.local/bin:/usr/local/bin:/Users/me/go/bin" {
+		t.Fatalf("PATH = %q, want the shell PATH augmented", v)
+	}
+	if v, ok := envValue(startEnv, "APP_ONLY"); !ok || v != "1" {
+		t.Fatalf("app-only var lost: %v", startEnv)
+	}
+	if !contains(startEnv, "CDX_NO_OPEN=1") {
+		t.Fatalf("CDX_NO_OPEN=1 missing: %v", startEnv)
+	}
+	paths := 0
+	for _, kv := range startEnv {
+		if strings.HasPrefix(kv, "PATH=") {
+			paths++
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("PATH appears %d times: %v", paths, startEnv)
+	}
+}
+
+// TestRunShellEnvFallback: a nil shell capture leaves the App environment as it was.
+func TestRunShellEnvFallback(t *testing.T) {
+	state := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(state, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var startEnv []string
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return []string{"PATH=/usr/bin:/bin", "HOME=/Users/me"} },
+		ShellEnv: func() []string { return nil },
+		RunCmd: func(_, _ string, _, env []string) (string, string, error) {
+			startEnv = env
+			return "", "", nil
+		},
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
+	}
+	if _, err := Run(deps); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if v, _ := envValue(startEnv, "PATH"); v != "/usr/bin:/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin" {
+		t.Fatalf("PATH = %q, want the app PATH augmented", v)
+	}
+	if v, ok := envValue(startEnv, "HOME"); !ok || v != "/Users/me" {
+		t.Fatalf("HOME lost: %v", startEnv)
+	}
+}
+
 func contains(list []string, want string) bool {
 	for _, v := range list {
 		if v == want {

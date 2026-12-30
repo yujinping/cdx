@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 
+	"github.com/yujinping/cdx/api"
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/platform"
 )
@@ -36,6 +38,8 @@ type settingsState struct {
 	// costChecks is rebuilt after every /api/cost response. Pointers are
 	// stable between frames, which is what a Viva Checkbox binds to.
 	costChecks map[string]*bool
+	// costUnchecked backs the disabled checkbox of a row without a draft.
+	costUnchecked bool
 }
 
 func (st *settingsState) syncFrom(s *app.State, local *platform.LocalConfig) {
@@ -158,6 +162,11 @@ func (m *Model) settingsModal() {
 			m.settingsGeneralTab()
 		})
 	}, func() {
+		// The Web UI's optimize pane has no 完成: its footer is the cost action bar.
+		if m.settingsTab == settingsTabOptimize {
+			m.settingsOptimizeActions()
+			return
+		}
 		if vui.Button("完成").Primary().Clicked() {
 			m.settingsOpen = false
 		}
@@ -215,11 +224,6 @@ func (m *Model) settingsGeneralTab() {
 					m.settings.syncServerFrom(m.S)
 				}
 			}
-			if m.settingsToggleRow(&m.settings.showCost, "显示花费",
-				"默认关闭：在本轮与累计花费可用时显示在输入框下方") {
-				_ = m.S.SetShowCost(m.settings.showCost)
-				m.settings.syncLocalFrom(m.Local)
-			}
 
 			permissionChoices := []string{"read-only", "workspace-write", "full-access"}
 			permissionNames := map[string]string{
@@ -269,76 +273,207 @@ func (m *Model) settingsGeneralTab() {
 				vui.Text("「关注」视图里保留最近已读的会话条数；0 不显示已读分组").FontSize(12).Color(vui.PageTheme().MutedForeground)
 			})
 		})
-	})
+	}).PadRight(scrollbarGutter).AlwaysScrollbars()
 }
 
+// costStatusText mirrors the Web UI's costStatusText: the pill a row carries
+// instead of the raw status code.
+func costStatusText(status string) string {
+	switch status {
+	case "ok":
+		return "已符合"
+	case "unset":
+		return "未设置"
+	case "different":
+		return "与建议不同"
+	case "info":
+		return "只读"
+	}
+	if status == "" {
+		return "只读"
+	}
+	return status
+}
+
+// costRecommended reports whether a row has a recommendation to show.
+func costRecommended(item api.CostConfigItem) bool {
+	rec := strings.TrimSpace(string(item.Recommended))
+	return rec != "" && rec != "null"
+}
+
+// settingsOptimizeTab is the Web UI's #pane-cost: a fixed subtitle above the
+// scrolling .cost-body; the action bar lives in the modal footer.
 func (m *Model) settingsOptimizeTab() {
 	if m.S == nil || m.S.Cost == nil {
 		vui.Text("正在加载配置体检…").Muted()
 		return
 	}
 	cost := m.S.Cost
-	vui.Text("配置体检").Bold()
-	if len(cost.Items) == 0 {
-		vui.Text("没有需要检查的配置项").Muted()
-	} else {
-		for i := range cost.Items {
-			vui.KeyInt(i)
-			item := cost.Items[i]
-			vui.Column().FillWidth().Pad(10).Gap(4).Background(vui.PageTheme().Card).Children(func() {
-				vui.Row().FillWidth().Gap(8).Children(func() {
-					checked := m.settings.costChecks[item.Key]
-					if item.Editable && checked != nil {
-						vui.Checkbox(checked, "应用此项")
-					}
-					vui.Text(item.Label).Bold().Grow(1)
-					if item.Status != "" {
-						vui.Text(item.Status).Muted()
-					}
-				})
-				vui.Text("当前：" + formatConfigValue(item.Current, item.Unit)).Muted()
-				if len(item.Recommended) > 0 && string(item.Recommended) != "null" {
-					vui.Text("建议：" + formatConfigValue(item.Recommended, item.Unit))
-				}
-				if item.Why != "" {
-					vui.Text(item.Why)
-				}
-			})
-		}
-	}
-
-	selected := m.selectedCostKeys()
-	if vui.Button(fmt.Sprintf("应用选中项（%d）", len(selected))).Primary().Disabled(len(selected) == 0).Clicked() {
-		if err := m.S.CostApply(m.Context(), selected); err == nil {
-			m.syncCostChecks()
-		}
-	}
-	if vui.Button("重新检查").Small().Clicked() {
-		m.refreshCostReview()
-	}
-
-	vui.Text("价格与写入").Bold()
-	modelLine := strings.TrimSpace(cost.Model)
-	if modelLine == "" {
-		modelLine = "未设置"
-	}
-	vui.Text("模型：" + modelLine)
+	bits := make([]string, 0, 3)
 	if cost.Provider != "" {
-		vui.Text("提供方：" + cost.Provider).Muted()
+		bits = append(bits, cost.Provider)
 	}
-	if cost.Pricing.Source != "" {
-		price := "价格来源：" + cost.Pricing.Source
-		if cost.Pricing.Currency != "" {
-			price += " · " + cost.Pricing.Currency
-		}
-		vui.Text(price).Muted()
+	if cost.Model != "" {
+		bits = append(bits, cost.Model)
 	}
 	if cost.ConfigPath != "" {
-		vui.Text("配置文件：" + cost.ConfigPath).Muted().Ellipsis()
+		bits = append(bits, shortPath(cost.ConfigPath))
 	}
+	subtitle := strings.Join(bits, " · ")
+	if subtitle == "" {
+		subtitle = "读取当前会话与 Codex 配置"
+	}
+	// #cost-sub: 12px --muted-2, fixed above the scroll area, 16px under the tabs.
+	vui.Text(subtitle).FontSize(12).Color(m.muted2()).PadTop(8).Ellipsis()
+	vui.Scroll().FillWidth().Grow(1).Children(func() {
+		vui.Column().FillWidth().Gap(18).Children(m.settingsOptimizeBody)
+	}).PadRight(scrollbarGutter).AlwaysScrollbars()
+}
 
-	if vui.Switch(&m.settings.cacheBreakWarn, "缓存破坏提醒").Changed() {
-		_ = m.S.SetCacheBreakWarn(m.settings.cacheBreakWarn)
-		m.settings.syncLocalFrom(m.Local)
+// settingsOptimizeBody is the Web UI's .cost-body: two sections 18px apart.
+func (m *Model) settingsOptimizeBody() {
+	cost := m.S.Cost
+	vui.Column().FillWidth().Children(func() {
+		m.costSectionTitle("配置体检")
+		if len(cost.Items) == 0 {
+			vui.Text("没有需要检查的配置项").FontSize(12).Color(m.muted2())
+			return
+		}
+		for i := range cost.Items {
+			vui.KeyInt(i)
+			m.costRow(cost.Items[i], i == 0)
+		}
+	})
+	vui.Column().FillWidth().Children(func() {
+		m.costSectionTitle("价格与写入")
+		m.costPricingNote(cost)
+	})
+}
+
+// costSectionTitle is .cost-sec h3: 11.5px semibold muted, 8px above its body.
+func (m *Model) costSectionTitle(title string) {
+	vui.Text(title).FontSize(11.5).Weight(gfx.WeightSemibold).Color(vui.PageTheme().MutedForeground).PadBottom(8)
+}
+
+// costRow is one .cost-row: an 18px checkbox column, the title/key/badge and
+// why column, and the value column; a hairline separates rows.
+func (m *Model) costRow(item api.CostConfigItem, first bool) {
+	t := vui.PageTheme()
+	if !first {
+		vui.Row().FillWidth().Height(1).Background(m.borderSoft())
 	}
+	row := vui.Row().FillWidth().Gap(8).PadBottom(10)
+	if !first {
+		row = row.PadTop(10)
+	}
+	row.Children(func() {
+		// .cost-row input: 18px column, 5px down, disabled (35%) when read-only.
+		vui.Row().Width(18).Shrink(0).PadTop(4).Children(func() {
+			checked := m.settings.costChecks[item.Key]
+			if checked == nil {
+				checked = &m.settings.costUnchecked
+			}
+			vui.Checkbox(checked, "").Disabled(!item.Editable)
+		})
+		vui.Column().Grow(1).Shrink(1).Children(func() {
+			vui.Row().FillWidth().Items(vui.Center).Gap(7).Children(func() {
+				vui.Text(item.Label).FontSize(14)
+				vui.Text(item.Key).Mono().FontSize(11.5).Color(t.MutedForeground)
+				m.costBadge(item.Status)
+			})
+			if item.Why != "" {
+				vui.Row().FillWidth().PadTop(3).Children(func() {
+					vui.Wrap(item.Why).FontSize(12).LineHeight(18.6).Color(m.muted2()).Grow(1)
+				})
+			}
+		})
+		// .cost-val: the current value, and the accent recommendation when editable.
+		vui.Row().Shrink(0).Items(vui.Center).Gap(6).Children(func() {
+			vui.Text(formatConfigValue(item.Current, item.Unit)).Mono().FontSize(12).Color(m.textDim())
+			if item.Editable && costRecommended(item) {
+				vui.Text("→ " + formatConfigValue(item.Recommended, item.Unit)).Mono().FontSize(12).Color(t.Primary)
+			}
+		})
+	})
+}
+
+// costBadge is the Web UI's .cost-badge pill: ok is green, different/unset
+// warn, everything else muted.
+func (m *Model) costBadge(status string) {
+	t := vui.PageTheme()
+	text := costStatusText(status)
+	badge := vui.Badge(text).Ghost().FontSize(11).Radius(999).PadSides(1, 7, 1, 7)
+	switch status {
+	case "ok":
+		c := gfx.RGB24(0x4ade80)
+		badge.Color(c).Background(tint(c, 0.07)).Border(1, tint(c, 0.32))
+	case "different", "unset":
+		c := t.Warning
+		badge.Color(c).Background(tint(c, 0.07)).Border(1, tint(c, 0.34))
+	default:
+		badge.Color(m.muted2()).Border(1, t.Border)
+	}
+}
+
+// costPricingNote is the .cost-note under 价格与写入: the price line, the
+// pricing/config/backup paths and the cache warning.
+func (m *Model) costPricingNote(cost *api.CostResponse) {
+	p := cost.Pricing
+	const lineH = float32(19.8) // 12px × 1.65
+	present := p.Source != "" || p.Currency != "" || p.Timezone != "" || p.PeakStart != 0 || p.PeakEnd != 0 || p.File != "" || p.Note != ""
+	price := "未找到价格表"
+	if present {
+		source := "内置"
+		if p.Source == "override" {
+			source = "本地覆盖"
+		}
+		price = fmt.Sprintf("价格：%s · %s/百万 tokens · 忙时 %d:00–%d:00 · %s", source, p.Currency, p.PeakStart, p.PeakEnd, p.Timezone)
+		if p.Note != "" {
+			price += " · " + p.Note
+		}
+	}
+	vui.Column().FillWidth().Children(func() {
+		vui.Text(price).FontSize(12).LineHeight(lineH).Color(m.muted2())
+		vui.Row().FillWidth().Items(vui.Center).Children(func() {
+			vui.Text("覆盖文件：").FontSize(12).LineHeight(lineH).Color(m.muted2())
+			vui.Text(shortPath(p.File)).Mono().FontSize(11.5).Color(m.textDim())
+		})
+		vui.Row().FillWidth().Items(vui.Center).Children(func() {
+			vui.Text("写入目标：").FontSize(12).LineHeight(lineH).Color(m.muted2())
+			vui.Text(shortPath(cost.ConfigPath)).Mono().FontSize(11.5).Color(m.textDim())
+			vui.Text("，写前备份到 ").FontSize(12).LineHeight(lineH).Color(m.muted2())
+			vui.Text(shortPath(cost.BackupsDir)).Mono().FontSize(11.5).Color(m.textDim())
+			vui.Text("。").FontSize(12).LineHeight(lineH).Color(m.muted2())
+		})
+		vui.Text("为避免当前会话缓存失效，应用后不热加载，新会话生效。").FontSize(12).LineHeight(lineH).Weight(gfx.WeightSemibold).Color(m.textDim())
+	})
+}
+
+// settingsOptimizeActions is the fixed action bar of the optimize tab: the
+// cache-break guard on the left, 重新检查 and 应用选中项 on the right.
+func (m *Model) settingsOptimizeActions() {
+	if m.S == nil || m.S.Cost == nil {
+		return
+	}
+	t := vui.PageTheme()
+	vui.Row().FillWidth().Items(vui.Center).Gap(8).Children(func() {
+		if vui.Checkbox(&m.settings.cacheBreakWarn, "缓存破坏提醒").FontSize(12).Color(t.MutedForeground).Changed() {
+			_ = m.S.SetCacheBreakWarn(m.settings.cacheBreakWarn)
+			m.settings.syncLocalFrom(m.Local)
+		}
+		vui.Row().Grow(1)
+		if vui.Button("重新检查").Ghost().Clicked() {
+			m.refreshCostReview()
+		}
+		selected := m.selectedCostKeys()
+		label := "应用选中项"
+		if len(selected) > 0 {
+			label = fmt.Sprintf("应用选中项（%d）", len(selected))
+		}
+		if vui.Button(label).Primary().Disabled(len(selected) == 0).Clicked() {
+			if err := m.S.CostApply(m.Context(), selected); err == nil {
+				m.syncCostChecks()
+			}
+		}
+	})
 }
