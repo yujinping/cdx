@@ -97,22 +97,7 @@ func (m *Model) sidebarView() {
 		return
 	}
 
-	// A drag leaves the new width in Pos. The same Pos also moves when the
-	// window gets too narrow (the splitter clamps it), so only a change inside
-	// the same span is taken as the user's choice and persisted.
-	if m.sideSplit.Span > 0 {
-		if m.sideSplit.Span == m.sideSpan {
-			if m.sideSettle {
-				m.sideSettle = false
-			} else if m.sideSplit.Pos != m.sideWidth() {
-				_ = m.S.SetSidebarWidth(m.sideSplit.Pos)
-			}
-		}
-		m.sideSpan = m.sideSplit.Span
-	}
-	m.sideSplit.Pos = m.sideWidth()
-
-	vui.Row().Width(m.sideSplit.Pos).FillHeight().Shrink(0).Children(func() {
+	vui.Row().Width(m.sideDisplayWidth()).FillHeight().Shrink(0).Children(func() {
 		vui.Column().FillHeight().Grow(1).Background(m.sidebarBg()).Children(func() {
 			vui.Column().FillWidth().Grow(1).Children(func() {
 				// The chrome above and the footer below keep the sidebar's 12px
@@ -135,25 +120,28 @@ func (m *Model) sidebarView() {
 		})
 	})
 
-	// The divider renames its hit so a double click can restore the default
-	// width: the Splitter handles its own pointer events, so the event is read
-	// off the canvas under the same identity. Its layout room is the hairline
-	// itself, matching the Web UI's 1px border, so the conversation column
-	// starts where it does there; the pointer's grab strip stays 8px wide.
-	id := vui.ID()
-	vui.Splitter(&m.sideSplit).Mins(platform.MinSidebarWidth, 420).Hit(id, "调整侧栏宽度").SplitterThickness(1)
-	if ev, ok := vui.Canvas().PointerOn(id); ok && ev.Kind == gfx.PointerUp && ev.ClickCount >= 2 {
-		if err := m.S.ResetSidebarWidth(); err == nil {
-			// The next paint must take the new width as the one to show, not
-			// mistake the old Pos for a drag and write it back.
-			m.sideSettle = true
-		}
-	}
+	// The sidebar's hairline is --border-soft, as the Web UI's #sidebar
+	// border-right is; the pointer strip is the transparent 7px .side-resizer
+	// around it (R-59, R-60).
+	m.paneDivider(&m.sideDiv, dividerSpec{
+		label: "调整侧栏宽度",
+		line:  m.borderSoft(),
+		sign:  1,
+		lo:    platform.MinSidebarWidth,
+		width: m.sideDisplayWidth,
+		max:   m.sideMaxWidth,
+		set:   func(w float32) { _ = m.S.SetSidebarWidth(w) },
+		reset: func() { _ = m.S.ResetSidebarWidth() },
+	})
 }
+
+// sidebarRailWidth is the collapsed sidebar's rail: the expand button and the
+// 1px --border-soft line beside it.
+const sidebarRailWidth = 44
 
 // sidebarCapsule is the collapsed rail: one button that expands the sidebar.
 func (m *Model) sidebarCapsule(t *vui.Theme) {
-	vui.Row().Width(44).FillHeight().Shrink(0).Background(m.sidebarBg()).Children(func() {
+	vui.Row().Width(sidebarRailWidth).FillHeight().Shrink(0).Background(m.sidebarBg()).Children(func() {
 		vui.Column().FillHeight().Grow(1).PadTop(8).Items(vui.Center).Children(func() {
 			if iconButton("展开侧栏", PanelLeft).Clicked() {
 				_ = m.S.ToggleSidebar()
@@ -638,54 +626,71 @@ func (m *Model) sidebarWorkspaceRow(r sidebarRow) {
 	name := workspaceNodeName(node)
 	expanded := m.workspaceExpanded(node.Path)
 	open := m.wsMenuOpen(node.Path)
-	row := vui.Row().FillWidth().Height(33).Items(vui.Center).PadLeft(9+float32(r.depth)*14).PadRight(2).Gap(6).
-		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true}).
-		Transition().Hover(vui.Look{}.Background(m.panel2()))
+	// The row is a Stack: content row first, then the hover action layer that
+	// overlays its right edge without taking flow width. Both children stay on
+	// the row's state chain (unlike Absolute, which leaves it), so StateFrom
+	// keeps the actions shown while the pointer is on them.
+	row := vui.Stack().FillWidth().Height(33).PadRight(2).Radius(8).
+		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+	// The highlight follows the row's subtree (StateFrom), not just its own
+	// hit: the pointer is almost always on the name button or an action, and
+	// Viva's Hover look reads only the element's own state unless it follows.
+	// One StateFrom means the row and its hover-revealed actions animate the
+	// same timeline, so the whole row fades as a single band.
+	row.StateFrom(row).Transition().Hover(vui.Look{}.Background(m.panel2()))
 	row.Children(func() {
-		hdr := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Hit(vui.ID(), "工作区 "+name)
-		hdr.Children(func() {
-			vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
-				if expanded {
-					vui.Icon(ChevronDown).Width(13).Height(13).Color(m.muted2())
-				} else {
-					vui.Icon(ChevronRight).Width(13).Height(13).Color(m.muted2())
-				}
-				if node.Synthetic {
+		content := vui.Row().FillWidth().Height(33).Items(vui.Center).PadLeft(9 + float32(r.depth)*14).Gap(6)
+		content.Children(func() {
+			// Suppress the Ghost recipe's own hover fill (a pill inside the
+			// row): the row band is the only hover surface, as .ws-row:hover is.
+			hdr := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Hit(vui.ID(), "工作区 "+name).
+				Hover(vui.Look{}.Background(gfx.Color{}))
+			hdr.Children(func() {
+				vui.Row().FillWidth().Items(vui.Center).Gap(6).Children(func() {
 					if expanded {
-						vui.Icon(FolderOpen).Width(13).Height(13).Color(m.muted2())
+						vui.Icon(ChevronDown).Width(13).Height(13).Color(m.muted2())
 					} else {
-						vui.Icon(Folder).Width(13).Height(13).Color(m.muted2())
+						vui.Icon(ChevronRight).Width(13).Height(13).Color(m.muted2())
 					}
-				}
-				if node.Pinned {
-					pin := vui.Row().Items(vui.Center).Hit(vui.ID(), "已置顶："+name)
-					pin.Children(func() {
-						vui.Icon(Pin).Width(12).Height(12).Color(m.muted2())
-					})
-				}
-				ink := m.textDim()
-				if node.Synthetic {
-					ink = m.muted2()
-				}
-				vui.Text(name).FontSize(12.5).Weight(gfx.WeightMedium).Ellipsis().Grow(1).Color(ink)
+					if node.Synthetic {
+						if expanded {
+							vui.Icon(FolderOpen).Width(13).Height(13).Color(m.muted2())
+						} else {
+							vui.Icon(Folder).Width(13).Height(13).Color(m.muted2())
+						}
+					}
+					if node.Pinned {
+						pin := vui.Row().Items(vui.Center).Hit(vui.ID(), "已置顶："+name)
+						pin.Children(func() {
+							vui.Icon(Pin).Width(12).Height(12).Color(m.muted2())
+						})
+					}
+					ink := m.textDim()
+					if node.Synthetic {
+						ink = m.muted2()
+					}
+					vui.Text(name).FontSize(12.5).Weight(gfx.WeightMedium).Ellipsis().Grow(1).Color(ink)
+				})
 			})
+			if hdr.Clicked() {
+				m.toggleWorkspaceExpanded(node.Path)
+			}
 		})
-		if hdr.Clicked() {
-			m.toggleWorkspaceExpanded(node.Path)
-		}
-	})
-	// At rest the row shows the session count (shown/candidate when the
-	// session limit truncated it); on hover or keyboard focus the Web UI trades
-	// it for the workspace menu and the new-conversation button (.ws-acts).
-	row.Children(func() {
-		count := app.WorkspaceSessionCount(node)
-		lbl := vui.Text(count.Label).FontSize(10.5).Color(m.muted2()).Shrink(0)
-		lbl.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+		// At rest the row shows the session count (shown/candidate when the
+		// session limit truncated it); on hover or keyboard focus the Web UI
+		// trades it for the workspace menu and the new-conversation button
+		// (.ws-acts).
+		content.Children(func() {
+			count := app.WorkspaceSessionCount(node)
+			lbl := vui.Text(count.Label).FontSize(10.5).Color(m.muted2()).Shrink(0)
+			lbl.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+		})
 	})
 	// .ws-acts is display:none at rest in the Web UI, so the count stays flush
-	// with the row's right edge; overlay the actions so they take no width.
+	// with the row's right edge; stack the actions over it so they take no
+	// width and stay hoverable.
 	row.Children(func() {
-		vui.Row().Height(33).Absolute().Right(2).Top(0).Items(vui.Center).Gap(1).Children(func() {
+		vui.Row().Width(53).Height(33).Self(vui.End).Items(vui.Center).Gap(1).Children(func() {
 			menu := iconButton("工作区操作："+name, Ellipsis)
 			menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
 			if menu.Clicked() {
@@ -699,6 +704,11 @@ func (m *Model) sidebarWorkspaceRow(r sidebarRow) {
 			}
 		})
 	})
+	// .ws-row is clickable as a whole: the padding and the count toggle the
+	// node too, not only the name button.
+	if row.Clicked() {
+		m.toggleWorkspaceExpanded(node.Path)
+	}
 }
 
 // sidebarAttentionHeadRow is one priority group's heading in the 关注 view.
@@ -790,60 +800,84 @@ func (m *Model) sidebarThreadRow(r sidebarRow) {
 	// --border-soft guide line, 7px to the row, 12.5px text. The row is 34px
 	// tall (the Web pitch of a 31px item plus 3px margins) with no outer padding
 	// so the guide lines of neighbours meet.
-	row := vui.Row().FillWidth().Height(34).Items(vui.Center).PadLeft(16+float32(r.depth)*14).PadRight(8).Gap(7).
-		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+	// The row is the guide line plus the Web UI's .thread-item box: the item is
+	// a Stack (content first, then the ⋯ layer that overlays its right edge
+	// without taking flow width) so the whole box — title, timestamp and the
+	// hover actions — is one hover/active surface, as .thread-item is.
+	row := vui.Row().FillWidth().Height(34).PadLeft(16 + float32(r.depth)*14).Gap(7)
 	row.Children(func() {
 		m.sidebarThreadGutter(34)
 	})
 	row.Children(func() {
-		if th.Unread && !active {
-			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
-		}
-		btn := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Height(32).TextStart().PadX(8).Radius(7).
-			Hit(vui.ID(), label)
+		item := vui.Stack().Grow(1).Height(34).Radius(7).
+			HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+		item.StateFrom(item).Transition()
 		if active {
 			// .thread-item.active: --row-active fill, --row-active-border rim
-			// (transparent in the dark sheet) and --text ink; never bold.
-			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder())
+			// (transparent in the dark sheet) and --text ink; never bold. The
+			// active fill wins over :hover, as the Web UI's order does.
+			item = item.Background(m.rowActive()).Border(1, m.rowActiveBorder()).
+				Hover(vui.Look{}.Background(m.rowActive()))
+		} else {
+			item = item.Hover(vui.Look{}.Background(m.panel2()))
 		}
-		if btn.Clicked() {
-			m.openSidebarThread(th.ID)
-		}
-		ink := t.MutedForeground
-		if active {
-			ink = t.Foreground
-		}
-		btn.Children(func() {
-			vui.Row().FillWidth().Items(vui.Center).Children(func() {
-				vui.Text(label).FontSize(12.5).Weight(gfx.WeightRegular).Ellipsis().Grow(1).Color(ink)
+		item.Children(func() {
+			// The item's 8px side padding is the Web's .thread-item padding;
+			// the title button carries no padding of its own.
+			content := vui.Row().FillWidth().Height(34).Items(vui.Center).PadLeft(8).PadRight(8).Gap(7)
+			content.Children(func() {
+				if th.Unread && !active {
+					vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
+				}
+				btn := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Height(32).TextStart().Radius(7).
+					Hit(vui.ID(), label).
+					Hover(vui.Look{}.Background(gfx.Color{}))
+				if btn.Clicked() {
+					m.openSidebarThread(th.ID)
+				}
+				ink := t.MutedForeground
+				if active {
+					ink = t.Foreground
+				}
+				btn.Children(func() {
+					vui.Row().FillWidth().Items(vui.Center).Children(func() {
+						vui.Text(label).FontSize(12.5).Weight(gfx.WeightRegular).Ellipsis().Grow(1).Color(ink).
+							StateFrom(item).Hover(vui.Look{}.Color(t.Foreground))
+					})
+				})
+				if th.Running {
+					vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
+				} else if th.Awaiting {
+					vui.Row().Width(6).Height(6).Radius(3).Background(t.Warning)
+				}
+			})
+			// The Web UI shows the relative time at rest and trades it for the
+			// ⋯ menu while the row is hovered (.thread-item:hover .when/.row-menu).
+			if when := relTimeText(th.UpdatedAt, m.now()); when != "" {
+				content.Children(func() {
+					at := vui.Text(when).FontSize(11).Color(m.muted2()).Shrink(0)
+					at.StateFrom(item).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
+				})
+			}
+		})
+		// .row-menu is display:none at rest, so it overlays the item instead of
+		// shifting the timestamp.
+		item.Children(func() {
+			vui.Row().Width(26).Height(34).Self(vui.End).Items(vui.Center).Children(func() {
+				menu := iconButton("会话操作："+label, Ellipsis)
+				menu.Opacity(0).StateFrom(item).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
+				if menu.Clicked() {
+					*open = !*open
+				}
+				vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarThreadMenu(mi, th) })
 			})
 		})
-		if th.Running {
-			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
-		} else if th.Awaiting {
-			vui.Row().Width(6).Height(6).Radius(3).Background(t.Warning)
+		// The item's padding belongs to the click target: a click outside the
+		// title button still selects the conversation, as the whole
+		// .thread-item does in the Web UI.
+		if item.Clicked() {
+			m.openSidebarThread(th.ID)
 		}
-	})
-	// The Web UI shows the relative time at rest and trades it for the ⋯ menu
-	// while the row is hovered (.thread-item:hover .when/.row-menu). Both are
-	// declared every frame and follow the row through StateFrom.
-	if when := relTimeText(th.UpdatedAt, m.now()); when != "" {
-		row.Children(func() {
-			at := vui.Text(when).FontSize(11).Color(m.muted2()).Shrink(0)
-			at.StateFrom(row).Hover(vui.Look{}.Opacity(0)).Focus(vui.Look{}.Opacity(0))
-		})
-	}
-	// .row-menu is display:none at rest, so it overlays the row instead of
-	// shifting the timestamp.
-	row.Children(func() {
-		vui.Row().Height(34).Absolute().Right(2).Top(0).Items(vui.Center).Children(func() {
-			menu := iconButton("会话操作："+label, Ellipsis)
-			menu.Opacity(0).StateFrom(row).Hover(vui.Look{}.Opacity(1)).Focus(vui.Look{}.Opacity(1)).Transition()
-			if menu.Clicked() {
-				*open = !*open
-			}
-			vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarThreadMenu(mi, th) })
-		})
 	})
 }
 
@@ -856,17 +890,24 @@ func (m *Model) sidebarAttentionThreadRow(r sidebarRow) {
 	t := vui.PageTheme()
 	open := m.threadMenuOpen(th.ID)
 	active := th.ID == m.S.CurrentID
-	row := vui.Row().FillWidth().Height(32).Items(vui.Center).PadSides(6, 8, 6, 8).Gap(7).
+	// The whole row is the highlight surface: 8px radius, StateFrom so the
+	// fill follows the pointer anywhere on the row, active fill over hover.
+	row := vui.Row().FillWidth().Height(32).Items(vui.Center).PadSides(6, 8, 6, 8).Gap(7).Radius(8).
 		HitWith(vui.ID(), "", gfx.HitOptions{Presentational: true})
+	row.StateFrom(row).Transition()
+	if active {
+		row = row.Background(m.rowActive()).Border(1, m.rowActiveBorder()).
+			Hover(vui.Look{}.Background(m.rowActive()))
+	} else {
+		row = row.Hover(vui.Look{}.Background(m.panel2()))
+	}
 	row.Children(func() {
 		if th.Unread && !active {
 			vui.Row().Width(6).Height(6).Radius(3).Background(t.Primary)
 		}
 		btn := vui.Button("").Ghost().Small().Grow(1).Shrink(1).MinWidth(0).Height(28).TextStart().PadX(8).Radius(7).
-			Hit(vui.ID(), label)
-		if active {
-			btn = btn.Background(m.rowActive()).Border(1, m.rowActiveBorder())
-		}
+			Hit(vui.ID(), label).
+			Hover(vui.Look{}.Background(gfx.Color{}))
 		if btn.Clicked() {
 			m.openSidebarThread(th.ID)
 		}
@@ -879,7 +920,8 @@ func (m *Model) sidebarAttentionThreadRow(r sidebarRow) {
 				if active {
 					ink = t.Foreground
 				}
-				vui.Text(label).FontSize(12.5).Color(ink).Ellipsis().Grow(1)
+				vui.Text(label).FontSize(12.5).Color(ink).Ellipsis().Grow(1).
+					StateFrom(row).Hover(vui.Look{}.Color(t.Foreground))
 			})
 		})
 		if th.Running {
@@ -902,6 +944,9 @@ func (m *Model) sidebarAttentionThreadRow(r sidebarRow) {
 		}
 		vui.Menu(menu, open, func(mi *vui.MenuItems) { m.sidebarThreadMenu(mi, th) })
 	})
+	if row.Clicked() {
+		m.openSidebarThread(th.ID)
+	}
 }
 
 // now is the model's clock: the Web UI's relative timestamps follow it.

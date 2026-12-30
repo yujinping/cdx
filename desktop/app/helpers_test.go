@@ -57,6 +57,7 @@ type fakeBackend struct {
 	gitCheckFn   func(context.Context, string, string) (api.GitBranchesResponse, error)
 	fsFn         func(context.Context, string, bool) (api.FSResponse, error)
 	filesFn      func(context.Context, string, string) (api.FilesResponse, error)
+	fileSearchFn func(context.Context, string, string) (api.FileSearchResponse, error)
 	fileFn       func(context.Context, string, string) (api.FileViewResponse, error)
 	skillsFn     func(context.Context, string) (api.SkillsResponse, error)
 	costFn       func(context.Context) (api.CostResponse, error)
@@ -254,6 +255,13 @@ func (f *fakeBackend) Files(ctx context.Context, cwd, query string) (api.FilesRe
 		return f.filesFn(ctx, cwd, query)
 	}
 	return api.FilesResponse{OK: true, CWD: cwd}, nil
+}
+
+func (f *fakeBackend) FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error) {
+	if f.fileSearchFn != nil {
+		return f.fileSearchFn(ctx, cwd, query)
+	}
+	return api.FileSearchResponse{OK: true, CWD: cwd, Entries: []api.FileSearchEntry{}}, nil
 }
 
 func (f *fakeBackend) File(ctx context.Context, cwd, path string) (api.FileViewResponse, error) {

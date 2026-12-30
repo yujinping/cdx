@@ -237,6 +237,21 @@ func TestGettersDecodeGolden(t *testing.T) {
 			},
 		},
 		{
+			name: "FileSearch", path: api.PathFileSearch, golden: "files-search",
+			query: url.Values{"cwd": {"/tmp/dir"}, "q": {"beta"}},
+			want:  "docs/beta.md|false|1|3",
+			call: func(c *Client) (string, error) {
+				res, err := c.FileSearch(context.Background(), "/tmp/dir", "beta")
+				if err != nil {
+					return "", err
+				}
+				if len(res.Entries) == 0 {
+					return "no entries", nil
+				}
+				return fmt.Sprintf("%s|%t|%d|%d", res.Entries[0].Path, res.Entries[0].Dir, res.Total, res.Scanned), nil
+			},
+		},
+		{
 			name: "File", path: api.PathFile, golden: "file",
 			query: url.Values{"cwd": {"/tmp/dir"}, "path": {"hello.txt"}},
 			want:  "hello.txt|12|hello world\n",

@@ -87,13 +87,6 @@ func TestTabOperations(t *testing.T) {
 	if p.Active != "view:/work/c.go" {
 		t.Fatalf("cycle backward = %q", p.Active)
 	}
-	p.ToggleFull()
-	if !p.Full || !p.RestoreFull() || p.Full {
-		t.Fatal("full toggle/restore failed")
-	}
-	if p.RestoreFull() {
-		t.Fatal("restore when not full should return false")
-	}
 	before := p.Open
 	p.Toggle()
 	if p.Open == before {
@@ -407,6 +400,67 @@ func TestFileTreeLazyLoadAndRefs(t *testing.T) {
 	}
 	if got := s.InsertSelectionRef("/outside/x.go", 0, 0); got != "/outside/x.go" {
 		t.Fatalf("absolute ref = %q", got)
+	}
+}
+
+func TestSearchWorkspaceFilesUsesCurrentCwd(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.WorkDir = "/work"
+	var gotCWD, gotQuery string
+	b.fileSearchFn = func(_ context.Context, cwd, query string) (api.FileSearchResponse, error) {
+		gotCWD, gotQuery = cwd, query
+		return api.FileSearchResponse{
+			OK: true, CWD: cwd,
+			Entries: []api.FileSearchEntry{{Path: "src", Dir: true}, {Path: "src/main.go"}},
+			Total:   2, Scanned: 3,
+		}, nil
+	}
+	res, err := s.SearchWorkspaceFiles(context.Background(), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCWD != "/work" || gotQuery != "main" {
+		t.Fatalf("FileSearch called with cwd=%q query=%q, want /work main", gotCWD, gotQuery)
+	}
+	if len(res.Entries) != 2 || res.Total != 2 || res.Scanned != 3 {
+		t.Fatalf("search result = %+v", res)
+	}
+}
+
+func TestRevealInFileTreeExpandsAncestors(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.WorkDir = "/work"
+	b.fsFn = func(_ context.Context, path string, files bool) (api.FSResponse, error) {
+		return api.FSResponse{OK: true, Path: path, Entries: []api.DirEntry{
+			{Name: "main.go", Path: path + "/main.go", Type: "file"},
+		}}, nil
+	}
+	if err := s.RefreshFileTree(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevealInFileTree(context.Background(), "/work/a/b"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Panel.Files.Expanded["/work/a"] || !s.Panel.Files.Expanded["/work/a/b"] {
+		t.Fatalf("ancestors not expanded: %+v", s.Panel.Files.Expanded)
+	}
+	if _, ok := s.Panel.Files.Nodes["/work/a"]; !ok {
+		t.Fatalf("/work/a not loaded: %+v", s.Panel.Files.Nodes)
+	}
+	if _, ok := s.Panel.Files.Nodes["/work/a/b"]; !ok {
+		t.Fatalf("/work/a/b not loaded: %+v", s.Panel.Files.Nodes)
+	}
+	// A directory outside the workspace is ignored, and so is the root itself.
+	if err := s.RevealInFileTree(context.Background(), "/elsewhere/x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevealInFileTree(context.Background(), "/work"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Panel.Files.Expanded) != 2 {
+		t.Fatalf("out-of-workspace reveal expanded something: %+v", s.Panel.Files.Expanded)
 	}
 }
 

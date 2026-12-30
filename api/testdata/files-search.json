@@ -1,0 +1,12 @@
+{
+  "cwd": "$DIR",
+  "entries": [
+    {
+      "dir": false,
+      "path": "docs/beta.md"
+    }
+  ],
+  "ok": true,
+  "scanned": 3,
+  "total": 1
+}

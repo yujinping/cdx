@@ -134,6 +134,10 @@ func (b *backend) Files(ctx context.Context, cwd, query string) (api.FilesRespon
 	return b.c.Files(ctx, cwd, query)
 }
 
+func (b *backend) FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error) {
+	return b.c.FileSearch(ctx, cwd, query)
+}
+
 func (b *backend) File(ctx context.Context, cwd, path string) (api.FileViewResponse, error) {
 	return b.c.File(ctx, cwd, path)
 }

@@ -157,6 +157,15 @@ func (m *Model) fileTreeView() {
 	t := vui.PageTheme()
 	files := &m.S.Panel.Files
 	m.rebuildTreeRows()
+	if m.panel.focusTreePath != "" {
+		for i, r := range m.panel.rows {
+			if r.Path == m.panel.focusTreePath {
+				m.panel.tree.ScrollIntoView(i)
+				break
+			}
+		}
+		m.panel.focusTreePath = ""
+	}
 
 	vui.Column().FillWidth().FillHeight().Children(func() {
 		head := vui.Row().FillWidth().PadSides(10, 12, 10, 12).Items(vui.Center).Gap(8).Hit(vui.ID(), "复制工作区路径")
@@ -334,22 +343,24 @@ func (m *Model) changesView() {
 						if f.OldPath != "" && f.OldPath != f.Path {
 							label = f.OldPath + " → " + f.Path
 						}
-						vui.Row().FillWidth().Height(27).Items(vui.Center).Gap(5).PadLeft(8).PadRight(8).Children(func() {
-							vui.Icon(FileIconFor(f.Path))
-							if vui.Button(label).Ghost().Small().Grow(1).Clicked() {
-								m.openDiff(f.Path, side)
-							}
+						row := vui.Button(label).Ghost().Small().FillWidth().Height(27).Gap(6).PadSides(8, 7, 8, 7)
+						row.Children(func() {
+							vui.Icon(FileIconFor(f.Path)).Color(t.MutedForeground)
+							vui.Text(label).FontSize(12.5).Grow(1).Ellipsis()
 							if f.Binary {
-								vui.Text("二进制").Small().Muted()
+								vui.Text("二进制").FontSize(11).Color(t.MutedForeground)
 							} else {
 								if add > 0 {
-									vui.Text("+" + strconv.Itoa(add)).Small().Color(t.Success)
+									vui.Text("+" + strconv.Itoa(add)).FontSize(11).Color(t.Success)
 								}
 								if del > 0 {
-									vui.Text("-" + strconv.Itoa(del)).Small().Color(t.Danger)
+									vui.Text("-" + strconv.Itoa(del)).FontSize(11).Color(t.Danger)
 								}
 							}
 						})
+						if row.Clicked() {
+							m.openDiff(f.Path, side)
+						}
 					}
 				})
 			}

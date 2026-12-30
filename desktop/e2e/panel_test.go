@@ -325,7 +325,7 @@ func TestFILES01(t *testing.T) {
 func TestCHANGES01(t *testing.T) {
 	t.Run("CHANGES-01 变更分组 + diff 标签 + 版本切换", func(t *testing.T) {
 		a := StartApp(t)
-		// 打开「右侧栏显示变更」并重新加载设置，让固定「变更」标签出现。
+		// 打开「会话区显示变更」并重新加载设置，让会话区的「变更」标签出现。
 		a.post(t, "/api/settings", map[string]any{"changesTab": true})
 		if err := a.State.LoadSettings(a.Model.Context()); err != nil {
 			t.Fatalf("LoadSettings：%v", err)
@@ -336,15 +336,20 @@ func TestCHANGES01(t *testing.T) {
 		openRightPanel(t, a)
 
 		snap := a.Session.Snapshot()
-		if len(buttonsByLabel(snap, "变更")) == 0 {
-			t.Fatalf("右侧栏没有「变更」固定标签：%s", screenTexts(a))
+		changesTabs := buttonsByLabel(snap, "变更")
+		if len(changesTabs) != 1 {
+			t.Fatalf("会话区应有 1 个「变更」标签（右栏不再有）：%s", screenTexts(a))
+		}
+		// 「变更」排在「会话」右边。
+		sessions := buttonsByLabel(snap, "会话")
+		if len(sessions) == 0 || changesTabs[0].Bounds.X <= sessions[0].Bounds.X {
+			t.Fatalf("「变更」标签应排在「会话」右边：变更=%+v 会话=%+v", changesTabs, sessions)
 		}
 
 		clickLabel(t, a, "变更")
 		waitFor(t, a, 10*time.Second, "变更页加载", func(s vapp.Snapshot) bool {
 			c := a.State.Panel.Changes
-			return a.State.Panel.ActiveTab() != nil && a.State.Panel.ActiveTab().ID == "changes" &&
-				c.Data != nil && len(c.Groups) == 3 &&
+			return c.Data != nil && len(c.Groups) == 3 &&
 				painted(s, "已暂存的更改") && painted(s, "更改") && painted(s, "未跟踪")
 		})
 
@@ -354,9 +359,19 @@ func TestCHANGES01(t *testing.T) {
 				t.Fatalf("变更分组缺少 %q：%s", want, screenTexts(a))
 			}
 		}
-		both := buttonsByLabel(snap, "both.txt")
+		// 变更视图在会话列；右栏文件树里也有一个 both.txt，按列过滤掉。
+		convoRight := float32(1 << 30)
+		if filesTabs := buttonsByLabel(snap, "文件"); len(filesTabs) > 0 {
+			convoRight = filesTabs[0].Bounds.X
+		}
+		both := make([]gfx.Hit, 0, 2)
+		for _, h := range buttonsByLabel(snap, "both.txt") {
+			if h.Bounds.X+h.Bounds.Width <= convoRight {
+				both = append(both, h)
+			}
+		}
 		if len(both) != 2 {
-			t.Fatalf("both.txt 应有 2 行（已暂存 + 工作区），实际 %d：%s", len(both), screenTexts(a))
+			t.Fatalf("both.txt 在会话列应有 2 行（已暂存 + 工作区），实际 %d：%s", len(both), screenTexts(a))
 		}
 		sort.SliceStable(both, func(i, j int) bool { return both[i].Bounds.Y < both[j].Bounds.Y })
 		stagedRow, worktreeRow := both[0], both[1]
@@ -417,5 +432,68 @@ func TestCHANGES01(t *testing.T) {
 		if len(stagedBtns) == 0 || !stagedBtns[0].Disabled {
 			t.Fatalf("单侧改动文件的「已暂存」按钮应禁用：%+v", stagedBtns)
 		}
+	})
+}
+
+// TestFILESEARCH01: the right panel's 搜索文件 button opens the file search
+// overlay over the kernel file index: root entries on an empty query, fuzzy
+// filtering, Enter to preview, a folder result expanding the right tree.
+func TestFILESEARCH01(t *testing.T) {
+	t.Run("FILESEARCH-01 搜索文件浮层（模糊搜索 + 打开 + 展开文件夹）", func(t *testing.T) {
+		a := StartApp(t)
+		openRightPanel(t, a)
+
+		clickLabel(t, a, "搜索文件")
+		waitFor(t, a, 8*time.Second, "搜索浮层", func(s vapp.Snapshot) bool {
+			return painted(s, "搜索文件名或文件夹名") && painted(s, "↑↓ 选择 · Enter 打开 · Esc 关闭")
+		})
+		// Empty query lists the workspace root: folders first, then files.
+		waitFor(t, a, 8*time.Second, "根层条目", func(s vapp.Snapshot) bool {
+			return len(buttonsByLabel(s, "打开 src")) == 1 &&
+				len(buttonsByLabel(s, "打开 README.md")) == 1
+		})
+
+		// Fuzzy filter narrows to src/app.js.
+		clickLabel(t, a, "搜索文件输入")
+		typeText(t, a, "app")
+		waitFor(t, a, 8*time.Second, "过滤到 app.js", func(s vapp.Snapshot) bool {
+			return len(buttonsByLabel(s, "打开 src/app.js")) == 1 &&
+				len(buttonsByLabel(s, "打开 README.md")) == 0
+		})
+
+		// Enter opens the file preview in the conversation column and closes.
+		press(t, a, "enter")
+		waitFor(t, a, 10*time.Second, "打开 app.js 预览", func(s vapp.Snapshot) bool {
+			return !painted(s, "搜索文件名或文件夹名") &&
+				a.State.Panel.View.Path == a.WorkDir+"/src/app.js" &&
+				painted(s, "export function hello")
+		})
+
+		// A folder result expands the right tree and closes the overlay.
+		clickLabel(t, a, "搜索文件")
+		waitFor(t, a, 5*time.Second, "再次打开搜索浮层", func(s vapp.Snapshot) bool {
+			return painted(s, "搜索文件名或文件夹名")
+		})
+		clickLabel(t, a, "搜索文件输入")
+		typeText(t, a, "src")
+		waitFor(t, a, 5*time.Second, "过滤到 src 文件夹", func(s vapp.Snapshot) bool {
+			return len(buttonsByLabel(s, "打开 src")) == 1
+		})
+		clickLabel(t, a, "打开 src")
+		waitFor(t, a, 8*time.Second, "右栏展开 src", func(s vapp.Snapshot) bool {
+			return !painted(s, "搜索文件名或文件夹名") &&
+				a.State.Panel.Files.Expanded[a.WorkDir+"/src"] &&
+				painted(s, "app.js")
+		})
+
+		// Esc closes the overlay without opening anything.
+		clickLabel(t, a, "搜索文件")
+		waitFor(t, a, 5*time.Second, "第三次打开搜索浮层", func(s vapp.Snapshot) bool {
+			return painted(s, "搜索文件名或文件夹名")
+		})
+		press(t, a, "escape")
+		waitFor(t, a, 5*time.Second, "Esc 关闭搜索浮层", func(s vapp.Snapshot) bool {
+			return !painted(s, "搜索文件名或文件夹名")
+		})
 	})
 }

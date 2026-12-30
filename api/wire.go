@@ -20,6 +20,7 @@ const (
 	PathState         = "/api/state"
 	PathFS            = "/api/fs"
 	PathFiles         = "/api/files"
+	PathFileSearch    = "/api/files/search"
 	PathFile          = "/api/file"
 	PathGitStatus     = "/api/git/status"
 	PathGitDiff       = "/api/git/diff"
@@ -353,6 +354,21 @@ type FilesResponse struct {
 	CWD   string   `json:"cwd"`
 	Files []string `json:"files"`
 	Total int      `json:"total"`
+}
+
+// FileSearchEntry 是 GET /api/files/search 命中的一个文件或文件夹。
+type FileSearchEntry struct {
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+}
+
+// FileSearchResponse 是 GET /api/files/search 的响应（桌面文件搜索浮层）。
+type FileSearchResponse struct {
+	OK      bool              `json:"ok"`
+	CWD     string            `json:"cwd"`
+	Entries []FileSearchEntry `json:"entries"`
+	Total   int               `json:"total"`
+	Scanned int               `json:"scanned"`
 }
 
 // FileViewResponse 是 GET /api/file 的响应（右栏文本预览）。

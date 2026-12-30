@@ -99,7 +99,7 @@ func TestSettingsModalGeneralToggles(t *testing.T) {
 	}
 	for _, want := range []string{
 		"会话区收起过程", "短指令不更改会话标题", "回合完成后弹出桌面通知",
-		"隐藏 .gitignore 忽略的文件", "右侧栏显示「变更」",
+		"隐藏 .gitignore 忽略的文件", "会话区显示「变更」",
 	} {
 		if !hasHit(snap, want) {
 			t.Errorf("settings modal is missing switch %q", want)

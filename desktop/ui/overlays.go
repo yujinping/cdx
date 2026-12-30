@@ -11,6 +11,7 @@ import (
 // overlaysView declares everything that floats above the three-pane shell.
 func (m *Model) overlaysView() {
 	m.paletteModal()
+	m.fileSearchModal()
 	m.settingsModal()
 	m.diagModal()
 	m.sidebarOverlays()

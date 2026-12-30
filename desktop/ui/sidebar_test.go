@@ -635,6 +635,36 @@ func TestSidebarThreadRowOpensThread(t *testing.T) {
 	}
 }
 
+// TestSidebarThreadRowPaddingClickOpensThread: the .thread-item box is the
+// click target as a whole, so a click in its padding (outside the title
+// button) opens the conversation too, like the Web row.
+func TestSidebarThreadRowPaddingClickOpensThread(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.WorkDir = "/work/a"
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Name: "甲会话", Cwd: "/work/a", UpdatedAt: 1}}
+	f.RPCFn = func(context.Context, string, any, int) (json.RawMessage, error) {
+		return json.RawMessage(`{"data":[]}`), nil
+	}
+	d := openDriver(t, m)
+	title, ok := innermostHitByLabel(d.Snapshot(), "甲会话")
+	if !ok {
+		t.Fatal("the thread row is missing")
+	}
+	item, ok := rowHit(d.Snapshot(), title)
+	if !ok {
+		t.Fatalf("the thread item hit is missing: %v", d.Snapshot().Hits)
+	}
+	// The title button starts 8px inside the item (its padding); click that
+	// padding strip instead of the button.
+	x, y := item.Bounds.X+4, item.Bounds.Y+item.Bounds.Height/2
+	if err := d.Click(x, y); err != nil {
+		t.Fatalf("click thread item padding: %v", err)
+	}
+	if m.S.CurrentID != "t1" {
+		t.Fatalf("clicking the thread item's padding opened %q, want t1", m.S.CurrentID)
+	}
+}
+
 // TestSidebarThreadMenu: the row's ⋯ menu renames, forks, compacts, exports,
 // copies the resume command, archives and deletes.
 func TestSidebarThreadMenu(t *testing.T) {
@@ -891,4 +921,404 @@ func innermostHitByLabel(s vapp.Snapshot, label string) (gfx.Hit, bool) {
 		}
 	}
 	return best, found
+}
+
+// labelAlphaNear returns the painted alpha of the label with the given value
+// whose bounds start right of x.
+func labelAlphaNear(s vapp.Snapshot, value string, minX float32) (float32, bool) {
+	for _, l := range s.Labels {
+		if l.Value == value && l.Bounds.X >= minX {
+			return l.Color.Alpha, true
+		}
+	}
+	return 0, false
+}
+
+// moveHit moves the pointer over a hit's centre and repaints, like the real
+// pointer path from the row onto its hover actions.
+func moveHit(t *testing.T, d *vapp.Driver, h gfx.Hit) {
+	t.Helper()
+	b := h.Bounds
+	if err := d.Move(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
+		t.Fatalf("move to %q: %v", h.Label, err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatalf("paint after move to %q: %v", h.Label, err)
+	}
+}
+
+// TestSidebarThreadRowActionsStayHovered: the hover-revealed ⋯ button is part
+// of the row's state tree, so moving the pointer from the row onto it keeps
+// the row hovered (the timestamp stays hidden, the button stays visible) and
+// the click opens the menu.
+func TestSidebarThreadRowActionsStayHovered(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.Now = func() time.Time { return time.Unix(200, 0) }
+	m.S.WorkDir = "/work/a"
+	m.S.Workspaces = []api.WorkspaceView{{Path: "/work/a", Exists: true}}
+	m.S.Threads = []app.ThreadRow{
+		{ID: "t1", Name: "甲会话", Cwd: "/work/a", UpdatedAt: 195},
+		{ID: "t2", Name: "乙会话", Cwd: "/work/a", UpdatedAt: 190},
+	}
+	m.S.CurrentID = "t1" // the selected row's ⋯ must be just as reachable
+	d := openDriver(t, m)
+
+	hoverHit(t, d, "甲会话")
+	snap := d.Snapshot()
+	if a, ok := labelAlphaNear(snap, "刚刚", 100); !ok || a != 0 {
+		t.Fatalf("hovered row still paints the timestamp: alpha=%v ok=%v", a, ok)
+	}
+	menu, ok := hitByLabel(snap, "会话操作：甲会话")
+	if !ok {
+		t.Fatalf("thread row actions are missing: %v", snap.Hits)
+	}
+	moveHit(t, d, menu)
+	snap = d.Snapshot()
+	if a, ok := labelAlphaNear(snap, "刚刚", 100); !ok || a != 0 {
+		t.Fatalf("moving onto ⋯ dropped the row hover: timestamp alpha=%v ok=%v", a, ok)
+	}
+	clickHit(t, d, "会话操作：甲会话")
+	if !hasHit(d.Snapshot(), "重命名") {
+		t.Fatal("clicking ⋯ from the hovered row did not open the thread menu")
+	}
+}
+
+// TestSidebarWorkspaceRowActionsStayHovered: moving the pointer from a
+// workspace row onto its ＋ and ⋯ actions keeps the row hovered (the count
+// stays hidden) and both buttons act.
+func TestSidebarWorkspaceRowActionsStayHovered(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work/a"
+	m.S.Workspaces = []api.WorkspaceView{
+		{Path: "/work/a", Exists: true},
+		{Path: "/work/b", Exists: true},
+	}
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Name: "甲会话", Cwd: "/work/a", UpdatedAt: 2}}
+	d := openDriver(t, m)
+
+	hoverHit(t, d, "工作区 b")
+	snap := d.Snapshot()
+	edge := m.sideWidth()
+	if a, ok := labelAlphaNear(snap, "0", edge-60); !ok || a != 0 {
+		t.Fatalf("hovered workspace still paints the count: alpha=%v ok=%v", a, ok)
+	}
+	plus, ok := hitByLabel(snap, "在此新建会话：b")
+	if !ok {
+		t.Fatalf("workspace actions are missing: %v", snap.Hits)
+	}
+	moveHit(t, d, plus)
+	snap = d.Snapshot()
+	if a, ok := labelAlphaNear(snap, "0", edge-60); !ok || a != 0 {
+		t.Fatalf("moving onto ＋ dropped the workspace row hover: count alpha=%v ok=%v", a, ok)
+	}
+	clickHit(t, d, "在此新建会话：b")
+	if m.S.WorkDir != "/work/b" || m.S.CurrentID != "" {
+		t.Fatalf("＋ did not start a new conversation in /work/b: dir=%q current=%q", m.S.WorkDir, m.S.CurrentID)
+	}
+
+	// The ⋯ button opens the workspace menu from the hovered row.
+	hoverHit(t, d, "工作区 b")
+	snap = d.Snapshot()
+	menu, ok := hitByLabel(snap, "工作区操作：b")
+	if !ok {
+		t.Fatalf("workspace menu button is missing: %v", snap.Hits)
+	}
+	moveHit(t, d, menu)
+	snap = d.Snapshot()
+	if a, ok := labelAlphaNear(snap, "0", edge-60); !ok || a != 0 {
+		t.Fatalf("moving onto ⋯ dropped the workspace row hover: count alpha=%v ok=%v", a, ok)
+	}
+	clickHit(t, d, "工作区操作：b")
+	if !hasHit(d.Snapshot(), "从列表移除") {
+		t.Fatal("clicking ⋯ from the hovered workspace row did not open the menu")
+	}
+}
+
+// labelInSidebar returns the sidebar label with the given text.
+func labelInSidebar(s vapp.Snapshot, value string) (vapp.Label, bool) {
+	for _, l := range s.Labels {
+		if l.Value == value && l.Bounds.X < 300 {
+			return l, true
+		}
+	}
+	return vapp.Label{}, false
+}
+
+// rowHit returns the presentational hit of the sidebar row that holds h.
+func rowHit(s vapp.Snapshot, h gfx.Hit) (gfx.Hit, bool) {
+	var best gfx.Hit
+	found := false
+	for _, c := range s.Hits {
+		if c.Label != "" || c.Container {
+			continue
+		}
+		if c.Bounds.X >= h.Bounds.X || c.Bounds.Width <= h.Bounds.Width {
+			continue
+		}
+		if c.Bounds.Y > h.Bounds.Y || c.Bounds.Y+c.Bounds.Height < h.Bounds.Y+h.Bounds.Height {
+			continue
+		}
+		if !found || c.Bounds.Width < best.Bounds.Width {
+			best, found = c, true
+		}
+	}
+	return best, found
+}
+
+// sameFill reports whether a painted color is fill at full opacity.
+func sameFill(got, want gfx.Color) bool {
+	if got.Alpha < 0.999 {
+		return false
+	}
+	diff := func(a, b float32) float32 {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	return diff(got.Red, want.Red) < 0.01 && diff(got.Green, want.Green) < 0.01 && diff(got.Blue, want.Blue) < 0.01
+}
+
+// hoverBands returns the panel-2 filled rectangles inside the sidebar (x <
+// sideEdge) whose vertical centre lies inside span: the row highlight layers.
+func hoverBands(s vapp.Snapshot, fill gfx.Color, span gfx.Rect, sideEdge float32) []vapp.Primitive {
+	var out []vapp.Primitive
+	for _, p := range s.Primitives {
+		if p.Kind != vapp.RectanglePrimitive || !sameFill(p.Color, fill) {
+			continue
+		}
+		cy := p.Bounds.Y + p.Bounds.Height/2
+		if cy < span.Y || cy > span.Y+span.Height {
+			continue
+		}
+		if p.Bounds.X+p.Bounds.Width > sideEdge+0.5 {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// TestSidebarWorkspaceRowHoverCoversRow: the hover highlight of a workspace row
+// is one panel-2 band over the whole row (its padding and hover actions
+// included, 8px radius like .ws-row), not a pill inside the name button.
+func TestSidebarWorkspaceRowHoverCoversRow(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work/a"
+	m.S.Workspaces = []api.WorkspaceView{{Path: "/work/a", Exists: true}, {Path: "/work/b", Exists: true}}
+	d := openDriver(t, m)
+
+	name, ok := innermostHitByLabel(d.Snapshot(), "工作区 b")
+	if !ok {
+		t.Fatal("the workspace row is missing")
+	}
+	if rest := hoverBands(d.Snapshot(), m.panel2(), name.Bounds, m.sideWidth()); len(rest) != 0 {
+		t.Fatalf("a resting workspace row paints a hover band: %+v", rest)
+	}
+
+	hoverHit(t, d, "工作区 b")
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	bands := hoverBands(snap, m.panel2(), name.Bounds, m.sideWidth())
+	if len(bands) != 1 {
+		t.Fatalf("hovered workspace row paints %d panel-2 bands, want 1: %+v", len(bands), bands)
+	}
+	band := bands[0]
+	if band.Radius != 8 {
+		t.Fatalf("workspace hover band radius = %v, want 8", band.Radius)
+	}
+	row, ok := rowHit(snap, name)
+	if !ok {
+		t.Fatalf("the workspace row hit is missing: %v", snap.Hits)
+	}
+	if band.Bounds != row.Bounds {
+		t.Fatalf("workspace hover band = %+v, want the whole row %+v", band.Bounds, row.Bounds)
+	}
+	plus, okPlus := hitByLabel(snap, "在此新建会话：b")
+	menu, okMenu := hitByLabel(snap, "工作区操作：b")
+	if !okPlus || !okMenu {
+		t.Fatalf("workspace hover actions are missing: %v", snap.Hits)
+	}
+	for _, h := range []gfx.Hit{name, menu, plus} {
+		if h.Bounds.X < band.Bounds.X || h.Bounds.X+h.Bounds.Width > band.Bounds.X+band.Bounds.Width {
+			t.Fatalf("hover band %+v does not cover %q horizontally: %+v", band.Bounds, h.Label, h.Bounds)
+		}
+	}
+
+	// Leaving the row fades the same single band out.
+	if err := d.Move(600, 400); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if after := hoverBands(d.Snapshot(), m.panel2(), name.Bounds, m.sideWidth()); len(after) != 0 {
+		t.Fatalf("the row highlight stayed after the pointer left: %+v", after)
+	}
+
+	// The row's padding is part of the click target: .ws-row toggles on a click
+	// anywhere, not only on the name button.
+	if err := d.Click(row.Bounds.X+4, row.Bounds.Y+row.Bounds.Height/2); err != nil {
+		t.Fatalf("click workspace row padding: %v", err)
+	}
+	if !m.workspaceExpanded("/work/b") {
+		t.Fatal("clicking the workspace row padding did not expand the node")
+	}
+}
+
+// TestSidebarThreadRowHoverCoversRow: a conversation row highlights its whole
+// .thread-item box (title through the ⋯ action, 7px radius), and the title
+// rises to the foreground ink on hover as .thread-item:hover does.
+func TestSidebarThreadRowHoverCoversRow(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.Now = func() time.Time { return time.Unix(200, 0) }
+	m.S.WorkDir = "/work/a"
+	m.S.Workspaces = []api.WorkspaceView{{Path: "/work/a", Exists: true}}
+	m.S.Threads = []app.ThreadRow{
+		{ID: "t1", Name: "甲会话", Cwd: "/work/a", UpdatedAt: 195},
+		{ID: "t2", Name: "乙会话", Cwd: "/work/a", UpdatedAt: 190},
+	}
+	m.S.CurrentID = "t1"
+	d := openDriver(t, m)
+
+	activeTitle, okA := labelInSidebar(d.Snapshot(), "甲会话")
+	restTitle, okR := labelInSidebar(d.Snapshot(), "乙会话")
+	if !okA || !okR {
+		t.Fatalf("thread titles are missing: %v", labelValues(d.Snapshot()))
+	}
+	if restTitle.Color == activeTitle.Color {
+		t.Fatal("a resting thread title should be muted, not the active foreground ink")
+	}
+
+	title, ok := innermostHitByLabel(d.Snapshot(), "乙会话")
+	if !ok {
+		t.Fatal("the thread row is missing")
+	}
+	hoverHit(t, d, "乙会话")
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	bands := hoverBands(snap, m.panel2(), title.Bounds, m.sideWidth())
+	if len(bands) != 1 {
+		t.Fatalf("hovered thread row paints %d panel-2 bands, want 1: %+v", len(bands), bands)
+	}
+	band := bands[0]
+	if band.Radius != 7 {
+		t.Fatalf("thread hover band radius = %v, want 7", band.Radius)
+	}
+	row, ok := rowHit(snap, title)
+	if !ok {
+		t.Fatalf("the thread row hit is missing: %v", snap.Hits)
+	}
+	if band.Bounds != row.Bounds {
+		t.Fatalf("thread hover band = %+v, want the whole item %+v", band.Bounds, row.Bounds)
+	}
+	menu, ok := hitByLabel(snap, "会话操作：乙会话")
+	if !ok {
+		t.Fatalf("the thread action is missing: %v", snap.Hits)
+	}
+	for _, h := range []gfx.Hit{title, menu} {
+		if h.Bounds.X < band.Bounds.X || h.Bounds.X+h.Bounds.Width > band.Bounds.X+band.Bounds.Width {
+			t.Fatalf("hover band %+v does not cover %q horizontally: %+v", band.Bounds, h.Label, h.Bounds)
+		}
+	}
+	hoverTitle, ok := labelInSidebar(snap, "乙会话")
+	if !ok {
+		t.Fatal("the hovered thread title is missing")
+	}
+	if hoverTitle.Color != activeTitle.Color {
+		t.Fatalf("hovered thread title color = %+v, want the foreground ink %+v", hoverTitle.Color, activeTitle.Color)
+	}
+
+	// The active row draws its --row-active box (rim included) over the whole
+	// .thread-item, and keeps it while hovered: .thread-item.active comes
+	// after :hover in the Web sheet.
+	hoverHit(t, d, "甲会话")
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	activeHit, ok := innermostHitByLabel(snap, "甲会话")
+	if !ok {
+		t.Fatal("the active thread row is missing")
+	}
+	activeRow, ok := rowHit(snap, activeHit)
+	if !ok {
+		t.Fatalf("the active thread row hit is missing: %v", snap.Hits)
+	}
+	rim := hoverBands(snap, m.rowActiveBorder(), activeHit.Bounds, m.sideWidth())
+	if len(rim) != 1 {
+		t.Fatalf("active thread row paints %d row-active rims, want 1: %+v", len(rim), rim)
+	}
+	if rim[0].Bounds != activeRow.Bounds || rim[0].Radius != 7 {
+		t.Fatalf("active thread box = %+v (radius %v), want the whole item %+v (radius 7)", rim[0].Bounds, rim[0].Radius, activeRow.Bounds)
+	}
+	if fills := hoverBands(snap, m.panel2(), activeHit.Bounds, m.sideWidth()); len(fills) != 0 {
+		t.Fatalf("the active row turned into a hover fill: %+v", fills)
+	}
+}
+
+// TestSidebarAttentionRowHoverCoversRow: the 关注 view's conversation rows
+// highlight their whole row too (8px radius), title ink rising on hover.
+func TestSidebarAttentionRowHoverCoversRow(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work/a"
+	m.S.Threads = []app.ThreadRow{
+		{ID: "wait", Name: "等你", Cwd: "/work/a", Awaiting: true},
+		{ID: "run", Name: "运行", Cwd: "/work/a", Running: true},
+	}
+	m.S.CurrentID = "run"
+	m.S.ViewMode = app.ViewModeAttention
+	d := openDriver(t, m)
+
+	activeTitle, okA := labelInSidebar(d.Snapshot(), "运行")
+	restTitle, okR := labelInSidebar(d.Snapshot(), "等你")
+	if !okA || !okR {
+		t.Fatalf("attention titles are missing: %v", labelValues(d.Snapshot()))
+	}
+	if restTitle.Color == activeTitle.Color {
+		t.Fatal("a resting attention title should be muted, not the active foreground ink")
+	}
+
+	title, ok := innermostHitByLabel(d.Snapshot(), "等你")
+	if !ok {
+		t.Fatal("the attention row is missing")
+	}
+	hoverHit(t, d, "等你")
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	bands := hoverBands(snap, m.panel2(), title.Bounds, m.sideWidth())
+	if len(bands) != 1 {
+		t.Fatalf("hovered attention row paints %d panel-2 bands, want 1: %+v", len(bands), bands)
+	}
+	band := bands[0]
+	if band.Radius != 8 {
+		t.Fatalf("attention hover band radius = %v, want 8", band.Radius)
+	}
+	row, ok := rowHit(snap, title)
+	if !ok {
+		t.Fatalf("the attention row hit is missing: %v", snap.Hits)
+	}
+	if band.Bounds != row.Bounds {
+		t.Fatalf("attention hover band = %+v, want the whole row %+v", band.Bounds, row.Bounds)
+	}
+	menu, ok := hitByLabel(snap, "会话操作：等你")
+	if !ok {
+		t.Fatalf("the attention action is missing: %v", snap.Hits)
+	}
+	if menu.Bounds.X+menu.Bounds.Width > band.Bounds.X+band.Bounds.Width {
+		t.Fatalf("attention hover band %+v does not cover the action %+v", band.Bounds, menu.Bounds)
+	}
+	hoverTitle, ok := labelInSidebar(snap, "等你")
+	if !ok {
+		t.Fatal("the hovered attention title is missing")
+	}
+	if hoverTitle.Color != activeTitle.Color {
+		t.Fatalf("hovered attention title color = %+v, want the foreground ink %+v", hoverTitle.Color, activeTitle.Color)
+	}
 }

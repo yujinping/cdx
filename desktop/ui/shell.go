@@ -13,7 +13,14 @@ import (
 // the whole window from the model, and nothing declared here is kept past the
 // frame.
 func (m *Model) page() {
-	m.syncRightSplit()
+	if w := vui.PageBounds().Width; w > 0 {
+		m.pageW = w
+	}
+	// The 变更 tab vanishes when its setting is turned off; a conversation
+	// column still pointing at it falls back to the conversation.
+	if m.mainTab != "" && m.mainTabActive() == nil {
+		m.mainTab = ""
+	}
 	m.shortcuts()
 	// The /export slash command asks for the open conversation to be saved as
 	// Markdown; there is no menu for it, so the page consumes the request.
@@ -37,19 +44,11 @@ func (m *Model) page() {
 	vui.Toasts(&m.toaster)
 }
 
-// conversationColumn is the middle pane. While the right panel is open the
-// right splitter sizes this pane (its Pos is the pane before the divider), and
-// the panel takes the rest. It shows the message stream, or the file/diff tab
-// selected in the tab strip, and the composer below both.
+// conversationColumn is the middle pane. It takes whatever room the sidebar
+// and the right panel (when docked) leave. It shows the message stream, or
+// the file/diff tab selected in the tab strip, and the composer below both.
 func (m *Model) conversationColumn() {
-	col := vui.Column().FillHeight().Shrink(0)
-	if m.S.Panel.Open && m.rightSplit.Pos > 0 {
-		col = col.Width(m.rightSplit.Pos)
-	} else {
-		// A zero basis keeps the pane's content from deciding its width before
-		// the splitter has a span to place it in.
-		col = col.Width(0).Grow(1)
-	}
+	col := vui.Column().FillHeight().Shrink(0).Width(0).Grow(1)
 	col.Children(func() {
 		m.tabStripRow()
 		if m.mainTabActive() != nil {
@@ -63,14 +62,18 @@ func (m *Model) conversationColumn() {
 	})
 }
 
-// mainTabActive is the file or diff tab the conversation column is showing,
-// or nil when the conversation itself is active.
+// mainTabActive is the tab the conversation column is showing: 变更 (while its
+// tab exists), a file or diff preview, or nil when the conversation itself is
+// active.
 func (m *Model) mainTabActive() *app.Tab {
 	if m.mainTab == "" || m.S == nil {
 		return nil
 	}
 	tab := m.S.Panel.TabByID(m.mainTab)
-	if tab == nil || !isFileTab(*tab) {
+	if tab == nil {
+		return nil
+	}
+	if tab.Kind != app.TabKindChanges && !isFileTab(*tab) {
 		return nil
 	}
 	return tab
@@ -90,6 +93,8 @@ func (m *Model) mainTabBodyView() {
 			m.filePreviewView()
 		case app.TabKindDiff:
 			m.panelDiffView()
+		case app.TabKindChanges:
+			m.changesView()
 		}
 	})
 }
@@ -131,10 +136,11 @@ func (m *Model) tabStripRow() {
 	})
 }
 
-// tabStripView is the conversation area's tab row: 会话 plus a closable tab for
-// every open file preview or diff.
+// tabStripView is the conversation area's tab row: 会话, 变更 (when its setting
+// is on), then a closable tab for every open file preview or diff.
 func (m *Model) tabStripView() {
 	m.chatTabButton()
+	m.changesTabButton()
 	for i := range m.S.Panel.Tabs {
 		tab := m.S.Panel.Tabs[i]
 		if !isFileTab(tab) {
@@ -143,6 +149,53 @@ func (m *Model) tabStripView() {
 		vui.KeyInt(i)
 		m.fileTabButton(tab)
 	}
+}
+
+// changesTabButton is the fixed 变更 tab right of 会话: it shows the workspace
+// changes view in the conversation column (moved out of the right panel by the
+// 2026-12-30 spec). It exists only while the setting has added the changes tab
+// and, like 会话, it cannot be closed.
+func (m *Model) changesTabButton() {
+	tab := m.S.Panel.TabByID(app.TabChanges)
+	if tab == nil {
+		return
+	}
+	// Load the changes once so the tab can show its count before it is opened.
+	m.ensureTabLoaded(tab)
+
+	t := vui.PageTheme()
+	active := false
+	if cur := m.mainTabActive(); cur != nil {
+		active = cur.Kind == app.TabKindChanges
+	}
+	fg := t.MutedForeground
+	line := gfx.Color{}
+	if active {
+		fg = t.Foreground
+		line = t.Primary
+	}
+	btn := vui.Column().Height(30).Shrink(0).Hit(vui.ID(), "变更").Tooltip("变更").Children(func() {
+		vui.Row().Height(27).Items(vui.Center).PadX(10).Gap(5).Children(func() {
+			vui.Text("变更").FontSize(12.5).Color(fg)
+			if n := m.changeCountText(); n != "" {
+				vui.Text(n).FontSize(11).Color(t.MutedForeground)
+			}
+		})
+		tabUnderline(line)
+	})
+	if btn.Clicked() {
+		m.mainTab = app.TabChanges
+	}
+}
+
+// changeCountText is the change count beside 变更: the loaded workspace total,
+// empty until the git status has arrived.
+func (m *Model) changeCountText() string {
+	c := m.S.Panel.Changes
+	if c.Data == nil || c.Data.Counts.Total <= 0 {
+		return ""
+	}
+	return strconv.Itoa(c.Data.Counts.Total)
 }
 
 // chatTabButton is the 会话 tab: active while the message list is showing.
@@ -252,14 +305,14 @@ func (m *Model) closeMainTab(id string) {
 // tabs are rendered: the window minus the sidebar and, when open, the right
 // panel and its divider.
 func (m *Model) mainColumnWidth() float32 {
-	w := float32(vui.PageBounds().Width)
+	w := m.pageWidth()
 	if m.S.Local != nil && m.S.Local.SidebarCollapsed {
-		w -= 44
+		w -= sidebarRailWidth
 	} else {
-		w -= m.sideWidth()
+		w -= m.sideDisplayWidth() + dividerWidth
 	}
-	if m.S.Panel.Open {
-		w -= m.rightWidth() + rightDividerWidth
+	if m.rightDocked() {
+		w -= m.rightDisplayWidth() + dividerWidth
 	}
 	if w < 200 {
 		w = 200

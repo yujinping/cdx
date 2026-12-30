@@ -32,20 +32,14 @@ type Model struct {
 	themeMode string
 	toaster   vui.Toaster
 
-	// Layout: splitter positions in pixels (sidebar width, right panel width).
-	sideSplit  vui.SplitterState
-	rightSplit vui.SplitterState
-	// sideSpan and rightSpan remember the room each splitter had last frame so
-	// a window resize is told apart from a drag (only a drag is persisted).
-	sideSpan  float32
-	rightSpan float32
-	// sideSettle is the frame after the sidebar width was set from outside the
-	// splitter (a double click restoring the default), when the stale Pos must
-	// not be read as a drag.
-	sideSettle bool
-	// rightSettle is the frame after the splitter was given a new span, when
-	// the splitter may clamp Pos to the room it has.
-	rightSettle bool
+	// Layout: the drag state the two pane dividers keep between frames. The
+	// widths themselves live in Local and are read every frame, so a window
+	// that grew shows the width the user chose again (R-62).
+	sideDiv  dividerState
+	rightDiv dividerState
+	// pageW is the window's width as the last frame laid it out; the display
+	// widths read it when the layout is asked outside a frame (tests).
+	pageW float32
 
 	// Composer binding. The TextArea edits draftField (a Field owns the
 	// editor's undo history and selection, which the native Edit menu drives);
@@ -71,11 +65,14 @@ type Model struct {
 	settingsOpen bool
 	diagOpen     bool
 
-	// mainTab is the file/diff tab shown in the conversation column; empty
-	// means the conversation itself. rightTab is the fixed tab the right panel
-	// shows ("files" or "changes") while a file tab is active in the main area.
-	mainTab  string
-	rightTab string
+	// mainTab is the tab shown in the conversation column: "" is the
+	// conversation itself, app.TabChanges is the 变更 view, and any other id is
+	// a file or diff preview tab.
+	mainTab string
+
+	// fileSearch is the workspace file search dialog opened by the right
+	// panel's 搜索文件 button.
+	fileSearch fileSearchState
 
 	// Overlay state that must survive a frame: settings drafts and cost
 	// selections, approval form values, and the image preview.
@@ -100,7 +97,6 @@ func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalCon
 	if s != nil && s.Reconnect == nil && b != nil {
 		s.Reconnect = func(ctx context.Context) error { return s.LoadBootstrap(ctx) }
 	}
-	m.sideSplit.Pos = m.sideWidth()
 	if s != nil && local != nil && local.RightPanelOpen {
 		s.Panel.Open = true
 	}

@@ -60,20 +60,20 @@ func TestSETTINGS01(t *testing.T) {
 				painted(s, "隐藏 .gitignore 忽略的文件")
 		})
 
-		// 默认值：隐藏 .gitignore 忽略的文件 = 开；右侧栏显示「变更」= 关。
+		// 默认值：隐藏 .gitignore 忽略的文件 = 开；会话区显示「变更」= 关。
 		snap := a.Session.Snapshot()
 		if on, ok := checkChecked(snap, "隐藏 .gitignore 忽略的文件"); !ok || !on {
 			t.Fatalf("默认「隐藏 .gitignore 忽略的文件」应开启：%v %v", ok, on)
 		}
-		if on, ok := checkChecked(snap, "右侧栏显示「变更」"); !ok || on {
-			t.Fatalf("默认「右侧栏显示「变更」」应关闭：%v %v", ok, on)
+		if on, ok := checkChecked(snap, "会话区显示「变更」"); !ok || on {
+			t.Fatalf("默认「会话区显示「变更」」应关闭：%v %v", ok, on)
 		}
 		if on, ok := checkChecked(snap, "会话区收起过程"); !ok || !on {
 			t.Fatalf("默认「会话区收起过程」应开启：%v %v", ok, on)
 		}
 
-		// 打开「右侧栏显示变更」→ 落盘到 settings.json。
-		clickCheck(t, a, "右侧栏显示「变更」")
+		// 打开「会话区显示变更」→ 落盘到 settings.json。
+		clickCheck(t, a, "会话区显示「变更」")
 		waitSettings(t, a, "changesTab", true)
 		waitFor(t, a, 5*time.Second, "变更标签出现", func(s vapp.Snapshot) bool {
 			return a.State.Panel.TabByID("changes") != nil
@@ -83,7 +83,7 @@ func TestSETTINGS01(t *testing.T) {
 			return len(buttonsByLabel(s, "完成")) == 0
 		})
 
-		// 重新加载设置（等价于刷新后重新引导）→ 右栏仍有「变更」「文件」两个固定标签。
+		// 重新加载设置（等价于刷新后重新引导）→ 会话区有「变更」标签、右栏有「文件」标签。
 		if err := a.State.LoadSettings(a.Model.Context()); err != nil {
 			t.Fatalf("LoadSettings：%v", err)
 		}

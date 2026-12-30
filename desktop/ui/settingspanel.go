@@ -218,8 +218,8 @@ func (m *Model) settingsGeneralTab() {
 					m.settings.syncServerFrom(m.S)
 				}
 			}
-			if m.settingsToggleRow(&m.settings.changesTab, "右侧栏显示「变更」",
-				"默认关闭，整个工作区生效：开启后右栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起") {
+			if m.settingsToggleRow(&m.settings.changesTab, "会话区显示「变更」",
+				"默认关闭，整个工作区生效：开启后在会话区标签栏出现「变更」标签并读取工作区 Git 状态；关闭时标签和已打开的改动页一并收起") {
 				if err := m.S.SetChangesTab(ctx, m.settings.changesTab); err != nil {
 					m.settings.syncServerFrom(m.S)
 				}

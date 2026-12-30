@@ -28,6 +28,7 @@ func goldenDTOs() map[string]func() any {
 		"git-diff":      func() any { return &api.GitDiffResponse{} },
 		"git-branches":  func() any { return &api.GitBranchesResponse{} },
 		"files":         func() any { return &api.FilesResponse{} },
+		"files-search":  func() any { return &api.FileSearchResponse{} },
 		"file":          func() any { return &api.FileViewResponse{} },
 		"fs":            func() any { return &api.FSResponse{} },
 		"state":         func() any { return &api.StateResponse{} },

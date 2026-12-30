@@ -366,7 +366,9 @@ func TestScrollbarContentStaysOutOfTrack(t *testing.T) {
 		d := openDriver(t, m)
 		clickHit(t, d, "变更")
 		snap := d.Snapshot()
-		check(t, snap, nil, float32(snap.Width)-m.rightWidth(), float32(snap.Width))
+		// The 变更 view lives in the conversation column now: its scrollbar
+		// sits between the sidebar and the right panel.
+		check(t, snap, nil, m.sideWidth(), float32(snap.Width)-m.rightWidth())
 	})
 
 	t.Run("right panel file preview", func(t *testing.T) {

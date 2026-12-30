@@ -94,7 +94,6 @@ type GitState struct {
 // RightPanel is the right-hand panel model.
 type RightPanel struct {
 	Open   bool
-	Full   bool
 	Width  float32
 	Tabs   []Tab
 	Active string
@@ -274,18 +273,6 @@ func (p *RightPanel) Cycle(delta int) {
 
 // Toggle opens/closes the panel.
 func (p *RightPanel) Toggle() { p.Open = !p.Open }
-
-// ToggleFull expands/restores the panel; Esc calls RestoreFull.
-func (p *RightPanel) ToggleFull() { p.Full = !p.Full }
-
-// RestoreFull leaves full-screen mode (Esc).
-func (p *RightPanel) RestoreFull() bool {
-	if !p.Full {
-		return false
-	}
-	p.Full = false
-	return true
-}
 
 // ------------------------------------------------------------------ changes
 
@@ -556,6 +543,12 @@ func (s *State) RefreshFileTree(ctx context.Context) error {
 	return s.LoadDir(ctx, root)
 }
 
+// SearchWorkspaceFiles searches the current workspace's file index for the
+// desktop file search dialog: files and folders, fuzzy match by name.
+func (s *State) SearchWorkspaceFiles(ctx context.Context, query string) (api.FileSearchResponse, error) {
+	return s.Backend.FileSearch(ctx, s.CurrentCwd(), query)
+}
+
 // LoadDir fetches one directory's entries (files=true).
 func (s *State) LoadDir(ctx context.Context, dir string) error {
 	if s.Panel.Files.Nodes == nil {
@@ -578,6 +571,46 @@ func (s *State) LoadDir(ctx context.Context, dir string) error {
 	s.Panel.Files.Nodes[dir] = entries
 	s.Panel.Files.LoadedAt = s.now()
 	s.Panel.Files.Error = ""
+	return nil
+}
+
+// RevealInFileTree expands the folders leading to dir (absolute) in the right
+// panel's file tree, loading each ancestor that is not loaded yet so the row
+// becomes visible on the next paint.
+func (s *State) RevealInFileTree(ctx context.Context, dir string) error {
+	files := &s.Panel.Files
+	root := files.Root
+	if root == "" {
+		root = s.CurrentCwd()
+	}
+	if root == "" {
+		return nil
+	}
+	root = strings.TrimRight(root, "/")
+	dir = strings.TrimRight(dir, "/")
+	if dir == "" || dir == root {
+		return nil
+	}
+	if files.Expanded == nil {
+		files.Expanded = map[string]bool{}
+	}
+	rel := strings.TrimPrefix(dir, root+"/")
+	if rel == dir {
+		return nil // outside the workspace root
+	}
+	cur := root
+	for _, part := range strings.Split(rel, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = cur + "/" + part
+		files.Expanded[cur] = true
+		if _, ok := files.Nodes[cur]; !ok {
+			if err := s.LoadDir(ctx, cur); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

@@ -63,6 +63,7 @@ type Fake struct {
 	GitCheckFn     func(context.Context, string, string) (api.GitBranchesResponse, error)
 	FSFn           func(context.Context, string, bool) (api.FSResponse, error)
 	FilesFn        func(context.Context, string, string) (api.FilesResponse, error)
+	FileSearchFn   func(context.Context, string, string) (api.FileSearchResponse, error)
 	FileFn         func(context.Context, string, string) (api.FileViewResponse, error)
 	SkillsFn       func(context.Context, string) (api.SkillsResponse, error)
 	CostFn         func(context.Context) (api.CostResponse, error)
@@ -273,6 +274,14 @@ func (f *Fake) Files(ctx context.Context, cwd, query string) (api.FilesResponse,
 		return f.FilesFn(ctx, cwd, query)
 	}
 	return api.FilesResponse{OK: true, CWD: cwd}, nil
+}
+
+// FileSearch implements app.Backend.
+func (f *Fake) FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error) {
+	if f.FileSearchFn != nil {
+		return f.FileSearchFn(ctx, cwd, query)
+	}
+	return api.FileSearchResponse{OK: true, CWD: cwd, Entries: []api.FileSearchEntry{}}, nil
 }
 
 // File implements app.Backend.

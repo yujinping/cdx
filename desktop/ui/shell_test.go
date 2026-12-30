@@ -143,9 +143,14 @@ func TestShellInitialFrame(t *testing.T) {
 		t.Fatal("右栏开关 did not open the right panel")
 	}
 	snap = d.Snapshot()
-	for _, want := range []string{"文件", "刷新", "铺满", "关闭侧栏"} {
+	for _, want := range []string{"文件", "刷新", "搜索文件"} {
 		if !hasHit(snap, want) {
 			t.Errorf("right panel did not show its header after opening: missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{"关闭侧栏", "铺满"} {
+		if hasHit(snap, unwanted) {
+			t.Errorf("right panel header still shows %q", unwanted)
 		}
 	}
 	clickHit(t, d, "右栏开关")
@@ -265,4 +270,71 @@ func TestToggleSearchAndTheme(t *testing.T) {
 	if m.searchOpen || m.S.Search.Query != "" {
 		t.Fatal("closing search must reset the query")
 	}
+}
+
+// TestChangesTabInConversationStrip: the 变更 tab sits right of 会话 in the
+// conversation tab strip (not in the right panel), cannot be closed, and
+// disappears with its setting (falling back to the conversation).
+func TestChangesTabInConversationStrip(t *testing.T) {
+	m, _ := newTestModel(t)
+	f := rightPanelFake()
+	m.S.Backend = f
+	m.B = f
+	m.S.WorkDir = "/work"
+	m.S.Panel.Open = true
+	m.S.Settings.ChangesTab = true
+	m.S.Panel.SyncFixedTabs(true)
+	if err := m.S.RefreshChanges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d := openDriver(t, m)
+
+	snap := d.Snapshot()
+	changeHits := buttonsByLabelUI(snap, "变更")
+	if len(changeHits) != 1 {
+		t.Fatalf("want exactly one 变更 tab (in the conversation strip), got %d: %v", len(changeHits), labelValues(snap))
+	}
+	sessionHits := buttonsByLabelUI(snap, "会话")
+	if len(sessionHits) == 0 || changeHits[0].Bounds.X <= sessionHits[0].Bounds.X {
+		t.Fatalf("变更 is not right of 会话: 变更=%+v 会话=%+v", changeHits, sessionHits)
+	}
+	if hasHit(snap, "关闭 变更") {
+		t.Fatal("the 变更 tab must not have a close button")
+	}
+
+	clickHit(t, d, "变更")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	if !hasText(snap, "已暂存的更改") || !hasText(snap, "更改") {
+		t.Fatalf("changes view is missing its groups: %v", labelValues(snap))
+	}
+	if !hasText(snap, "README.md") {
+		t.Fatalf("right panel file tree is gone while 变更 is active: %v", labelValues(snap))
+	}
+
+	// Turning the setting off removes the tab and returns to the conversation.
+	m.S.Settings.ChangesTab = false
+	m.S.Panel.SyncFixedTabs(false)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.mainTab != "" {
+		t.Fatalf("mainTab = %q after the setting turned off, want the conversation", m.mainTab)
+	}
+	if hasHit(d.Snapshot(), "变更") {
+		t.Fatal("变更 tab is still painted after the setting turned off")
+	}
+}
+
+// buttonsByLabelUI is buttonsByLabel for the in-process driver's snapshots.
+func buttonsByLabelUI(snap vapp.Snapshot, label string) []gfx.Hit {
+	var out []gfx.Hit
+	for _, h := range snap.Hits {
+		if h.Role == gfx.RoleButton && h.Label == label {
+			out = append(out, h)
+		}
+	}
+	return out
 }

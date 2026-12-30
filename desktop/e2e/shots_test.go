@@ -99,9 +99,40 @@ func TestShots(t *testing.T) {
 	shot("07-palette")
 	press(t, a, "escape")
 
+	// 文件搜索浮层（右栏头部 搜索文件）。
+	clickLabel(t, a, "搜索文件")
+	waitFor(t, a, 8*time.Second, "搜索浮层", func(s vapp.Snapshot) bool {
+		return painted(s, "搜索文件名或文件夹名")
+	})
+	clickLabel(t, a, "搜索文件输入")
+	typeText(t, a, "app")
+	waitFor(t, a, 8*time.Second, "搜索命中 app.js", func(s vapp.Snapshot) bool {
+		return len(buttonsByLabel(s, "打开 src/app.js")) == 1
+	})
+	shot("08-file-search")
+	press(t, a, "escape")
+
+	// 会话区「变更」标签（设置开启后）。
+	a.post(t, "/api/settings", map[string]any{"changesTab": true})
+	if err := a.State.LoadSettings(a.Model.Context()); err != nil {
+		t.Fatalf("LoadSettings：%v", err)
+	}
+	if err := a.Session.Frame(); err != nil {
+		t.Fatalf("Frame：%v", err)
+	}
+	clickLabel(t, a, "变更")
+	waitFor(t, a, 10*time.Second, "变更视图", func(s vapp.Snapshot) bool {
+		return painted(s, "已暂存的更改") && painted(s, "未跟踪")
+	})
+	shot("09-changes")
+	clickLabel(t, a, "会话")
+	if err := a.Session.Frame(); err != nil {
+		t.Fatalf("Frame：%v", err)
+	}
+
 	// 侧栏收起胶囊。
 	if !a.State.Local.SidebarCollapsed {
 		clickLabel(t, a, "收起侧栏")
 	}
-	shot("08-collapsed")
+	shot("10-collapsed")
 }

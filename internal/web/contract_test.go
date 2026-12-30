@@ -225,6 +225,17 @@ func apiContractCases() []apiContractCase {
 			mask: func(m map[string]any) { m["cwd"] = "$DIR" },
 		},
 		{
+			name:   "files-search",
+			newDTO: func() any { return &api.FileSearchResponse{} },
+			path: func(t *testing.T) string {
+				dir := t.TempDir()
+				contractWriteFile(t, filepath.Join(dir, "alpha.txt"), "alpha\n")
+				contractWriteFile(t, filepath.Join(dir, "docs", "beta.md"), "# beta\n")
+				return api.PathFileSearch + "?cwd=" + url.QueryEscape(dir) + "&q=beta"
+			},
+			mask: func(m map[string]any) { m["cwd"] = "$DIR" },
+		},
+		{
 			name:   "file",
 			newDTO: func() any { return &api.FileViewResponse{} },
 			path: func(t *testing.T) string {

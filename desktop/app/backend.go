@@ -77,6 +77,7 @@ type Backend interface {
 
 	FS(ctx context.Context, path string, files bool) (api.FSResponse, error)
 	Files(ctx context.Context, cwd, query string) (api.FilesResponse, error)
+	FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error)
 	File(ctx context.Context, cwd, path string) (api.FileViewResponse, error)
 
 	Skills(ctx context.Context, cwd string) (api.SkillsResponse, error)

@@ -643,6 +643,20 @@ func (c *Client) Files(ctx context.Context, cwd, q string) (api.FilesResponse, e
 	return out, err
 }
 
+// FileSearch calls GET /api/files/search?cwd=…&q=… (desktop file search dialog).
+func (c *Client) FileSearch(ctx context.Context, cwd, q string) (api.FileSearchResponse, error) {
+	vals := url.Values{}
+	if cwd != "" {
+		vals.Set("cwd", cwd)
+	}
+	if q != "" {
+		vals.Set("q", q)
+	}
+	var out api.FileSearchResponse
+	err := c.Get(ctx, api.PathFileSearch, vals, &out)
+	return out, err
+}
+
 // File calls GET /api/file?cwd=…&path=… (right-pane text preview).
 func (c *Client) File(ctx context.Context, cwd, path string) (api.FileViewResponse, error) {
 	vals := url.Values{}

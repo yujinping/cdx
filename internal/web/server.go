@@ -257,6 +257,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFS(w, r)
 	case r.Method == http.MethodGet && p == "/api/files":
 		s.handleFiles(w, r)
+	case r.Method == http.MethodGet && p == "/api/files/search":
+		s.handleFileSearch(w, r)
 	case r.Method == http.MethodGet && p == "/api/file":
 		s.handleFileView(w, r)
 	case r.Method == http.MethodPost && p == "/api/files/resolve":
@@ -894,6 +896,15 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendJSON(w, 200, mergeOK(res))
+}
+
+func (s *Server) handleFileSearch(w http.ResponseWriter, r *http.Request) {
+	res, err := s.k.Store().SearchFiles(r.Context(), r.URL.Query().Get("cwd"), r.URL.Query().Get("q"))
+	if err != nil {
+		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error()}})
+		return
+	}
+	sendJSON(w, 200, res)
 }
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
