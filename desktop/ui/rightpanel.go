@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"math"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -135,7 +137,8 @@ func (m *Model) panelHeader() {
 				m.rightTabButton(tab)
 			}
 			vui.Row().Grow(1)
-			if iconButton("刷新", RefreshCw).Clicked() {
+			refresh := m.refreshIconButton()
+			if refresh.Clicked() {
 				m.refreshActivePanel()
 			}
 			if iconButton("搜索文件", Search).Clicked() {
@@ -146,15 +149,57 @@ func (m *Model) panelHeader() {
 	})
 }
 
+// refreshSpinWindow is how long the 刷新 icon turns after a click so even a
+// fast local refresh shows a reaction (the Web UI keeps #fp-refresh.spinning
+// for at least 500ms, fpSpin 0.7s per turn). One full turn ends at 0° so the
+// icon lands back exactly where it started.
+const refreshSpinWindow = 600 * time.Millisecond
+
+// refreshSpinAngle is the icon rotation for the feedback window, in radians;
+// spinning is false once the window is over.
+func refreshSpinAngle(elapsed time.Duration) (angle float32, spinning bool) {
+	if elapsed < 0 || elapsed >= refreshSpinWindow {
+		return 0, false
+	}
+	return float32(elapsed) / float32(refreshSpinWindow) * 2 * math.Pi, true
+}
+
+// refreshIconButton is the header's 刷新 button: it turns a full circle over
+// refreshSpinWindow after a click, asking for the next frame while it runs.
+func (m *Model) refreshIconButton() vui.Box {
+	btn := iconButton("刷新", RefreshCw)
+	if !m.panel.refreshSpin {
+		return btn
+	}
+	angle, spinning := refreshSpinAngle(vui.Canvas().Now() - m.panel.refreshStart)
+	if !spinning {
+		m.panel.refreshSpin = false
+		return btn
+	}
+	vui.Canvas().RequestFrame()
+	return btn.IconTransform(gfx.IconTransform{Rotate: angle})
+}
+
 // refreshActivePanel is the panel header's 刷新: the 变更 view when the
 // conversation column shows it (its tab lives there now), the file tree
-// otherwise.
+// otherwise. A click inside the spin window is ignored, like the Web UI's
+// .spinning guard; a failure surfaces a toast.
 func (m *Model) refreshActivePanel() {
-	if m.mainTab == app.TabChanges {
-		_ = m.S.RefreshChanges(m.Context())
+	now := vui.Canvas().Now()
+	if m.panel.refreshSpin && now-m.panel.refreshStart < refreshSpinWindow {
 		return
 	}
-	_ = m.S.RefreshFileTree(m.Context())
+	m.panel.refreshSpin = true
+	m.panel.refreshStart = now
+	var err error
+	if m.mainTab == app.TabChanges {
+		err = m.S.RefreshChanges(m.Context())
+	} else {
+		err = m.S.RefreshFileTree(m.Context())
+	}
+	if err != nil {
+		m.toast("刷新失败：" + err.Error())
+	}
 }
 
 // rightTabButton is the 文件 tab: a 26px tab with the accent indicator.
@@ -239,6 +284,11 @@ type panelState struct {
 
 	loadingTree   bool
 	loadingChange bool
+
+	// The 刷新 button's feedback: refreshStart is the canvas clock of the
+	// click and refreshSpin is true while the icon is turning.
+	refreshStart time.Duration
+	refreshSpin  bool
 }
 
 // treeKey is the stable row identity of a tree path (ListState.Key wants a
