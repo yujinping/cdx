@@ -210,7 +210,7 @@ func (m *Model) fileSearchModal() {
 							}
 							row.Children(func() {
 								if entry.Dir {
-									vui.Icon(FolderIconFor(false)).Color(t.MutedForeground)
+									vui.Icon(FolderIconForName(name, false)).Color(t.MutedForeground)
 								} else {
 									vui.Icon(FileIconFor(name)).Color(t.MutedForeground)
 								}

@@ -214,7 +214,7 @@ func (m *Model) fileTreeView() {
 			ink := m.muted2() // .fp-row[data-type="file"]
 			if r.Dir {
 				ink = m.textDim() // .fp-row[data-type="dir"]
-				vui.Icon(FolderIconFor(r.Expanded)).Color(ink)
+				vui.Icon(FolderIconForName(r.Name, r.Expanded)).Color(ink)
 			} else {
 				vui.Icon(FileIconFor(r.Name)).Color(ink)
 			}
