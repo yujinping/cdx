@@ -1,8 +1,13 @@
 package ui
 
 import (
+	"fmt"
+	"path/filepath"
+
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/text"
+
+	"github.com/yujinping/cdx/desktop/platform"
 )
 
 // Commands are the page-level actions the native menu bar runs. Each runs on
@@ -18,6 +23,8 @@ type Commands struct {
 	OpenDiag         func()
 	Edit             func(command string)
 	OpenThread       func(threadID string)
+	InstallCLI       func()
+	UninstallCLI     func()
 }
 
 // Commands returns this model's menu commands.
@@ -33,6 +40,54 @@ func (m *Model) Commands() Commands {
 		OpenDiag:         m.openDiag,
 		Edit:             m.EditCommand,
 		OpenThread:       m.OpenThread,
+		InstallCLI:       m.InstallCLI,
+		UninstallCLI:     m.UninstallCLI,
+	}
+}
+
+// InstallCLI links the cdx binary bundled with the app into a directory on the
+// user's PATH and toasts the outcome.
+func (m *Model) InstallCLI() {
+	fn := m.installCLI
+	if fn == nil {
+		fn = platform.InstallCLI
+	}
+	res, err := fn()
+	m.toast(cliInstallMessage(res, err, true))
+}
+
+// UninstallCLI removes the cdx symlink the app created and toasts the outcome.
+func (m *Model) UninstallCLI() {
+	fn := m.uninstallCLI
+	if fn == nil {
+		fn = platform.UninstallCLI
+	}
+	res, err := fn()
+	m.toast(cliInstallMessage(res, err, false))
+}
+
+// cliInstallMessage is the toast text for an install/uninstall outcome.
+func cliInstallMessage(res platform.CLIInstallResult, err error, install bool) string {
+	if install {
+		switch {
+		case err != nil:
+			return "安装命令行工具失败：" + err.Error()
+		case res.AlreadyInstalled:
+			return "命令行工具已安装：" + res.Link
+		case !res.InPATH:
+			return fmt.Sprintf("已安装命令行工具：%s（该目录不在 PATH，请执行 export PATH=\"%s:$PATH\" 后重开终端）",
+				res.Link, filepath.Dir(res.Link))
+		default:
+			return "已安装命令行工具：" + res.Link
+		}
+	}
+	switch {
+	case err != nil:
+		return "卸载命令行工具失败：" + err.Error()
+	case !res.Removed:
+		return "未安装命令行工具"
+	default:
+		return "已卸载命令行工具：" + res.Link
 	}
 }
 

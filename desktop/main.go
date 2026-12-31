@@ -216,6 +216,8 @@ func run(waker *platform.Waker) error {
 			Quit:             func() { chrome.Save(); a.Quit() },
 			About:            func() { m.ShowAbout(version) },
 			OpenDocs:         func() { _ = vapp.OpenURL(docsURL) },
+			InstallCLI:       cmds.InstallCLI,
+			UninstallCLI:     cmds.UninstallCLI,
 		})
 
 		// A second launch (or a Dock click) brings this window back in front.

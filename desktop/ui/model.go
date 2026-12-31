@@ -54,6 +54,10 @@ type Model struct {
 	readClipboard  func() (string, error)
 	writeClipboard func(string) error
 
+	// CLI installer seams for the 文件 menu; nil uses the platform installer.
+	installCLI   func() (platform.CLIInstallResult, error)
+	uninstallCLI func() (platform.CLIInstallResult, error)
+
 	// Command palette (Cmd+K).
 	paletteOpen     bool
 	paletteQuery    string

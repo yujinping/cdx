@@ -60,6 +60,8 @@ func TestMenuActionsRunAndAskForRepaint(t *testing.T) {
 		Quit:             func() { ran = "quit" },
 		About:            func() { ran = "about" },
 		OpenDocs:         func() { ran = "docs" },
+		InstallCLI:       func() { ran = "install-cli" },
+		UninstallCLI:     func() { ran = "uninstall-cli" },
 	}
 	menus := Menus(a)
 	for _, tc := range []struct{ menu, title, want string }{
@@ -67,6 +69,8 @@ func TestMenuActionsRunAndAskForRepaint(t *testing.T) {
 		{"文件", "会话内搜索", "search"},
 		{"文件", "快速切换会话", "palette"},
 		{"文件", "设置…", "settings"},
+		{"文件", "安装命令行工具", "install-cli"},
+		{"文件", "卸载命令行工具", "uninstall-cli"},
 		{"文件", "关闭窗口", "close"},
 		{"文件", "退出 CDX", "quit"},
 		{"视图", "切换深色/浅色", "theme"},

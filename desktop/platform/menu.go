@@ -24,6 +24,8 @@ type Actions struct {
 	Quit             func()
 	About            func()
 	OpenDocs         func()
+	InstallCLI       func()
+	UninstallCLI     func()
 
 	// Edit runs one standard edit command ("undo", "redo", "cut", "copy",
 	// "paste", "select-all") on the page's focused text editor.
@@ -47,6 +49,9 @@ func Menus(a Actions) []vapp.Menu {
 			action("快速切换会话", chord(vui.Primary, "k"), a.TogglePalette),
 			{Separator: true},
 			action("设置…", chord(vui.Primary, ","), a.OpenSettings),
+			{Separator: true},
+			action("安装命令行工具", keymap.Chord{}, a.InstallCLI),
+			action("卸载命令行工具", keymap.Chord{}, a.UninstallCLI),
 			{Separator: true},
 			action("关闭窗口", chord(vui.Primary, "w"), a.CloseWindow),
 			action("退出 CDX", chord(vui.Primary, "q"), a.Quit),

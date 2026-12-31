@@ -3,13 +3,17 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	vapp "github.com/vivaui/viva/app"
 	vui "github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
+
+	"github.com/yujinping/cdx/desktop/platform"
 )
 
 // composerModel builds the page model with a private clipboard so the edit
@@ -167,4 +171,90 @@ func TestOpenThreadDoesNotBlockTheWindowThread(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func TestCommandsWireCLIInstall(t *testing.T) {
+	m, _ := composerModel(t)
+	cmds := m.Commands()
+	if cmds.InstallCLI == nil || cmds.UninstallCLI == nil {
+		t.Fatalf("Commands returned a nil CLI action: %+v", cmds)
+	}
+	m.installCLI = func() (platform.CLIInstallResult, error) {
+		return platform.CLIInstallResult{Link: "/Users/me/.local/bin/cdx", Target: "/Applications/cdx-desktop.app/Contents/MacOS/cdx", InPATH: true}, nil
+	}
+	m.uninstallCLI = func() (platform.CLIInstallResult, error) {
+		return platform.CLIInstallResult{Link: "/Users/me/.local/bin/cdx", Removed: true}, nil
+	}
+	cmds.InstallCLI()
+	if got := lastToast(m); got != "已安装命令行工具：/Users/me/.local/bin/cdx" {
+		t.Fatalf("install toast = %q", got)
+	}
+	cmds.UninstallCLI()
+	if got := lastToast(m); got != "已卸载命令行工具：/Users/me/.local/bin/cdx" {
+		t.Fatalf("uninstall toast = %q", got)
+	}
+}
+
+func TestCLIInstallToastMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		res     platform.CLIInstallResult
+		err     error
+		install bool
+		want    string // exact, or a substring when prefixed with "~"
+	}{
+		{
+			name: "install off PATH explains how to add it",
+			res:  platform.CLIInstallResult{Link: "/Users/me/.local/bin/cdx", InPATH: false},
+			install: true,
+			want: "~不在 PATH",
+		},
+		{
+			name: "install off PATH names the export line",
+			res:  platform.CLIInstallResult{Link: "/Users/me/.local/bin/cdx", InPATH: false},
+			install: true,
+			want: `~export PATH="/Users/me/.local/bin:$PATH"`,
+		},
+		{
+			name:    "already installed",
+			res:     platform.CLIInstallResult{Link: "/usr/local/bin/cdx", AlreadyInstalled: true, InPATH: true},
+			install: true,
+			want:    "命令行工具已安装：/usr/local/bin/cdx",
+		},
+		{
+			name:    "install failure",
+			err:     errors.New("已存在同名文件 /usr/local/bin/cdx，未覆盖"),
+			install: true,
+			want:    "安装命令行工具失败：已存在同名文件 /usr/local/bin/cdx，未覆盖",
+		},
+		{
+			name:    "nothing to uninstall",
+			install: false,
+			want:    "未安装命令行工具",
+		},
+		{
+			name:    "uninstall failure",
+			err:     errors.New("permission denied"),
+			install: false,
+			want:    "卸载命令行工具失败：permission denied",
+		},
+	} {
+		got := cliInstallMessage(tc.res, tc.err, tc.install)
+		if strings.HasPrefix(tc.want, "~") {
+			if !strings.Contains(got, tc.want[1:]) {
+				t.Errorf("%s: message = %q, want it to contain %q", tc.name, got, tc.want[1:])
+			}
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s: message = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func lastToast(m *Model) string {
+	if len(m.S.Toasts) == 0 {
+		return ""
+	}
+	return m.S.Toasts[len(m.S.Toasts)-1].Message
 }
