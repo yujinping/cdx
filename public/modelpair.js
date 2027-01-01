@@ -127,14 +127,10 @@ export function group(models, selected) {
   return groups;
 }
 
+/* 菜单副行只提示真正有用的一条：模型能不能看图。工具能力是 cdx 托管模型的
+   常态，逐项「支持/未知/不支持」会把每个模型都撑出一长串说明；未知也不当成支持。 */
 function capabilitySummary(model) {
-  const labels = { supported: '支持', unknown: '未知', unsupported: '不支持' };
-  const text = (value) => labels[value] || value || '';
-  return [
-    model.visionInput ? `视觉：${text(model.visionInput)}` : '',
-    model.functionTools ? `函数工具：${text(model.functionTools)}` : '',
-    model.customTools ? `自定义工具：${text(model.customTools)}` : '',
-  ].filter(Boolean).join(' · ');
+  return model.visionInput === 'supported' ? '支持图片' : '';
 }
 
 /* 保存值迁移：三元组精确匹配优先；旧 {provider, model} 只在跨来源唯一命中时接收；

@@ -881,13 +881,14 @@ test('确认弹窗打开时第二次发送被挡住，不替换弹窗、不丢�
   assert.deepEqual(calls[0].params, { threadId: 't1', model: 'shared', modelProvider: 'B' });
 });
 
-test('逐模型能力只按条目显示，未知不冒充支持且不改变旧描述', () => {
+test('菜单副行只提示看图能力：未知不冒充支持，工具能力不逐项罗列', () => {
   const groups = CdxModelPair.group([
     { source: 'managed:a', provider: 'p', providerLabel: 'A', value: 'vision', label: 'Vision', description: '看图',
       visionInput: 'supported', functionTools: 'supported', customTools: 'unsupported' },
-    { source: 'managed:a', provider: 'p', providerLabel: 'A', value: 'text', label: 'Text' },
+    { source: 'managed:a', provider: 'p', providerLabel: 'A', value: 'text', label: 'Text',
+      visionInput: 'unknown', functionTools: 'supported', customTools: 'supported' },
   ], null);
-  assert.equal(groups[0].options[0].desc, '看图 · 视觉：支持 · 函数工具：支持 · 自定义工具：不支持');
+  assert.equal(groups[0].options[0].desc, '看图 · 支持图片');
   assert.equal(groups[0].options[1].desc, '');
 });
 

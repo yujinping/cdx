@@ -1388,16 +1388,20 @@ func TestProviderSwitchCrossSourceShowsSourceAndResumes(t *testing.T) {
 	}
 }
 
-func TestModelMenuDescriptionIncludesPerModelCapabilities(t *testing.T) {
+func TestModelMenuDescriptionOnlyHintsVisionSupport(t *testing.T) {
 	model := api.Model{
 		Description: "由 cdx 提供", VisionInput: "unknown", FunctionTools: "supported", CustomTools: "unsupported",
 	}
-	if got, want := modelMenuDescription(model), "由 cdx 提供 · 视觉：未知 · 函数工具：支持 · 自定义工具：不支持"; got != want {
+	if got, want := modelMenuDescription(model), "由 cdx 提供"; got != want {
 		t.Fatalf("description = %q, want %q", got, want)
+	}
+	model.VisionInput = "supported"
+	if got, want := modelMenuDescription(model), "由 cdx 提供 · 支持图片"; got != want {
+		t.Fatalf("vision description = %q, want %q", got, want)
 	}
 	model.Disabled = true
 	model.DisabledReason = "账号已撤销"
-	if got, want := modelMenuDescription(model), "账号已撤销 · 视觉：未知 · 函数工具：支持 · 自定义工具：不支持"; got != want {
+	if got, want := modelMenuDescription(model), "账号已撤销 · 支持图片"; got != want {
 		t.Fatalf("disabled description = %q, want %q", got, want)
 	}
 }

@@ -59,7 +59,7 @@ func (k *Kernel) managedModelChoices(ctx context.Context) []ModelChoice {
 			}
 			choice := ModelChoice{
 				ProviderID: target.ProviderID, ProviderName: name, Value: string(model.Key.Model), Label: label,
-				Description: "由 cdx 本地模型网关提供", SourceID: modelSourceManagedPrefix + string(info.ID), SourceLabel: name,
+				SourceID: modelSourceManagedPrefix + string(info.ID), SourceLabel: name,
 				VisionInput: string(model.Capabilities.Vision.State), FunctionTools: string(model.Capabilities.Tools.Function),
 				CustomTools: string(model.Capabilities.Tools.Custom), InstanceID: string(info.ID), AdapterName: info.AdapterName,
 			}

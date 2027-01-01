@@ -635,26 +635,14 @@ func modelMenuDescription(mo api.Model) string {
 	if mo.Disabled {
 		base = firstNonEmpty(mo.DisabledReason, mo.Description)
 	}
-	labels := map[string]string{"supported": "支持", "unknown": "未知", "unsupported": "不支持"}
-	capability := func(value string) string {
-		if value == "" {
-			return ""
-		}
-		if label := labels[value]; label != "" {
-			return label
-		}
-		return value
-	}
 	parts := []string{}
 	if base != "" {
 		parts = append(parts, base)
 	}
-	for _, item := range []struct{ prefix, value string }{
-		{"视觉", mo.VisionInput}, {"函数工具", mo.FunctionTools}, {"自定义工具", mo.CustomTools},
-	} {
-		if item.value != "" {
-			parts = append(parts, item.prefix+"："+capability(item.value))
-		}
+	// 菜单副行只提示真正有用的一条：模型能不能看图。工具能力是 cdx 托管模型的
+	// 常态，逐项「支持/未知/不支持」会撑出一长串说明；未知也不当成支持。
+	if mo.VisionInput == "supported" {
+		parts = append(parts, "支持图片")
 	}
 	return strings.Join(parts, " · ")
 }
