@@ -1407,20 +1407,31 @@ func TestModelMenuDescriptionOnlyHintsVisionSupport(t *testing.T) {
 	}
 }
 
-func TestPermissionPresetIconsMatchTheMenuAndTrigger(t *testing.T) {
-	cases := []struct {
-		value string
-		want  gfx.Icon
-	}{
-		{"read-only", Eye},
-		{"workspace-write", Shield},
-		{"full-access", Shield},
-		{"", Shield},
-	}
-	for _, c := range cases {
-		if got := permissionPresetIcon(c.value); !reflect.DeepEqual(got, c.want) {
-			t.Errorf("permissionPresetIcon(%q) = %d commands, want %d", c.value, len(got.Commands), len(c.want.Commands))
+func TestPermissionPresetIconsShareTheShieldAndDifferByColor(t *testing.T) {
+	for _, value := range []string{"read-only", "workspace-write", "full-access", ""} {
+		if got := permissionPresetIcon(value); !reflect.DeepEqual(got, Shield) {
+			t.Errorf("permissionPresetIcon(%q) must be the shared shield-with-check glyph", value)
 		}
+	}
+	light := gfx.Theme{Success: gfx.RGB24(0x16a34a), Warning: gfx.RGB24(0xd97706), Background: gfx.RGB24(0xffffff)}
+	dark := gfx.Theme{Success: gfx.RGB24(0x22c55e), Warning: gfx.RGB24(0xf59e0b), Background: gfx.RGB24(0x111111)}
+	if got := permissionPresetColor(light, "read-only"); got != gfx.RGB24(0x15803d) {
+		t.Errorf("read-only light colour = %+v, want the darker green", got)
+	}
+	if got := permissionPresetColor(dark, "read-only"); got != gfx.RGB24(0x3f9a61) {
+		t.Errorf("read-only dark colour = %+v, want the darker green", got)
+	}
+	if got := permissionPresetColor(light, "workspace-write"); got != gfx.RGB24(0xb45309) {
+		t.Errorf("workspace-write light colour = %+v, want the darker amber", got)
+	}
+	if got := permissionPresetColor(dark, "workspace-write"); got != gfx.RGB24(0xc08a2e) {
+		t.Errorf("workspace-write dark colour = %+v, want the darker amber", got)
+	}
+	if got := permissionPresetColor(light, "full-access"); got != gfx.RGB24(0xc62828) {
+		t.Errorf("full-access light colour = %+v, want the existing danger red", got)
+	}
+	if got := permissionPresetColor(dark, "full-access"); got != gfx.RGB24(0xff9e9e) {
+		t.Errorf("full-access dark colour = %+v, want the existing danger red", got)
 	}
 }
 

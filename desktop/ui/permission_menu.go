@@ -73,9 +73,11 @@ func paintPermissionMenuItem(parts vui.MenuItemParts) {
 		checkReserve = float32(32)
 	)
 	foreground := parts.Foreground
-	icon := permissionPresetIcon(permissionPresetValue(parts.Label))
+	preset := permissionPresetValue(parts.Label)
+	icon := permissionPresetIcon(preset)
 	iconY := labelY + (labelHeight-iconSize)/2
-	canvas.DrawIcon(icon, gfx.Rect{X: bounds.X + rowPadX, Y: iconY, Width: iconSize, Height: iconSize}, foreground)
+	canvas.DrawIcon(icon, gfx.Rect{X: bounds.X + rowPadX, Y: iconY, Width: iconSize, Height: iconSize},
+		permissionPresetColor(theme, preset))
 
 	right := checkReserve
 	labelX := bounds.X + rowPadX + iconSize + iconGap

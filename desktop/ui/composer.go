@@ -709,14 +709,40 @@ func (m *Model) effortPicker() {
 
 // permissionPicker picks one of the three permission presets. 完全权限 opens a
 // confirmation first; it only takes effect after the acknowledgement is ticked.
-// 仅可查看 uses the eye, 工作区内修改 the shield with its check; 完全权限 keeps
-// the same shield drawn in the destructive red, both in the menu and on the
-// trigger that shows the current preset.
-func permissionPresetIcon(value string) gfx.Icon {
-	if value == "read-only" {
-		return Eye
-	}
+// Every preset uses the same shield-with-check glyph; the colour tells them
+// apart (见 permissionPresetColor), in the menu and on the trigger alike.
+func permissionPresetIcon(string) gfx.Icon {
 	return Shield
+}
+
+// permissionPresetColor is the shield tint per preset: green for 仅可查看,
+// amber for 工作区内修改 and the existing danger red for 完全权限. The greens and
+// ambers are one step darker than the theme's Success/Warning so a tinted shield
+// reads calmly on both the light and the dark surface.
+func permissionPresetColor(theme gfx.Theme, value string) gfx.Color {
+	dark := themeIsDark(theme)
+	switch value {
+	case "read-only":
+		if dark {
+			return gfx.RGB24(0x3f9a61)
+		}
+		return gfx.RGB24(0x15803d)
+	case "workspace-write":
+		if dark {
+			return gfx.RGB24(0xc08a2e)
+		}
+		return gfx.RGB24(0xb45309)
+	case "full-access":
+		if dark {
+			return gfx.RGB24(0xff9e9e)
+		}
+		return gfx.RGB24(0xc62828)
+	}
+	return theme.MutedForeground
+}
+
+func themeIsDark(theme gfx.Theme) bool {
+	return 0.2126*theme.Background.Red+0.7152*theme.Background.Green+0.0722*theme.Background.Blue < 0.5
 }
 
 func (m *Model) permissionPicker() {
@@ -725,15 +751,7 @@ func (m *Model) permissionPicker() {
 		value = app.DefaultPermission(m.S.Settings)
 	}
 	preset := app.PermissionPresetOf(value)
-	fg := gfx.Color{}
-	if preset.Danger {
-		// .dd.danger .dd-trigger: #c62828 in the light sheet, #ff9e9e in the
-		// dark one.
-		fg = gfx.RGB24(0xc62828)
-		if m.Dark() {
-			fg = gfx.RGB24(0xff9e9e)
-		}
-	}
+	fg := permissionPresetColor(*vui.PageTheme(), preset.Value)
 	btn := m.pickerIconButton(preset.Label, permissionPresetIcon(preset.Value), fg).Tooltip("权限：" + preset.Label)
 	if btn.Clicked() {
 		m.composer.permMenu = !m.composer.permMenu
