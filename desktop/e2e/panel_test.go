@@ -293,11 +293,10 @@ func TestFILES01(t *testing.T) {
 			t.Fatalf("复制绝对路径剪贴板 = %q，想要 %q", got, a.WorkDir+"/src/app.js")
 		}
 
-		// 工作区根行就是文件树的头部行（hit「复制工作区路径」）：左键复制完整路径。
-		clickLabel(t, a, "复制工作区路径")
-		waitToast(t, a, "已复制工作区路径："+a.WorkDir)
-		if got := a.Session.Driver().Clipboard(); got != a.WorkDir {
-			t.Fatalf("根行左键剪贴板 = %q，想要 %q", got, a.WorkDir)
+		// 右栏已删掉「当前工作区」标题行（文件 TAB 与搜索落在这一行），
+		// 文件树顶部不再有可点复制的根行。
+		if len(buttonsByLabel(a.Session.Snapshot(), "复制工作区路径")) != 0 {
+			t.Fatalf("右栏不应再有工作区标题行：%s", screenTexts(a))
 		}
 
 		// 目录行右键 → 文件夹菜单（添加到会话 / 复制绝对路径，没有「打开文件」）。
