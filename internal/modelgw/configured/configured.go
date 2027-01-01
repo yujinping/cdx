@@ -19,7 +19,7 @@ import (
 	"github.com/yujinping/cdx/internal/modelgw/workbuddy"
 )
 
-const FileName = "modelgw.toml"
+const FileName = "model-gateway-config.toml"
 
 type configFile struct {
 	Instances []instanceConfig `toml:"instances"`
@@ -35,6 +35,7 @@ type instanceConfig struct {
 	CredentialFile string             `toml:"credential_file"`
 	CredentialEnv  string             `toml:"credential_env"`
 	Models         []modelConfig      `toml:"models"`
+	ModelIDs       []string           `toml:"model_ids"`
 }
 
 type modelConfig struct {
@@ -53,7 +54,7 @@ type modelConfig struct {
 // Install registers configured provider instances with one process-local gateway
 // host. A bad instance remains visible as unavailable and never prevents other
 // instances from starting. Diagnostics intentionally omit paths and credentials.
-func Install(gatewayHost *host.Host, path string, lookupEnv func(string) (string, bool), client *http.Client) []error {
+func Install(gatewayHost *host.Host, path, stateDir string, lookupEnv func(string) (string, bool), client *http.Client) []error {
 	if gatewayHost == nil {
 		return []error{errors.New("模型网关不可用")}
 	}
@@ -81,7 +82,7 @@ func Install(gatewayHost *host.Host, path string, lookupEnv func(string) (string
 			warnings = append(warnings, errors.New("模型网关实例缺少 ID"))
 			continue
 		}
-		adapter, buildErr := buildAdapter(item, dir, lookupEnv, client)
+		adapter, buildErr := buildAdapter(item, dir, stateDir, lookupEnv, client)
 		if buildErr != nil {
 			adapter = unavailableAdapter{reason: buildErr}
 			warnings = append(warnings, fmt.Errorf("模型网关实例 %s 不可用：%v", item.ID, buildErr))
@@ -100,12 +101,12 @@ func Install(gatewayHost *host.Host, path string, lookupEnv func(string) (string
 	return warnings
 }
 
-func buildAdapter(item instanceConfig, dir string, lookupEnv func(string) (string, bool), client *http.Client) (modelgw.Adapter, error) {
+func buildAdapter(item instanceConfig, dir, stateDir string, lookupEnv func(string) (string, bool), client *http.Client) (modelgw.Adapter, error) {
 	capabilities, err := parseModelCapabilities(item.Models)
 	if err != nil {
 		return nil, err
 	}
-	credentialFile := credentialPath(item.CredentialFile, dir)
+	credentialFile := ResolveCredentialPath(stateDir, dir, item.ID, item.Adapter, item.CredentialFile)
 	if err := checkCredentialPermissions(credentialFile); err != nil {
 		return nil, err
 	}
@@ -124,7 +125,7 @@ func buildAdapter(item instanceConfig, dir string, lookupEnv func(string) (strin
 		if err != nil {
 			return nil, errors.New("WorkBuddy 凭据不可用")
 		}
-		return workbuddy.New(workbuddy.Config{BaseURL: item.BaseURL, Realm: realm, Capabilities: capabilities}, account, client), nil
+		return withModelAllowlist(workbuddy.New(workbuddy.Config{BaseURL: item.BaseURL, Realm: realm, Capabilities: capabilities}, account, client), item.ModelIDs), nil
 	case "qoder":
 		key := ""
 		if name := strings.TrimSpace(item.CredentialEnv); name != "" {
@@ -141,10 +142,23 @@ func buildAdapter(item instanceConfig, dir string, lookupEnv func(string) (strin
 		if err != nil {
 			return nil, errors.New("Qoder 模型接口配置无效")
 		}
-		return adapter, nil
+		return withModelAllowlist(adapter, item.ModelIDs), nil
 	default:
 		return nil, errors.New("adapter 类型未安装")
 	}
+}
+
+func withModelAllowlist(adapter modelgw.Adapter, ids []string) modelgw.Adapter {
+	if len(ids) == 0 {
+		return adapter
+	}
+	models := make([]modelgw.ModelID, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			models = append(models, modelgw.ModelID(id))
+		}
+	}
+	return modelgw.WithModelAllowlist(adapter, models)
 }
 
 func checkCredentialPermissions(path string) error {
@@ -265,6 +279,55 @@ func parseCapabilityState(value, label string) (modelgw.CapabilityState, error) 
 	default:
 		return "", fmt.Errorf("%s能力状态无效", label)
 	}
+}
+
+// ResolveCredentialPath returns an instance's credential file: an explicit
+// credential_file (relative to the config directory), or for WorkBuddy the
+// default under the cdx state directory. Qoder without an explicit file has no
+// file credential (it uses credential_env).
+func ResolveCredentialPath(stateDir, configDir string, id modelgw.InstanceID, adapter, credentialFile string) string {
+	if path := credentialPath(credentialFile, configDir); path != "" {
+		return path
+	}
+	if strings.EqualFold(strings.TrimSpace(adapter), "workbuddy") && stateDir != "" {
+		return filepath.Join(stateDir, "modelgw", "credentials", string(id)+".json")
+	}
+	return ""
+}
+
+// Instance is one configured model gateway instance as the CLI sees it.
+type Instance struct {
+	ID             modelgw.InstanceID
+	Adapter        string
+	DisplayName    string
+	BaseURL        string
+	Realm          string
+	CredentialFile string
+}
+
+// LoadInstances reads the configured instances from the model gateway config
+// file. A missing file yields no instances and no error. Credentials are never
+// part of this description.
+func LoadInstances(path string) ([]Instance, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.New("无法读取模型网关配置")
+	}
+	var config configFile
+	if err := toml.Unmarshal(raw, &config); err != nil {
+		return nil, errors.New("模型网关配置格式无效")
+	}
+	out := make([]Instance, 0, len(config.Instances))
+	for _, item := range config.Instances {
+		out = append(out, Instance{
+			ID: item.ID, Adapter: strings.TrimSpace(item.Adapter), DisplayName: item.DisplayName,
+			BaseURL: item.BaseURL, Realm: item.Realm, CredentialFile: item.CredentialFile,
+		})
+	}
+	return out, nil
 }
 
 func credentialPath(value, dir string) string {

@@ -36,7 +36,9 @@ export function group(models, selected) {
   const order = [];
   const byGroup = new Map();
   for (const m of list) {
-    if (!m || !modelOf(m)) continue;
+    if (!m) continue;
+    // 不可用但可登录的托管来源没有模型 id，仍要成组以便给出登录动作。
+    if (!modelOf(m) && !(m.disabled && m.loginSupported && m.instance)) continue;
     const source = m.source || '';
     const provider = m.provider || '';
     const groupKey = JSON.stringify([source, provider]);
@@ -94,6 +96,24 @@ export function group(models, selected) {
     if (finalUse.get(g.label) > 1 && g.provider && !g.label.includes(g.provider)) {
       g.label = `${g.label}（${g.provider}）`;
     }
+  }
+  // 不可用的 cdx 管理账号在组内多一项「登录」动作，点击走设备码授权。
+  for (const g of groups) {
+    const needsLogin = g.options.find((o) => o.disabled && o.loginSupported && o.instance);
+    if (!needsLogin) continue;
+    g.options.push({
+      value: `login:${needsLogin.instance}`,
+      label: `登录 ${g.sourceLabel || needsLogin.instance}…`,
+      desc: '在浏览器中完成账号授权',
+      action: 'login',
+      instance: needsLogin.instance,
+      source: g.source,
+      sourceLabel: g.sourceLabel,
+      provider: g.provider,
+      providerLabel: needsLogin.providerLabel,
+      model: '',
+      selected: false,
+    });
   }
   for (const g of groups) {
     for (const o of g.options) {

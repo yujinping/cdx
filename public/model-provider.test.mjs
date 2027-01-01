@@ -890,3 +890,27 @@ test('逐模型能力只按条目显示，未知不冒充支持且不改变旧�
   assert.equal(groups[0].options[0].desc, '看图 · 视觉：支持 · 函数工具：支持 · 自定义工具：不支持');
   assert.equal(groups[0].options[1].desc, '');
 });
+
+test('MODEL-LOGIN-01 不可用的托管来源在组内给出登录动作', () => {
+  const groups = CdxModelPair.group([
+    {
+      value: '', label: 'WorkBuddy', provider: 'cdx_modelgw_workbuddy', providerLabel: 'WorkBuddy',
+      source: 'managed:workbuddy', sourceLabel: 'WorkBuddy',
+      disabled: true, disabledReason: '账号凭据不可用', loginSupported: true, instance: 'workbuddy',
+    },
+  ], null);
+  assert.equal(groups.length, 1);
+  const login = groups[0].options.find((o) => o.action === 'login');
+  assert.ok(login, '登录动作缺失');
+  assert.equal(login.instance, 'workbuddy');
+  assert.match(login.label, /登录 WorkBuddy/);
+  assert.equal(login.disabled, undefined);
+
+  const healthy = CdxModelPair.group([
+    {
+      value: 'glm-5.3-flash', label: 'GLM-5.3-Flash', provider: 'cdx_modelgw_workbuddy', providerLabel: 'WorkBuddy',
+      source: 'managed:workbuddy', sourceLabel: 'WorkBuddy', loginSupported: true, instance: 'workbuddy',
+    },
+  ], null);
+  assert.equal(healthy[0].options.some((o) => o.action === 'login'), false);
+});

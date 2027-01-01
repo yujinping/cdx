@@ -109,7 +109,7 @@ func TestEndpointURL(t *testing.T) {
 }
 
 func TestCDXEnv(t *testing.T) {
-	base := []string{"PATH=/usr/bin:/bin", "CDX_NO_OPEN=0", "HOME=/Users/me"}
+	base := []string{"PATH=/usr/bin:/bin", "CDX_NO_OPEN=0", "HOME=/Users/me", "CDX_CONFIG_DIR=/Users/me/.config/cdx"}
 	got := cdxEnv(base, "/Users/me")
 	found := 0
 	var gotPath string
@@ -130,6 +130,9 @@ func TestCDXEnv(t *testing.T) {
 	wantPath := "/usr/bin:/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin"
 	if gotPath != wantPath {
 		t.Fatalf("PATH = %q, want %q", gotPath, wantPath)
+	}
+	if !contains(got, "CDX_CONFIG_DIR=/Users/me/.config/cdx") {
+		t.Fatalf("CDX_CONFIG_DIR must be passed through: %v", got)
 	}
 	if !contains(got, "HOME=/Users/me") || len(got) != len(base) {
 		t.Fatalf("other env entries must be preserved: %v", got)

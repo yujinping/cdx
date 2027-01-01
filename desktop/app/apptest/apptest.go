@@ -45,44 +45,47 @@ type FSCall struct {
 type Fake struct {
 	Mu sync.Mutex
 
-	HealthFn           func(context.Context) (api.Health, error)
-	BootstrapFn        func(context.Context) (api.Bootstrap, error)
-	PendingFn          func(context.Context) (api.PendingResponse, error)
-	CodexVersionFn     func(context.Context) (api.CodexVersionResponse, error)
-	ThreadsFn          func(context.Context, app.ThreadsQuery) (api.ThreadsResponse, error)
-	SearchFn           func(context.Context, string, string, int) (api.ThreadSearchResponse, error)
-	UsageFn            func(context.Context, string) (api.ThreadUsageResponse, error)
-	ChangesFn          func(context.Context, string) (api.ThreadChangesResponse, error)
-	ActionFn           func(context.Context, string, string, map[string]any) (json.RawMessage, error)
-	SettingsFn         func(context.Context) (api.SettingsResponse, error)
-	SaveSetFn          func(context.Context, map[string]any) (api.SettingsResponse, error)
-	WorkspacesFn       func(context.Context) (api.WorkspacesResponse, error)
-	WsOpFn             func(context.Context, string, string) (api.WorkspacesResponse, error)
-	GitStatusFn        func(context.Context, string) (api.GitStatusResponse, error)
-	GitDiffFn          func(context.Context, app.GitDiffQuery) (api.GitDiffResponse, error)
-	GitBranchFn        func(context.Context, string) (api.GitBranchesResponse, error)
-	GitCheckFn         func(context.Context, string, string) (api.GitBranchesResponse, error)
-	FSFn               func(context.Context, string, bool) (api.FSResponse, error)
-	FilesFn            func(context.Context, string, string) (api.FilesResponse, error)
-	FileSearchFn       func(context.Context, string, string) (api.FileSearchResponse, error)
-	FileFn             func(context.Context, string, string) (api.FileViewResponse, error)
-	SaveFileFn         func(context.Context, string, string, string, string) (api.FileViewResponse, error)
-	SkillsFn           func(context.Context, string) (api.SkillsResponse, error)
-	CostFn             func(context.Context) (api.CostResponse, error)
-	CostApplyFn        func(context.Context, []string) (api.CostResponse, error)
-	DiagFn             func(context.Context) (api.DiagResponse, error)
-	RPCFn              func(context.Context, string, any, int) (json.RawMessage, error)
-	RPCWithSelectionFn func(context.Context, string, any, int, *api.ModelSelection) (json.RawMessage, error)
-	RespondFn          func(context.Context, json.RawMessage, any, any) error
-	UploadFn           func(context.Context, string, []byte) (app.UploadResponse, error)
-	ImageFn            func(context.Context, string) ([]byte, error)
-	RemoteImageFn      func(context.Context, string) (app.RemoteImage, error)
-	Md2xPreviewFn      func(context.Context, string, string, string) (app.Md2xPreview, error)
-	OpenFn             func(context.Context, app.OpenRequest) error
-	OpenPreferenceFn   func(context.Context, string, string) (api.OpenPreferences, error)
-	RevealFn           func(context.Context, string) error
-	TerminalFn         func(context.Context, string) error
-	EventsFn           func(context.Context, func(app.Event), func(app.ConnStatus)) error
+	HealthFn             func(context.Context) (api.Health, error)
+	BootstrapFn          func(context.Context) (api.Bootstrap, error)
+	PendingFn            func(context.Context) (api.PendingResponse, error)
+	CodexVersionFn       func(context.Context) (api.CodexVersionResponse, error)
+	ThreadsFn            func(context.Context, app.ThreadsQuery) (api.ThreadsResponse, error)
+	SearchFn             func(context.Context, string, string, int) (api.ThreadSearchResponse, error)
+	UsageFn              func(context.Context, string) (api.ThreadUsageResponse, error)
+	ChangesFn            func(context.Context, string) (api.ThreadChangesResponse, error)
+	ActionFn             func(context.Context, string, string, map[string]any) (json.RawMessage, error)
+	SettingsFn           func(context.Context) (api.SettingsResponse, error)
+	SaveSetFn            func(context.Context, map[string]any) (api.SettingsResponse, error)
+	WorkspacesFn         func(context.Context) (api.WorkspacesResponse, error)
+	WsOpFn               func(context.Context, string, string) (api.WorkspacesResponse, error)
+	GitStatusFn          func(context.Context, string) (api.GitStatusResponse, error)
+	GitDiffFn            func(context.Context, app.GitDiffQuery) (api.GitDiffResponse, error)
+	GitBranchFn          func(context.Context, string) (api.GitBranchesResponse, error)
+	GitCheckFn           func(context.Context, string, string) (api.GitBranchesResponse, error)
+	FSFn                 func(context.Context, string, bool) (api.FSResponse, error)
+	ModelgwLoginFn       func(context.Context, string) (api.ModelgwLoginResponse, error)
+	ModelgwLoginStatusFn func(context.Context, string) (api.ModelgwLoginResponse, error)
+	ModelgwLogoutFn      func(context.Context, string) error
+	FilesFn              func(context.Context, string, string) (api.FilesResponse, error)
+	FileSearchFn         func(context.Context, string, string) (api.FileSearchResponse, error)
+	FileFn               func(context.Context, string, string) (api.FileViewResponse, error)
+	SaveFileFn           func(context.Context, string, string, string, string) (api.FileViewResponse, error)
+	SkillsFn             func(context.Context, string) (api.SkillsResponse, error)
+	CostFn               func(context.Context) (api.CostResponse, error)
+	CostApplyFn          func(context.Context, []string) (api.CostResponse, error)
+	DiagFn               func(context.Context) (api.DiagResponse, error)
+	RPCFn                func(context.Context, string, any, int) (json.RawMessage, error)
+	RPCWithSelectionFn   func(context.Context, string, any, int, *api.ModelSelection) (json.RawMessage, error)
+	RespondFn            func(context.Context, json.RawMessage, any, any) error
+	UploadFn             func(context.Context, string, []byte) (app.UploadResponse, error)
+	ImageFn              func(context.Context, string) ([]byte, error)
+	RemoteImageFn        func(context.Context, string) (app.RemoteImage, error)
+	Md2xPreviewFn        func(context.Context, string, string, string) (app.Md2xPreview, error)
+	OpenFn               func(context.Context, app.OpenRequest) error
+	OpenPreferenceFn     func(context.Context, string, string) (api.OpenPreferences, error)
+	RevealFn             func(context.Context, string) error
+	TerminalFn           func(context.Context, string) error
+	EventsFn             func(context.Context, func(app.Event), func(app.ConnStatus)) error
 
 	RPCCalls       []RPCCall
 	RespondCalls   []RespondCall
@@ -272,6 +275,30 @@ func (f *Fake) FS(ctx context.Context, path string, files bool) (api.FSResponse,
 		return f.FSFn(ctx, path, files)
 	}
 	return api.FSResponse{OK: true, Path: path}, nil
+}
+
+// ModelgwLogin implements app.Backend.
+func (f *Fake) ModelgwLogin(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	if f.ModelgwLoginFn != nil {
+		return f.ModelgwLoginFn(ctx, instance)
+	}
+	return api.ModelgwLoginResponse{OK: true, Status: "pending"}, nil
+}
+
+// ModelgwLoginStatus implements app.Backend.
+func (f *Fake) ModelgwLoginStatus(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	if f.ModelgwLoginStatusFn != nil {
+		return f.ModelgwLoginStatusFn(ctx, instance)
+	}
+	return api.ModelgwLoginResponse{OK: true, Status: "authorized"}, nil
+}
+
+// ModelgwLogout implements app.Backend.
+func (f *Fake) ModelgwLogout(ctx context.Context, instance string) error {
+	if f.ModelgwLogoutFn != nil {
+		return f.ModelgwLogoutFn(ctx, instance)
+	}
+	return nil
 }
 
 // Files implements app.Backend.

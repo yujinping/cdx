@@ -61,11 +61,11 @@ func defaultCostPricing() CostPricing {
 	}
 }
 
-// LoadCostPricing merges ~/.codex-web/pricing.json over the built-in table.
+// LoadCostPricing merges <config dir>/pricing.json over the built-in table.
 // A malformed file is ignored and reported through Note so the UI keeps working.
 func (s *Store) LoadCostPricing() CostPricing {
 	p := defaultCostPricing()
-	p.File = filepath.Join(s.StateDir, "pricing.json")
+	p.File = s.configFile("pricing.json")
 	raw, err := os.ReadFile(p.File)
 	if err != nil {
 		return p

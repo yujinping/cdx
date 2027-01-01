@@ -39,20 +39,24 @@
 
 cdx 可以在本机托管一个 Responses 模型网关，把 WorkBuddy、Qoder 账号里的模型加入同一个模型菜单。对话、工具执行、审批、上下文和会话仍由 Codex 负责；网关只翻译单次模型请求，不执行工具，也不修改 `~/.codex` 里的配置。网关只监听 `127.0.0.1`，访问凭据由 cdx 每次启动生成。
 
-实例配置保存在 `$CDX_STATE_DIR/modelgw.toml`，默认是 `~/.codex-web/modelgw.toml`，修改后重启 cdx 生效。配置只保存账号引用，不要把 token 或 service-account key 写进去。凭据文件必须只有当前用户可读写（例如 `chmod 600`）。
+实例配置保存在配置目录的 `model-gateway-config.toml`（默认 `~/.config/cdx/model-gateway-config.toml`，解析规则见下文「配置目录与状态目录」），修改后重启 cdx 生效。配置只保存账号引用，不要把 token 或 service-account key 写进去。
+
+WorkBuddy 登录：cdx 自己完成设备码授权，凭据写在状态目录的 `modelgw/credentials/<实例 id>.json`（0600），不依赖 `wb2api` 进程或它的凭据目录。模型菜单里该来源不可用时会有「登录 WorkBuddy」入口，由浏览器打开授权页，完成后模型菜单自动刷新，不用重启 cdx；命令行等价入口是 `cdx modelgw login <实例 id>`（`--no-open` 只打印授权地址），另有 `cdx modelgw logout <实例 id>` 删除凭据、`cdx modelgw status` 查看实例与凭据状态。凭据到期前由实例自动刷新并写回同一文件。
 
 WorkBuddy 示例：
 
 ```toml
 [[instances]]
-id = "work"
+id = "workbuddy"
 adapter = "workbuddy"
 display_name = "WorkBuddy"
 realm = "cn" # 或 global；也可显式设置 base_url
-credential_file = "wb-auth.json"
+model_ids = ["glm-5.3-flash", "deepseek-v4.1-flash"] # 可选，只显示并允许这些模型
 ```
 
-`wb-auth.json` 是导入或刷新用的 WorkBuddy 凭据 JSON，路径相对配置目录解析。Qoder 只接模型级推理接口，不启动 Qoder CLI 或 Cloud Agent；service-account key 可以放在仅当前用户可读的文件中，也可以用环境变量传入：
+`model_ids` 是实例的模型白名单：写了就只显示这些模型（顺序按书写顺序），未列入的模型请求会在网关入口被拒绝；不写或空数组表示显示目录里的全部模型。白名单里目录中不存在的 ID 会被忽略。`credential_file` 仍可作为显式导入来源（路径相对配置目录解析，文件须仅当前用户可读写，如 `chmod 600`），不写则用上面 cdx 自己托管的凭据文件。
+
+Qoder 只接模型级推理接口，不启动 Qoder CLI 或 Cloud Agent；service-account key 可以放在仅当前用户可读的文件中，也可以用环境变量传入：
 
 ```toml
 [[instances]]
@@ -80,6 +84,15 @@ custom_tools = "supported"
 ```
 
 `[[instances.models]]` 紧跟在所属的 `[[instances]]` 后面；只对写出的模型 ID 生效。上面的数值是格式示例，不是通用默认值，只有取得该模型与对应 adapter 的协议依据后才能照填。`image_sources` 支持 `data` 和在 adapter 明确支持时透传的 `url`；图片位于工具结果时必须确认对应位置后再加入 `tool_result`。工具能力同样按模型和协议确认；图片与工具会在同一轮一起检查，不支持时不会只发送其中一种。
+
+### 配置目录与状态目录
+
+cdx 把用户可编辑的配置和运行态分开：
+
+- 配置目录：`$CDX_CONFIG_DIR`，否则 `$XDG_CONFIG_HOME/cdx`，否则 `~/.config/cdx`。里面是 `settings.json`（开关）、`openers.json`（文件打开方式）、`workspaces.json`（工作区列表）、`pricing.json`（可选价格覆盖）和 `model-gateway-config.toml`（模型网关实例与 `model_ids` 白名单）。
+- 状态目录：沿用 `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` / `~/.codex-web`。里面是运行态：`token`、`session-id`、`dsh-token.log`、`cdx.pid`、`cdx.port`、`cdx.log`、`audit.jsonl`、`uploads/`、`backups/`，以及模型网关的 `modelgw/`（登录凭据与 Codex 模型目录缓存）。
+
+升级时 cdx 启动会把这些文件从状态目录一次性迁到配置目录（权限 0600）；两处都有同名文件时以配置目录为准，旧文件保留不动；迁移失败则继续从旧位置读取并在日志提示一次。
 
 ### 编辑、文件跳转
 
@@ -192,14 +205,14 @@ custom_tools = "supported"
 
 - 右上角右栏开关左侧的齿轮按钮打开「设置」，内含「常规」「优化」两个 Tab（面板高度固定，切换不跳）；在输入框执行 `/cost` 会直接跳到「优化」Tab
 - 优化 Tab 显示本轮、会话累计、缓存命中与「缓存已省」估算；常规 Tab 可打开/关闭输入框下方的「本轮 ¥」「累计 ¥」指标（默认关闭），偏好写入本机 `localStorage`，同端口所有标签页共享
-- 常规 Tab 的「隐藏 .gitignore 忽略的文件」默认开启，覆盖整个工作区的右栏文件树；该开关由服务端保存在状态目录 `settings.json`（`GET/POST /api/settings`），不是 `localStorage`，因此换浏览器、开多个标签页也只有一个值
+- 常规 Tab 的「隐藏 .gitignore 忽略的文件」默认开启，覆盖整个工作区的右栏文件树；该开关由服务端保存在配置目录的 `settings.json`（`GET/POST /api/settings`），不是 `localStorage`，因此换浏览器、开多个标签页也只有一个值
 - 常规 Tab 的「右侧栏显示『变更』」默认关闭，覆盖整个工作区：关闭时右侧栏只有「文件」标签，也不会轮询 Git 状态；开关同样存在 `settings.json`，所有标签页和浏览器共享
 - 常规 Tab 的「短指令不更改会话标题」默认开启，只跳过整条消息就是确认/继续词的自动标题更新；不会增加模型请求或 token。该开关由服务端保存在 `settings.json`，所有标签页和浏览器共享
 - 配置体检对比 5 个推荐项：`tool_output_token_limit`、`model_auto_compact_token_limit`、`project_doc_max_bytes`、`model_reasoning_effort`、`model_verbosity`
 - 勾选后一键写入 `~/.codex/config.toml`：走 app-server `config/batchWrite` 并带版本校验，写前备份到 `~/.codex-web/backups/`
 - 写入后不热加载，避免当前会话缓存失效；提示「新会话生效」
 - 会话中途换模型、改推理强度或压缩上下文时，按需提醒缓存会全量失效；可在面板里关闭「缓存破坏提醒」
-- 价格表内置百炼 `deepseek-v4.1-flash-1017` 忙闲时单价；其他模型或价格变动可在 `~/.codex-web/pricing.json` 覆盖
+- 价格表内置百炼 `deepseek-v4.1-flash-1017` 忙闲时单价；其他模型或价格变动可在配置目录的 `pricing.json` 覆盖
 - 覆盖格式：`{"currency":"CNY","timezone":"Asia/Shanghai","peakStart":8,"peakEnd":22,"models":{"<model>":{"label":"…","peak":{"input":2,"cachedInput":0.04,"output":8},"offPeak":{"input":1,"cachedInput":0.02,"output":4}}}}`
 - 实测 0.174 的 `PostToolUse` hook 只能追加 `additionalContext` 或修改 MCP 工具输出，不能替换 Bash 输出；因此不内置工具输出压缩 hook，统一依赖 `tool_output_token_limit`
 

@@ -20,11 +20,15 @@ import (
 // Store owns everything the server persists under ~/.codex-web (or
 // CODEX_WEB_STATE_DIR), plus the read-only filesystem helpers.
 type Store struct {
-	StateDir   string
-	DefaultCWD string
-	Home       string
-	Editor     string
-	mu         sync.Mutex
+	StateDir  string
+	ConfigDir string
+	// LegacyConfig maps a config file name to the state-directory path it is
+	// still read from after a failed migration.
+	LegacyConfig map[string]string
+	DefaultCWD   string
+	Home         string
+	Editor       string
+	mu           sync.Mutex
 
 	filesMu    sync.Mutex
 	filesCache map[string]fileIndexEntry
@@ -48,6 +52,28 @@ func NewStore(stateDir, defaultCWD, editor string) *Store {
 func (s *Store) ensureDir() {
 	_ = os.MkdirAll(s.StateDir, 0o700)
 	_ = os.Chmod(s.StateDir, 0o700)
+}
+
+// configDir is where user-editable config lives; StateDir is the fallback for
+// embedders and tests that do not resolve a config directory.
+func (s *Store) configDir() string {
+	if strings.TrimSpace(s.ConfigDir) != "" {
+		return s.ConfigDir
+	}
+	return s.StateDir
+}
+
+func (s *Store) configFile(name string) string {
+	if path := s.LegacyConfig[name]; path != "" {
+		return path
+	}
+	return filepath.Join(s.configDir(), name)
+}
+
+func (s *Store) ensureConfigDir() {
+	dir := s.configDir()
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.Chmod(dir, 0o700)
 }
 
 // ---------------------------------------------------------------- paths
@@ -137,7 +163,7 @@ type WorkspaceView struct {
 	PinnedAt int64  `json:"pinnedAt,omitempty"`
 }
 
-func (s *Store) workspaceFile() string { return filepath.Join(s.StateDir, "workspaces.json") }
+func (s *Store) workspaceFile() string { return s.configFile("workspaces.json") }
 
 func (s *Store) LoadWorkspaces() WorkspaceState {
 	st := WorkspaceState{Version: 2, Workspaces: []Workspace{}, Hidden: []string{}}
@@ -225,7 +251,7 @@ func PartitionPinned(ws []Workspace) []Workspace {
 func (s *Store) SaveWorkspaces(st WorkspaceState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ensureDir()
+	s.ensureConfigDir()
 	if st.Workspaces == nil {
 		st.Workspaces = []Workspace{}
 	}
@@ -333,7 +359,7 @@ func ClampAttentionReadLimit(n int) int {
 	return n
 }
 
-func (s *Store) settingsFile() string { return filepath.Join(s.StateDir, "settings.json") }
+func (s *Store) settingsFile() string { return s.configFile("settings.json") }
 
 // LoadSettings reads settings.json. A missing file, an unparsable one or a
 // missing key all mean "defaults": gitignore filtering on, changes tab off.
@@ -378,7 +404,7 @@ func (s *Store) LoadSettings() AppSettings {
 func (s *Store) SaveSettings(st AppSettings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.ensureDir()
+	s.ensureConfigDir()
 	fields := map[string]any{
 		"version":                 1,
 		"gitIgnoreFilter":         st.GitIgnoreFilter,

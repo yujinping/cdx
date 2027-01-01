@@ -256,6 +256,16 @@ func (f *fakeBackend) FS(ctx context.Context, path string, files bool) (api.FSRe
 	return api.FSResponse{OK: true, Path: path}, nil
 }
 
+func (f *fakeBackend) ModelgwLogin(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	return api.ModelgwLoginResponse{OK: true, Status: "pending"}, nil
+}
+
+func (f *fakeBackend) ModelgwLoginStatus(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	return api.ModelgwLoginResponse{OK: true, Status: "authorized"}, nil
+}
+
+func (f *fakeBackend) ModelgwLogout(ctx context.Context, instance string) error { return nil }
+
 func (f *fakeBackend) Files(ctx context.Context, cwd, query string) (api.FilesResponse, error) {
 	if f.filesFn != nil {
 		return f.filesFn(ctx, cwd, query)

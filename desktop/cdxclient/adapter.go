@@ -131,6 +131,18 @@ func (b *backend) FS(ctx context.Context, path string, files bool) (api.FSRespon
 	return b.c.FS(ctx, path, files)
 }
 
+func (b *backend) ModelgwLogin(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	return b.c.ModelgwLogin(ctx, instance)
+}
+
+func (b *backend) ModelgwLoginStatus(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	return b.c.ModelgwLoginStatus(ctx, instance)
+}
+
+func (b *backend) ModelgwLogout(ctx context.Context, instance string) error {
+	return b.c.ModelgwLogout(ctx, instance)
+}
+
 func (b *backend) Files(ctx context.Context, cwd, query string) (api.FilesResponse, error) {
 	return b.c.Files(ctx, cwd, query)
 }

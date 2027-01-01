@@ -65,6 +65,7 @@ PY
 PORT=${CDX_TEST_PORT:-$(pick_port)}
 
 export CDX_STATE_DIR="$STATE"
+export CDX_CONFIG_DIR="$STATE"
 export CDX_NO_OPEN=1
 export CDX_BIND=127.0.0.1
 export CDX_PORT="$PORT"

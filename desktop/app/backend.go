@@ -103,6 +103,10 @@ type Backend interface {
 	GitBranches(ctx context.Context, cwd string) (api.GitBranchesResponse, error)
 	GitCheckout(ctx context.Context, cwd, branch string) (api.GitBranchesResponse, error)
 
+	ModelgwLogin(ctx context.Context, instance string) (api.ModelgwLoginResponse, error)
+	ModelgwLoginStatus(ctx context.Context, instance string) (api.ModelgwLoginResponse, error)
+	ModelgwLogout(ctx context.Context, instance string) error
+
 	FS(ctx context.Context, path string, files bool) (api.FSResponse, error)
 	Files(ctx context.Context, cwd, query string) (api.FilesResponse, error)
 	FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error)

@@ -645,6 +645,27 @@ func (c *Client) FS(ctx context.Context, path string, files bool) (api.FSRespons
 	return out, err
 }
 
+// ModelgwLogin starts (or reports) a cdx-managed model instance login.
+func (c *Client) ModelgwLogin(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	var out api.ModelgwLoginResponse
+	path := api.PathModelgwInstances + "/" + url.PathEscape(instance) + "/login"
+	err := c.Post(ctx, path, map[string]any{}, &out)
+	return out, err
+}
+
+// ModelgwLoginStatus reads the pending login's state.
+func (c *Client) ModelgwLoginStatus(ctx context.Context, instance string) (api.ModelgwLoginResponse, error) {
+	var out api.ModelgwLoginResponse
+	path := api.PathModelgwInstances + "/" + url.PathEscape(instance) + "/login"
+	err := c.Get(ctx, path, nil, &out)
+	return out, err
+}
+
+// ModelgwLogout deletes a cdx-managed model instance's credentials.
+func (c *Client) ModelgwLogout(ctx context.Context, instance string) error {
+	return c.Post(ctx, api.PathModelgwInstances+"/"+url.PathEscape(instance)+"/logout", map[string]any{}, nil)
+}
+
 // Files calls GET /api/files?cwd=…&q=… (@ file completion).
 func (c *Client) Files(ctx context.Context, cwd, q string) (api.FilesResponse, error) {
 	vals := url.Values{}

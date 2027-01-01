@@ -2,6 +2,7 @@ package configured
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +74,7 @@ display_name = "Broken Account"
 		}
 		return "", false
 	}
-	warnings := Install(gatewayHost, configPath, env, workbuddyServer.Client())
+	warnings := Install(gatewayHost, configPath, t.TempDir(), env, workbuddyServer.Client())
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %v, want one broken-instance warning", warnings)
 	}
@@ -111,7 +112,7 @@ credential_file = "missing.json"
 		t.Fatal(err)
 	}
 	gatewayHost := host.NewHost()
-	if warnings := Install(gatewayHost, path, func(string) (string, bool) { return "", false }, nil); len(warnings) != 0 {
+	if warnings := Install(gatewayHost, path, t.TempDir(), func(string) (string, bool) { return "", false }, nil); len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
 	if err := gatewayHost.Start(); err != nil {
@@ -129,7 +130,7 @@ credential_file = "missing.json"
 
 func TestInstallWithoutConfigRegistersNothing(t *testing.T) {
 	gatewayHost := host.NewHost()
-	if warnings := Install(gatewayHost, filepath.Join(t.TempDir(), "missing.toml"), nil, nil); len(warnings) != 0 {
+	if warnings := Install(gatewayHost, filepath.Join(t.TempDir(), "missing.toml"), t.TempDir(), nil, nil); len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
 	if models := gatewayHost.Catalog(context.Background()).Models; len(models) != 0 {
@@ -175,7 +176,7 @@ custom_tools = "unsupported"
 	}
 
 	gatewayHost := host.NewHost()
-	if warnings := Install(gatewayHost, configPath, nil, server.Client()); len(warnings) != 0 {
+	if warnings := Install(gatewayHost, configPath, t.TempDir(), nil, server.Client()); len(warnings) != 0 {
 		t.Fatalf("warnings = %v", warnings)
 	}
 	catalog := gatewayHost.Catalog(context.Background())
@@ -214,7 +215,7 @@ vision = "supported"
 		t.Fatal(err)
 	}
 	gatewayHost := host.NewHost()
-	warnings := Install(gatewayHost, path, func(string) (string, bool) { return "secret", true }, nil)
+	warnings := Install(gatewayHost, path, t.TempDir(), func(string) (string, bool) { return "secret", true }, nil)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %v, want one capability warning", warnings)
 	}
@@ -271,7 +272,7 @@ credential_file = "wb-auth.json"
 		t.Fatal(err)
 	}
 	gatewayHost := host.NewHost()
-	warnings := Install(gatewayHost, path, nil, nil)
+	warnings := Install(gatewayHost, path, t.TempDir(), nil, nil)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %v, want insecure credential file rejected", warnings)
 	}
@@ -294,4 +295,104 @@ func equalStrings(left, right []string) bool {
 		}
 	}
 	return true
+}
+
+// TestInstallAppliesModelAllowlist: model_ids keeps only the named models in
+// the order written, ignores ids the catalog lacks, and rejects requests for
+// the others without touching the upstream.
+func TestInstallAppliesModelAllowlist(t *testing.T) {
+	upstreamRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/console/enterprises/personal/models" {
+			upstreamRequests++
+			t.Errorf("unexpected upstream request %s", r.URL.Path)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"models":[{"id":"a","name":"A","supportsToolCall":true,"maxInputTokens":1000},{"id":"b","name":"B","supportsToolCall":true,"maxInputTokens":1000},{"id":"c","name":"C","supportsToolCall":true,"maxInputTokens":1000}]}`)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "wb-auth.json"), []byte(`{"accessToken":"token","refreshToken":"refresh","uid":"user-1","expiresAt":4102444800}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "model-gateway-config.toml")
+	config := fmt.Sprintf(`[[instances]]
+id = "work"
+adapter = "workbuddy"
+display_name = "WorkBuddy"
+base_url = %q
+credential_file = "wb-auth.json"
+model_ids = ["c", "missing", "a"]
+`, server.URL)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gatewayHost := host.NewHost()
+	if warnings := Install(gatewayHost, configPath, t.TempDir(), func(string) (string, bool) { return "", false }, server.Client()); len(warnings) != 0 {
+		t.Fatalf("warnings = %v", warnings)
+	}
+	models := gatewayHost.Catalog(context.Background()).Models
+	if len(models) != 2 || models[0].Key.Model != "c" || models[1].Key.Model != "a" {
+		t.Fatalf("catalog = %+v, want c then a", models)
+	}
+
+	adapter, err := buildAdapter(instanceConfig{
+		ID: "work", Adapter: "workbuddy", BaseURL: server.URL,
+		CredentialFile: "wb-auth.json", ModelIDs: []string{"c", "a"},
+	}, dir, t.TempDir(), func(string) (string, bool) { return "", false }, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = adapter.Open(context.Background(), "work", "b", modelgw.TurnRequest{Model: modelgw.ModelKey{Instance: "work", Model: "b"}})
+	if !errors.Is(err, modelgw.ErrModelNotFound) {
+		t.Fatalf("open b err = %v, want ErrModelNotFound", err)
+	}
+	if upstreamRequests != 0 {
+		t.Fatalf("disallowed model reached upstream %d times", upstreamRequests)
+	}
+}
+
+// TestInstallDefaultWorkBuddyCredentialPath: without credential_file a
+// WorkBuddy instance reads and writes its credentials under the cdx state
+// directory; creating that file is enough to make the instance available.
+func TestInstallDefaultWorkBuddyCredentialPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"models":[{"id":"wb-model","name":"WB Model","supportsToolCall":true,"maxInputTokens":64000}]}`)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	configPath := filepath.Join(dir, "model-gateway-config.toml")
+	config := fmt.Sprintf(`[[instances]]
+id = "workbuddy"
+adapter = "workbuddy"
+display_name = "WorkBuddy"
+base_url = %q
+`, server.URL)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credentialPath := ResolveCredentialPath(stateDir, dir, "workbuddy", "workbuddy", "")
+	if credentialPath != filepath.Join(stateDir, "modelgw", "credentials", "workbuddy.json") {
+		t.Fatalf("credential path = %q", credentialPath)
+	}
+	gatewayHost := host.NewHost()
+	if warnings := Install(gatewayHost, configPath, stateDir, nil, server.Client()); len(warnings) != 0 {
+		t.Fatalf("warnings = %v", warnings)
+	}
+	if models := gatewayHost.Catalog(context.Background()).Models; len(models) != 0 {
+		t.Fatalf("models before login = %+v, want none", models)
+	}
+	if err := os.MkdirAll(filepath.Dir(credentialPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credentialPath, []byte(`{"accessToken":"token","refreshToken":"refresh","uid":"user-1","expiresAt":4102444800}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	models := gatewayHost.Catalog(context.Background()).Models
+	if len(models) != 1 || models[0].Key.Model != "wb-model" {
+		t.Fatalf("models after login = %+v", models)
+	}
 }

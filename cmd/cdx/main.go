@@ -21,6 +21,7 @@ import (
 
 	cdxweb "github.com/yujinping/cdx"
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/kernel"
 	"github.com/yujinping/cdx/internal/modelgw/configured"
 	modelgwHost "github.com/yujinping/cdx/internal/modelgw/host"
 	"github.com/yujinping/cdx/internal/version"
@@ -80,6 +81,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
 		}
+	case "modelgw":
+		if err := modelgwCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("cdx %s (CDX)\n", version.Version)
 	case "help", "-h", "--help":
@@ -100,16 +106,19 @@ func usage(w io.Writer) {
   cdx restart    重启后台服务（不打开浏览器）
   cdx status     查看运行状态
   cdx run        前台运行（调试用，Ctrl+C 退出）
+  cdx modelgw    模型网关账号（login/logout/status）
   cdx version    版本号
 
 环境变量:
   CDX_PORT        起始端口（默认 5299，被占用时自动 +1）
   CDX_BIND        绑定地址（默认 127.0.0.1）
   CDX_STATE_DIR   状态目录（默认 ~/.codex-web）
+  CDX_CONFIG_DIR  配置目录（默认 $XDG_CONFIG_HOME/cdx 或 ~/.config/cdx）
   CDX_NO_OPEN=1   启动后不打开浏览器
   CODEX_BIN       codex 可执行文件（默认 PATH 里的 codex）
 
 状态文件: ~/.codex-web/{cdx.pid,cdx.port,token,session-id,cdx.log}
+配置文件: ~/.config/cdx/{settings.json,openers.json,workspaces.json,pricing.json,model-gateway-config.toml}
 `)
 }
 
@@ -129,6 +138,13 @@ func statePaths() paths {
 		token:   filepath.Join(dir, "token"),
 		session: filepath.Join(dir, "session-id"),
 	}
+}
+
+// configDir resolves the user-editable config directory (CDX_CONFIG_DIR,
+// $XDG_CONFIG_HOME/cdx, ~/.config/cdx).
+func configDir() string {
+	home, _ := os.UserHomeDir()
+	return kernel.ResolveConfigDir(os.Getenv, home)
 }
 
 func start() error {
@@ -297,8 +313,17 @@ func run() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	cfgDir := configDir()
+	legacyConfig, configWarnings := kernel.MigrateConfigFiles(p.dir, cfgDir)
+	for _, warning := range configWarnings {
+		fmt.Fprintln(os.Stderr, "cdx: "+warning.Error())
+	}
+	gatewayConfig := filepath.Join(cfgDir, kernel.GatewayConfigFileName)
+	if legacy := legacyConfig[kernel.GatewayConfigFileName]; legacy != "" {
+		gatewayConfig = legacy
+	}
 	modelHost := modelgwHost.NewHost()
-	for _, warning := range configured.Install(modelHost, filepath.Join(p.dir, configured.FileName), os.LookupEnv, nil) {
+	for _, warning := range configured.Install(modelHost, gatewayConfig, p.dir, os.LookupEnv, nil) {
 		fmt.Fprintln(os.Stderr, "cdx: "+warning.Error())
 	}
 	if err := modelHost.Start(); err != nil {
@@ -313,6 +338,8 @@ func run() error {
 		Port:             portStart(),
 		CWD:              cwd,
 		StateDir:         p.dir,
+		ConfigDir:        cfgDir,
+		LegacyConfig:     legacyConfig,
 		Public:           embeddedPublic(),
 		Client:           appserver.New(bin, version.Version),
 		CodexHome:        appserver.CodexHome(),

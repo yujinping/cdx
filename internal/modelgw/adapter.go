@@ -48,6 +48,11 @@ func (r *Registry) Register(instance InstanceID, adapter Adapter) error {
 	return nil
 }
 
+// Adapter returns the adapter registered for instance.
+func (r *Registry) Adapter(instance InstanceID) (Adapter, bool) {
+	return r.adapter(instance)
+}
+
 func (r *Registry) adapter(instance InstanceID) (Adapter, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

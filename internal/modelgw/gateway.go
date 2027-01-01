@@ -50,11 +50,10 @@ func (g *Gateway) ListModels(ctx context.Context) Catalog {
 			result.Models = append(result.Models, model)
 		}
 	}
-	sort.Slice(result.Models, func(i, j int) bool {
-		if result.Models[i].Key.Instance != result.Models[j].Key.Instance {
-			return result.Models[i].Key.Instance < result.Models[j].Key.Instance
-		}
-		return result.Models[i].Key.Model < result.Models[j].Key.Model
+	// Order by instance only, keeping the adapter's model order: an adapter's
+	// allowlist decides the order a user sees the models in.
+	sort.SliceStable(result.Models, func(i, j int) bool {
+		return result.Models[i].Key.Instance < result.Models[j].Key.Instance
 	})
 	return result
 }

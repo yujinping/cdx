@@ -583,14 +583,24 @@ func (m *Model) modelPicker() {
 			}
 			menu.Sub(group.Label, func(submenu *vui.MenuItems) {
 				for _, opt := range group.Options {
-					item := submenu.Item(firstNonEmpty(opt.Model.Label, opt.Model.Value)).
-						Checked(opt.Selected).
-						Disabled(opt.Model.Disabled)
+					if opt.Model.Disabled {
+						item := submenu.Item(firstNonEmpty(opt.Model.Label, opt.Model.Value)).Disabled(true)
+						if desc := modelMenuDescription(opt.Model); desc != "" {
+							item = item.Description(desc)
+						}
+						// An unavailable cdx-managed account offers its own
+						// login action right under the disabled models.
+						if opt.Model.LoginSupported && opt.Model.Instance != "" {
+							name := firstNonEmpty(opt.Model.SourceLabel, opt.Model.Instance)
+							if submenu.Item("登录 " + name + "…").Description("在浏览器中完成账号授权").Clicked() {
+								m.startModelLogin(opt.Model.Instance)
+							}
+						}
+						continue
+					}
+					item := submenu.Item(firstNonEmpty(opt.Model.Label, opt.Model.Value)).Checked(opt.Selected)
 					if desc := modelMenuDescription(opt.Model); desc != "" {
 						item = item.Description(desc)
-					}
-					if opt.Model.Disabled {
-						continue
 					}
 					if item.Clicked() {
 						m.S.SetModelChoice(api.ModelSelection{

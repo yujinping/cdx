@@ -18,9 +18,13 @@ import (
 // Config is everything a kernel needs to run. All fields are filled by the
 // host process (cmd/cdx for the daemon, or tests).
 type Config struct {
-	Version          string
-	CWD              string
-	StateDir         string
+	Version   string
+	CWD       string
+	StateDir  string
+	ConfigDir string
+	// LegacyConfig names config files that could not be migrated and are still
+	// read from the state directory.
+	LegacyConfig     map[string]string
 	Client           *appserver.Client
 	ModelConfigDir   string
 	ManagedProviders modelgw.ManagedProviderSource
@@ -59,12 +63,19 @@ type Kernel struct {
 	md2xChrome     string
 }
 
+func newStoreWithConfig(cfg Config) *Store {
+	store := NewStore(cfg.StateDir, cfg.CWD, DetectEditor())
+	store.ConfigDir = cfg.ConfigDir
+	store.LegacyConfig = cfg.LegacyConfig
+	return store
+}
+
 // New builds a kernel from cfg.
 func New(cfg Config) *Kernel {
 	k := &Kernel{
 		cfg:              cfg,
 		hub:              NewHub(),
-		store:            NewStore(cfg.StateDir, cfg.CWD, DetectEditor()),
+		store:            newStoreWithConfig(cfg),
 		start:            time.Now(),
 		skills:           map[string]skillsCacheEntry{},
 		changesCache:     map[string]threadChangesCache{},

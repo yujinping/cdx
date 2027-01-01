@@ -507,7 +507,9 @@ func buildModelMenu(models []api.Model, current api.ModelSelection) []ModelMenuG
 	groupKey := func(source, provider string) string { return source + "\x00" + provider }
 	seen := map[string]bool{}
 	for _, m := range models {
-		if m.Value == "" {
+		// An unavailable but login-capable managed source has no model id; it
+		// still forms a group so the menu can offer its login action.
+		if m.Value == "" && !(m.Disabled && m.LoginSupported && m.Instance != "") {
 			continue
 		}
 		key := groupKey(m.Source, m.Provider)

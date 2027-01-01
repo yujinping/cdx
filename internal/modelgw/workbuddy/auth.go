@@ -73,9 +73,8 @@ func (a *FileAccount) Refresh(ctx context.Context, rejected string) (Credentials
 }
 
 func (a *FileAccount) loadLocked() (Credentials, error) {
-	if a.loaded {
-		return a.credentials, nil
-	}
+	// Always read the file: the CLI, the web login flow and wb2api can replace
+	// it while this process is running.
 	contents, err := os.ReadFile(a.path)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("%w: auth file is unavailable", ErrAuthentication)
@@ -85,7 +84,6 @@ func (a *FileAccount) loadLocked() (Credentials, error) {
 		return Credentials{}, err
 	}
 	a.credentials = credentials
-	a.loaded = true
 	return credentials, nil
 }
 
@@ -169,7 +167,6 @@ func (a *FileAccount) refreshLocked(ctx context.Context, current Credentials, re
 		return Credentials{}, fmt.Errorf("%w: refreshed credentials could not be stored", ErrAuthentication)
 	}
 	a.credentials = updated
-	a.loaded = true
 	return updated, nil
 }
 

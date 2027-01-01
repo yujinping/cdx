@@ -489,6 +489,10 @@ async function boot() {
   state.ddModel = createDropdown($('#dd-model'), {
     title: '模型',
     onSelect: (v, opt) => {
+      if (opt?.action === 'login') {
+        startModelLogin(opt.instance);
+        return;
+      }
       const prev = state.modelChoice;
       setModelChoice({ source: opt?.source || '', provider: opt?.provider || '', model: opt?.model || '' });
       state.modelExplicit = true;
@@ -768,6 +772,10 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     if (opt?.disabled) return;
     close();
     trigger.focus();
+    if (opt.action) {
+      onSelect?.(opt.value, opt);
+      return;
+    }
     if (opt.value === current) return;
     current = opt.value;
     paint();
@@ -843,6 +851,46 @@ function modelCatalog() {
 function sourceLabelOf(source) {
   const hit = state.models.find((m) => (m.source || '') === (source || '') && m.sourceLabel);
   return hit?.sourceLabel || '';
+}
+
+/* 模型网关账号登录：发起设备码授权，轮询到完成后刷新模型菜单。 */
+async function refreshModelCatalog() {
+  const j = await api('/api/bootstrap');
+  if (!j.ok) return;
+  state.boot = j;
+  state.models = j.models || [];
+  buildModelSelect(j);
+  buildEffortOptions();
+}
+
+async function startModelLogin(instance) {
+  if (!instance) return;
+  const res = await api(`/api/modelgw/instances/${encodeURIComponent(instance)}/login`, {});
+  if (!res.ok) {
+    toast(res.error?.message || '无法发起登录');
+    return;
+  }
+  if (res.url) window.open(res.url, '_blank', 'noopener');
+  toast('请在浏览器中完成授权，完成后模型菜单会自动刷新');
+  pollModelLogin(instance);
+}
+
+async function pollModelLogin(instance) {
+  for (let i = 0; i < 300; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const res = await api(`/api/modelgw/instances/${encodeURIComponent(instance)}/login`);
+    if (!res.ok) return;
+    if (res.status === 'authorized') {
+      toast('已登录，模型菜单已刷新');
+      await refreshModelCatalog();
+      return;
+    }
+    if (res.status === 'failed' || res.status === 'expired' || res.status === 'canceled') {
+      toast(res.error || '登录未完成，请重试');
+      return;
+    }
+    if (res.status !== 'pending') return;
+  }
 }
 
 /* state.modelChoice 是唯一的当前选择；LS 的 modelSelection 保存同一三元组。 */

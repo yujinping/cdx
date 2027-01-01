@@ -11,32 +11,33 @@ import "encoding/json"
 
 // /api/* 路径常量。
 const (
-	PathEvents        = "/api/events"
-	PathBootstrap     = "/api/bootstrap"
-	PathCodexVersion  = "/api/codex-version"
-	PathHealth        = "/api/health"
-	PathDiag          = "/api/diag"
-	PathPending       = "/api/pending"
-	PathState         = "/api/state"
-	PathFS            = "/api/fs"
-	PathFiles         = "/api/files"
-	PathFileSearch    = "/api/files/search"
-	PathFile          = "/api/file"
-	PathGitStatus     = "/api/git/status"
-	PathGitDiff       = "/api/git/diff"
-	PathGitBranches   = "/api/git/branches"
-	PathGitCheckout   = "/api/git/checkout"
-	PathSkills        = "/api/skills"
-	PathCost          = "/api/cost"
-	PathWorkspaces    = "/api/workspaces"
-	PathSettings      = "/api/settings"
-	PathThreads       = "/api/threads"
-	PathThreadUsage   = "/api/thread-usage"
-	PathThreadSearch  = "/api/thread-search"
-	PathThreadChanges = "/api/thread-changes"
-	PathRPC           = "/api/rpc"
-	PathRespond       = "/api/respond"
-	PathAudit         = "/api/audit"
+	PathEvents           = "/api/events"
+	PathBootstrap        = "/api/bootstrap"
+	PathCodexVersion     = "/api/codex-version"
+	PathHealth           = "/api/health"
+	PathDiag             = "/api/diag"
+	PathPending          = "/api/pending"
+	PathState            = "/api/state"
+	PathFS               = "/api/fs"
+	PathModelgwInstances = "/api/modelgw/instances"
+	PathFiles            = "/api/files"
+	PathFileSearch       = "/api/files/search"
+	PathFile             = "/api/file"
+	PathGitStatus        = "/api/git/status"
+	PathGitDiff          = "/api/git/diff"
+	PathGitBranches      = "/api/git/branches"
+	PathGitCheckout      = "/api/git/checkout"
+	PathSkills           = "/api/skills"
+	PathCost             = "/api/cost"
+	PathWorkspaces       = "/api/workspaces"
+	PathSettings         = "/api/settings"
+	PathThreads          = "/api/threads"
+	PathThreadUsage      = "/api/thread-usage"
+	PathThreadSearch     = "/api/thread-search"
+	PathThreadChanges    = "/api/thread-changes"
+	PathRPC              = "/api/rpc"
+	PathRespond          = "/api/respond"
+	PathAudit            = "/api/audit"
 )
 
 // ---------------------------------------------------------------- 通用结构
@@ -110,6 +111,22 @@ type Model struct {
 	VisionInput    string   `json:"visionInput,omitempty"`
 	FunctionTools  string   `json:"functionTools,omitempty"`
 	CustomTools    string   `json:"customTools,omitempty"`
+	// Instance is the cdx-managed model instance that serves this model; empty
+	// for Codex's own configuration sources.
+	Instance       string `json:"instance,omitempty"`
+	LoginSupported bool   `json:"loginSupported,omitempty"`
+	LoginState     string `json:"loginState,omitempty"`
+}
+
+// ModelgwLoginResponse is the response of the model gateway account login
+// endpoints. URL is only present while a login is pending; credentials never
+// appear here.
+type ModelgwLoginResponse struct {
+	OK        bool   `json:"ok"`
+	Status    string `json:"status"`
+	URL       string `json:"url,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // ModelSelection 是 POST /api/rpc 顶层包裹的模型对元数据，供 cdx 在

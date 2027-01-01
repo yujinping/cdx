@@ -25,7 +25,7 @@ type OpenPreferences struct {
 	Files string `json:"files,omitempty"`
 }
 
-func (s *Store) OpenPreferencesFile() string { return filepath.Join(s.StateDir, "openers.json") }
+func (s *Store) OpenPreferencesFile() string { return s.configFile("openers.json") }
 
 func (s *Store) LoadOpenPreferences() OpenPreferences {
 	var p OpenPreferences
@@ -48,7 +48,7 @@ func (s *Store) SaveOpenPreference(kind, id string) error {
 	default:
 		return os.ErrInvalid
 	}
-	s.ensureDir()
+	s.ensureConfigDir()
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err

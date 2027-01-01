@@ -36,6 +36,9 @@ type Host struct {
 	mu        sync.RWMutex
 	instances map[mg.InstanceID]InstanceConfig
 
+	loginMu sync.Mutex
+	logins  map[mg.InstanceID]*loginSession
+
 	startMu   sync.Mutex
 	listener  net.Listener
 	server    *http.Server
@@ -50,6 +53,7 @@ func NewHost() *Host {
 	registry := mg.NewRegistry()
 	return &Host{
 		registry: registry, gateway: mg.NewGateway(registry), instances: make(map[mg.InstanceID]InstanceConfig),
+		logins: make(map[mg.InstanceID]*loginSession),
 	}
 }
 

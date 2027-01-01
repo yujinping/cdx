@@ -105,7 +105,7 @@ func cleanupBuild() {
 func startEnv(overrides map[string]string) []string {
 	strip := map[string]bool{
 		"CDX_DAEMON": true, "CDX_NO_OPEN": true, "CDX_BIND": true, "CDX_REQUIRE_AUTH": true,
-		"CDX_STATE_DIR": true, "CDX_PORT": true, "PORT": true,
+		"CDX_STATE_DIR": true, "CDX_CONFIG_DIR": true, "CDX_PORT": true, "PORT": true,
 		"CODEX_BIN": true, "CODEX_WEB_TOKEN": true, "CODEX_WEB_SESSION": true,
 		"CODEX_WEB_STATE_DIR": true, "CODEX_WEB_HOST": true,
 	}
@@ -154,8 +154,9 @@ func StartApp(t testing.TB) *App {
 		codexBin = v
 	}
 	env := startEnv(map[string]string{
-		"CDX_STATE_DIR": stateDir,
-		"CDX_NO_OPEN":   "1",
+		"CDX_STATE_DIR":  stateDir,
+		"CDX_CONFIG_DIR": stateDir,
+		"CDX_NO_OPEN":    "1",
 		"CDX_BIND":      "127.0.0.1",
 		"CDX_PORT":      fmt.Sprint(port),
 		"CODEX_BIN":     codexBin,

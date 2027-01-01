@@ -44,8 +44,14 @@ type Config struct {
 	Port      int
 	CWD       string
 	StateDir  string
-	Public    fs.FS
-	Client    *appserver.Client
+	// ConfigDir is where user-editable config lives (settings, openers,
+	// workspaces, pricing, model gateway). Empty falls back to StateDir.
+	ConfigDir string
+	// LegacyConfig names config files still read from the state directory after
+	// a failed migration.
+	LegacyConfig map[string]string
+	Public       fs.FS
+	Client       *appserver.Client
 	// CodexHome 是发现 Codex 配置 profile 的目录（通常是 $CODEX_HOME）。
 	// 留空时内核不读取磁盘配置，保持旧的 app-server 查询路径。
 	CodexHome string
@@ -90,11 +96,13 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg: cfg,
 		k: kernel.New(kernel.Config{
-			Version:        cfg.Version,
-			CWD:            cfg.CWD,
-			StateDir:       cfg.StateDir,
-			Client:         cfg.Client,
-			ModelConfigDir: cfg.CodexHome,
+			Version:          cfg.Version,
+			CWD:              cfg.CWD,
+			StateDir:         cfg.StateDir,
+			ConfigDir:        cfg.ConfigDir,
+			LegacyConfig:     cfg.LegacyConfig,
+			Client:           cfg.Client,
+			ModelConfigDir:   cfg.CodexHome,
 			ManagedProviders: cfg.ManagedProviders,
 		}),
 		stop:         make(chan struct{}),
@@ -250,6 +258,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleEvents(w, r)
 	case r.Method == http.MethodGet && p == "/api/bootstrap":
 		s.handleBootstrap(w, r)
+	case strings.HasPrefix(p, "/api/modelgw/instances/"):
+		s.handleModelgwInstance(w, r, strings.TrimPrefix(p, "/api/modelgw/instances/"))
 	case r.Method == http.MethodGet && p == "/api/codex-version":
 		s.handleCodexVersion(w, r)
 	case r.Method == http.MethodGet && p == "/api/health":
@@ -658,7 +668,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	choices := s.k.ModelChoices(ctx, provider, defaultModel)
 	models := make([]api.Model, 0, len(choices))
 	defaultSource := ""
+	loginManager, _ := s.cfg.ManagedProviders.(modelgw.LoginManager)
 	for _, choice := range choices {
+		loginSupported := false
+		loginState := ""
+		instance := modelgw.InstanceID(choice.InstanceID)
+		if loginManager != nil && instance != "" {
+			loginSupported = loginManager.LoginCapable(instance)
+			if loginSupported {
+				loginState = string(loginManager.LoginStatus(instance).State)
+			}
+		}
 		models = append(models, api.Model{
 			Value:          choice.Value,
 			Label:          choice.Label,
@@ -675,6 +695,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			VisionInput:    choice.VisionInput,
 			FunctionTools:  choice.FunctionTools,
 			CustomTools:    choice.CustomTools,
+			Instance:       choice.InstanceID,
+			LoginSupported: loginSupported,
+			LoginState:     loginState,
 		})
 		if defaultSource == "" && choice.SourceID == "base" && choice.ProviderID == provider && choice.Value == defaultModel {
 			defaultSource = choice.SourceID
