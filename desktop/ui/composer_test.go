@@ -1427,10 +1427,10 @@ func TestPermissionPresetIconsShareTheShieldAndDifferByColor(t *testing.T) {
 	if got := permissionPresetColor(dark, "read-only"); got != gfx.RGB24(0x3f9a61) {
 		t.Errorf("read-only dark colour = %+v, want the darker green", got)
 	}
-	if got := permissionPresetColor(light, "workspace-write"); got != gfx.RGB24(0xb45309) {
+	if got := permissionPresetColor(light, "workspace-write"); got != gfx.RGB24(0xa16207) {
 		t.Errorf("workspace-write light colour = %+v, want the darker amber", got)
 	}
-	if got := permissionPresetColor(dark, "workspace-write"); got != gfx.RGB24(0xc08a2e) {
+	if got := permissionPresetColor(dark, "workspace-write"); got != gfx.RGB24(0xca8a04) {
 		t.Errorf("workspace-write dark colour = %+v, want the darker amber", got)
 	}
 	if got := permissionPresetColor(light, "full-access"); got != light.Danger {

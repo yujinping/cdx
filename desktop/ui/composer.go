@@ -716,9 +716,9 @@ func permissionPresetIcon(string) gfx.Icon {
 }
 
 // permissionPresetColor is the shield tint per preset: green for 仅可查看,
-// amber for 工作区内修改 and the menu's destructive red for 完全权限. The greens
-// and ambers are one step darker than the theme's Success/Warning so a tinted
-// shield reads calmly on both the light and the dark surface.
+// yellow for 工作区内修改 and the menu's destructive red for 完全权限. The
+// yellow matches Web's --warn token (yellow-700 light, yellow-600 dark) so it
+// never drifts toward the danger red next to it.
 func permissionPresetColor(theme gfx.Theme, value string) gfx.Color {
 	dark := themeIsDark(theme)
 	switch value {
@@ -729,9 +729,9 @@ func permissionPresetColor(theme gfx.Theme, value string) gfx.Color {
 		return gfx.RGB24(0x15803d)
 	case "workspace-write":
 		if dark {
-			return gfx.RGB24(0xc08a2e)
+			return gfx.RGB24(0xca8a04)
 		}
-		return gfx.RGB24(0xb45309)
+		return gfx.RGB24(0xa16207)
 	case "full-access":
 		// Same red as the destructive menu row's text (Viva paints those rows
 		// with theme.Danger), so icon and label read as one.

@@ -425,9 +425,9 @@ func TestComposerPermissionTriggerIsIconOnly(t *testing.T) {
 				t.Fatal("权限触发器没有图标")
 			}
 			// 工作区内修改：暗一档的琥珀色，按明/暗主题取色。
-			amber := gfx.RGB24(0xb45309)
+			amber := gfx.RGB24(0xa16207)
 			if theme.dark {
-				amber = gfx.RGB24(0xc08a2e)
+				amber = gfx.RGB24(0xca8a04)
 			}
 			assertPaintedRGB(t, snap, clip, amber)
 			b := hit.Bounds
@@ -481,10 +481,10 @@ func TestComposerPermissionMenuSharesShieldWithPresetColors(t *testing.T) {
 			}
 			snap := d.Snapshot()
 			green := gfx.RGB24(0x15803d)
-			amber := gfx.RGB24(0xb45309)
+			amber := gfx.RGB24(0xa16207)
 			if theme.dark {
 				green = gfx.RGB24(0x3f9a61)
-				amber = gfx.RGB24(0xc08a2e)
+				amber = gfx.RGB24(0xca8a04)
 			}
 			want := map[string]gfx.Color{"仅可查看": green, "工作区内修改": amber, "完全权限": theme.danger}
 			sigs := map[string]string{}
