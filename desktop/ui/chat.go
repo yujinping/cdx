@@ -526,8 +526,13 @@ func (m *Model) railView(rail []railGroup) {
 	t := vui.PageTheme()
 	active := m.activeRailTurn(rail)
 	// .turn-rail: an overlay in the right gutter (grid-area 1/1, justify-self
-	// end), so the message column keeps its full width.
-	col := vui.Column().Width(chatRailWidth).Absolute().Top(0).Bottom(0).Right(0).
+	// end), so the message column keeps its full width. The stream pads itself
+	// by chatRailInset, so the rail pulls back out by those edges to reach the
+	// pane's right edge; 12px stays clear of the scrollbar (Web's padding-right).
+	layout := m.chatLayout()
+	col := vui.Column().Width(chatRailWidth).Absolute().
+		Top(-layout.padTop).Bottom(-layout.padBottom).Right(-layout.padSide).
+		PadRight(12).
 		Items(vui.End).Justify(vui.Center).Gap(2)
 	col.Children(func() {
 		for _, g := range rail {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	vapp "github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
 
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/app/apptest"
@@ -404,6 +405,37 @@ func TestTurnRailAndJump(t *testing.T) {
 	clickHit(t, d, "跳到第 2 轮：第二问")
 	if m.S.Search.Target == nil || m.S.Search.Target.TurnID != "turn2" {
 		t.Fatalf("target = %+v", m.S.Search.Target)
+	}
+}
+
+// TestTurnRailSitsInTheRightGutter: the rail is an overlay in the stream's
+// right padding (Web's .turn-rail in the 20px + 54px gutter), never on top of
+// the message column, and keeps 12px clear of the scrollbar.
+func TestTurnRailSitsInTheRightGutter(t *testing.T) {
+	cur := &app.Conversation{ThreadID: "t1", Turns: []app.Turn{
+		{ID: "turn1", Items: []app.Item{{ID: "i1", Type: "userMessage", Text: "第一问"}}},
+		{ID: "turn2", Items: []app.Item{{ID: "i2", Type: "userMessage", Text: "第二问"}}},
+	}}
+	m, _, d := newChatModel(t, cur)
+	snap := d.Snapshot()
+	layout := m.chatLayout()
+	paneRight := float32(snap.Width)
+	contentRight := paneRight - layout.padSide
+	var rail *gfx.Hit
+	for i := range snap.Hits {
+		if snap.Hits[i].Label == "跳到第 1 轮：第一问" {
+			rail = &snap.Hits[i]
+			break
+		}
+	}
+	if rail == nil {
+		t.Fatal("turn rail mark is missing")
+	}
+	if rail.Bounds.X < contentRight {
+		t.Fatalf("rail left = %.1f overlaps the message column (right edge %.1f)", rail.Bounds.X, contentRight)
+	}
+	if got := rail.Bounds.X + rail.Bounds.Width; got > paneRight-12+0.01 || got < paneRight-12-0.01 {
+		t.Fatalf("rail right = %.1f, want pane right - 12 (%.1f)", got, paneRight-12)
 	}
 }
 
