@@ -86,6 +86,49 @@ func TestRewriteMDDocumentPreservesLayoutAndTokens(t *testing.T) {
 	}
 }
 
+// md2x 文档自己画的 --panel 画布（data-cdx-canvas）与 data-theme 必须在改写后逐字
+// 保留：桌面端不自带第二份画布配色，只靠这份注入样式随主题翻转。
+func TestRewriteMDDocumentKeepsCanvasStyle(t *testing.T) {
+	canvas := `<style data-cdx-canvas>html,body{background:#ffffff}html[data-theme="dark"],html[data-theme="dark"] body{background:#33333b}</style>`
+	doc := `<!doctype html><html lang="zh-CN" data-theme="dark" data-md2x-embed="1"><head><meta charset="utf-8">` + canvas + `</head><body><article class="markdown-body">ok</article></body></html>`
+	out, err := rewriteMDDocument([]byte(doc), newMDDocAssets())
+	if err != nil {
+		t.Fatalf("rewriteMDDocument: %v", err)
+	}
+	got := string(out)
+	if n := strings.Count(got, "data-cdx-canvas"); n != 1 {
+		t.Fatalf("canvas style count = %d, want 1:\n%s", n, got)
+	}
+	if !strings.Contains(got, `html[data-theme="dark"],html[data-theme="dark"] body{background:#33333b}`) {
+		t.Fatalf("canvas selectors were rewritten:\n%s", got)
+	}
+	if !strings.Contains(got, `data-theme="dark"`) || !strings.Contains(got, "background:#ffffff") {
+		t.Fatalf("theme attribute or light canvas missing:\n%s", got)
+	}
+}
+
+func TestRewriteMDDocumentMakesTheWrapperTheOnlyScrollContainer(t *testing.T) {
+	out, err := rewriteMDDocument([]byte(mdAssetDoc), newMDDocAssets())
+	if err != nil {
+		t.Fatalf("rewriteMDDocument: %v", err)
+	}
+	doc := string(out)
+	for _, want := range []string{
+		`<style data-cdx-embed-scroll="">`,
+		"html,body{overflow:hidden!important;scrollbar-width:none!important}",
+		"html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}",
+		"type:'md2x:scroll'",
+		"type:'md2x:scrollTo'",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("embedded document lost root scroll guard %q:\n%s", want, doc)
+		}
+	}
+	if strings.Index(doc, "data-cdx-embed-scroll") > strings.Index(doc, "</head>") {
+		t.Fatalf("root scroll guard was not placed in head:\n%s", doc)
+	}
+}
+
 func TestMDDocAssetsReuseTokenPerURL(t *testing.T) {
 	assets := newMDDocAssets()
 	a := assets.tokenFor("https://example.com/a.png")

@@ -13,6 +13,7 @@ import (
 	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/platform"
 )
 
 // mdWebView is the part of app.WebView the preview uses. Tests swap in a fake
@@ -170,12 +171,13 @@ func (m *Model) mdPreviewPrepare(v *app.FileViewState) mdPreviewStatus {
 		p.begin(m, cwd, v.Path, key, theme)
 	} else if p.theme != theme {
 		p.theme = theme
+		platform.TuneMarkdownWebView(mdColorHex(m.panelBg()), !p.painted)
 		p.sendTheme(m, theme)
 	}
 	if p.fallback != "" {
 		return mdPreviewStatus{fallback: p.fallback}
 	}
-	if p.docReady {
+	if p.showing || p.docReady {
 		// Attaching or re-attaching the view to the window: the engine paints its
 		// own background until the page composites a frame here, so keep the
 		// placeholder up and ask the wrapper for a fresh painted signal.
@@ -189,8 +191,12 @@ func (m *Model) mdPreviewPrepare(v *app.FileViewState) mdPreviewStatus {
 			p.detached = false
 			p.panelOpen = panelOpen
 			p.painted = false
+			platform.TuneMarkdownWebView(mdColorHex(m.panelBg()), true)
 			p.sendRepaint(m)
 		}
+		// A document switch reuses the same themed wrapper. Keep its NativeView
+		// attached and cover it with the opaque themed loading surface instead of
+		// detaching and exposing WebKit's default canvas.
 		return mdPreviewStatus{web: true, viewID: p.viewID, loading: !p.painted}
 	}
 	return mdPreviewStatus{loading: true}
@@ -270,6 +276,7 @@ func (p *mdPreview) begin(m *Model, cwd, path, key, theme string) {
 	p.ready = false
 	p.docReady = false
 	p.painted = false
+	platform.TuneMarkdownWebView(mdColorHex(m.panelBg()), true)
 	p.fallback = ""
 	p.docHTML = nil
 	p.assets = newMDDocAssets()
@@ -440,6 +447,7 @@ func (m *Model) mdPageMessage(text string) {
 	case "hello":
 		p.nonce = msg.Nonce
 		p.wrapperUp = true
+		platform.TuneMarkdownWebView(mdColorHex(m.panelBg()), !p.painted)
 		p.sendTheme(m, p.theme)
 		p.sendDoc(m)
 	case "ready":
@@ -454,6 +462,7 @@ func (m *Model) mdPageMessage(text string) {
 		}
 		p.docReady = true
 		p.painted = true
+		platform.TuneMarkdownWebView(mdColorHex(m.panelBg()), false)
 	case "height":
 		// The document scrolls itself; the height is informational only.
 	case "link":

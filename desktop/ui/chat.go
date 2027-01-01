@@ -43,7 +43,7 @@ type chatRow struct {
 	groupKey   string
 	groupItems []app.Item
 	groupOpen  bool // the reader explicitly expanded the group
-	groupLive  bool // the group is the live tail: its header carries the running line
+	groupLive  bool // the group is the live tail: its header ticks, and the line under the list stays off
 }
 
 // railGroup is one mark of the turn rail: a turn the reader can jump to.
@@ -81,6 +81,8 @@ type chatState struct {
 	lastJump  string         // search target identity already scrolled to
 	highlight int            // row index highlighted for the search target, -1 for none
 	openLine  map[string]int // path → line from a path:line link, for the right panel
+
+	scroll *vui.ScrollState // the message list's scroll area, refreshed every paint
 }
 
 // chatView declares the conversation column: the message stream, the turn
@@ -122,6 +124,7 @@ func (m *Model) chatView() {
 			if layout.showRail {
 				m.railView(m.turnRail(cur))
 			}
+			m.latestView(cur)
 		})
 
 		if cur.Running && !rowsRunning(rows) {
@@ -196,7 +199,7 @@ func (m *Model) listView(rows []chatRow) {
 	m.chat.list.Key = m.chatRowKey
 	m.chat.list.NoTypeahead = true
 	vui.Column().FillWidth().Grow(1).Children(func() {
-		vui.List(&m.chat.list, len(rows), func(row vui.ListRow) {
+		area := vui.List(&m.chat.list, len(rows), func(row vui.ListRow) {
 			if row.Index < 0 || row.Index >= len(rows) {
 				return
 			}
@@ -215,7 +218,50 @@ func (m *Model) listView(rows []chatRow) {
 			}
 			el.Children(func() { m.chatRowView(r, el) })
 		}).Grow(1).Follow(true).PadRight(scrollbarGutter).AlwaysScrollbars()
+		// The list's scroll area, for the jump-to-latest button to read how far
+		// the reader sits above the end; refreshed every paint, while the area
+		// is in scope.
+		m.chat.scroll = area.ScrollState()
 	})
+}
+
+// latestReveal is how far above the end the list must be scrolled before the
+// jump-to-latest button shows: the Web UI's updateLatest uses the same 160px.
+const latestReveal = 160
+
+// latestView floats the jump-to-latest button over the message list when the
+// reader has scrolled away from the end (the Web UI's #btn-latest): a round
+// ↓ at the bottom right, or 回到最新 while the newest turns are trimmed away.
+func (m *Model) latestView(cur *app.Conversation) {
+	trimmed := cur.HistoryTailTrimmed
+	gap := float32(0)
+	if m.chat.scroll != nil {
+		gap = m.chat.scroll.Max() - m.chat.scroll.Offset
+	}
+	if !trimmed && gap < latestReveal {
+		return
+	}
+	t := vui.PageTheme()
+	text, label := "↓", "跳到最新"
+	if trimmed {
+		text, label = "回到最新", "回到最新"
+	}
+	btn := vui.Button("").Absolute().Right(28).Bottom(16).Ghost().Label(label).Tooltip(label).
+		Height(32).Radius(16).Background(m.panel2()).Border(1, t.Border).Shadow(gfx.ShadowMD)
+	if trimmed {
+		btn = btn.FontSize(12).PadSides(0, 14, 0, 14)
+	} else {
+		btn = btn.FontSize(13).IconOnly().Width(32)
+	}
+	btn.Children(func() { vui.Text(text) })
+	if btn.Clicked() {
+		vui.After(func() {
+			if trimmed {
+				_ = m.S.SyncLatest(m.Context())
+			}
+			m.chat.list.ScrollToEnd()
+		})
+	}
 }
 
 // highlightHitLabel is the hit label of the row a search jump landed on.
@@ -282,9 +328,9 @@ func splitTurn(turn app.Turn, turnIndex int) []turnPart {
 	return parts
 }
 
-// buildRows flattens the conversation into list rows. A process group is
-// rendered the way the Web UI does: expanded shows every item, collapsed shows
-// none, and auto shows only the activity step while it runs, then folds away.
+// buildRows flattens the conversation into list rows. A process group folds to
+// one working-time line: expanded shows every item, while a folded group shows
+// none whether it runs or not. The reader's choice is remembered in groupMode.
 func (m *Model) buildRows(cur *app.Conversation) []chatRow {
 	collapse := m.collapseProcess()
 	parts := make([][]turnPart, len(cur.Turns))
@@ -313,17 +359,10 @@ func (m *Model) buildRows(cur *app.Conversation) []chatRow {
 					groupKey: part.key, groupItems: part.items,
 					groupOpen: open, groupLive: live,
 				})
-				var shown []app.Item
-				switch {
-				case open:
-					shown = part.items
-				case live && m.chat.groupMode[part.key] == "":
-					if active := activeItem(part.items); active != nil {
-						shown = []app.Item{*active}
+				if open {
+					for _, it := range part.items {
+						rows = append(rows, chatRow{kind: rowItem, turnID: turn.ID, turnIndex: ti, itemID: it.ID, item: it})
 					}
-				}
-				for _, it := range shown {
-					rows = append(rows, chatRow{kind: rowItem, turnID: turn.ID, turnIndex: ti, itemID: it.ID, item: it})
 				}
 				continue
 			}

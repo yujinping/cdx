@@ -10,6 +10,7 @@ import (
 
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
 	"github.com/yujinping/cdx/desktop/app/apptest"
@@ -40,6 +41,9 @@ func TestChatEmptyState(t *testing.T) {
 		if !hasHit(snap, want) {
 			t.Fatalf("empty conversation is missing starter chip %q: %v", want, snap.Hits)
 		}
+	}
+	if hasHit(snap, "跳到最新") {
+		t.Fatal("the empty conversation must not offer 跳到最新")
 	}
 	// A starter chip fills the composer with its prompt.
 	clickHit(t, d, "介绍这个项目")
@@ -293,8 +297,8 @@ func TestProcessFold(t *testing.T) {
 	if !hasHit(snap, "展开过程") {
 		t.Fatal("process group should start folded")
 	}
-	if !hasTextContaining(snap, "过程 · 命令 1") {
-		t.Fatal("process group summary missing")
+	if !hasText(snap, "完成了工作") {
+		t.Fatalf("process group summary missing: %v", labelValues(snap))
 	}
 	if hasTextContaining(snap, "运行测试") {
 		t.Fatal("folded process command should be hidden")
@@ -316,42 +320,54 @@ func TestProcessFold(t *testing.T) {
 	}
 }
 
-// While a turn runs, the Web UI shows only the active step of the last
-// process group, with the running line in its fold header.
-func TestRunningGroupShowsOnlyActiveStep(t *testing.T) {
+// A running process group stays folded to its working time: the active step
+// shows only after the reader opens it, and new steps neither open nor close it.
+func TestRunningGroupStaysCollapsed(t *testing.T) {
 	cur := &app.Conversation{ThreadID: "t1", Running: true, Turns: []app.Turn{
 		{ID: "turn1", Items: []app.Item{
 			{ID: "i1", Type: "userMessage", Text: "开始"},
 			{ID: "i2", Type: "commandExecution", Status: "completed", Command: []string{"ls"}},
-			{ID: "i3", Type: "commandExecution", Status: "inProgress", Command: []string{"go", "test"}},
+			{ID: "i3", Type: "commandExecution", Status: "inProgress", Command: []string{"go", "test"}, StartedAtMs: 12000},
 		}},
 	}}
 	m, _, d := newChatModel(t, cur)
-	now := time.UnixMilli(12000)
-	m.S.Now = func() time.Time { return now }
+	m.S.Now = func() time.Time { return time.UnixMilli(24000) }
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
 	snap := d.Snapshot()
-	if !hasTextContaining(snap, "过程 · 命令 2") {
-		t.Fatal("process group summary missing")
+	if !hasText(snap, "正在工作 12 秒") {
+		t.Fatalf("running summary = %v", labelValues(snap))
 	}
-	if !hasTextContaining(snap, "运行中：运行测试 · 0:00") {
-		t.Fatal("live line should appear in the group header")
-	}
-	if hasTextContaining(snap, "查看目录") {
-		t.Fatal("finished steps must stay hidden while the group runs in auto mode")
-	}
-	if !hasTextContaining(snap, "运行测试") {
-		t.Fatal("the active step should be visible")
+	if hasTextContaining(snap, "运行测试") || hasTextContaining(snap, "查看目录") {
+		t.Fatal("a folded running group must not reveal its steps")
 	}
 	if !hasHit(snap, "展开过程") {
-		t.Fatal("auto live group still offers 展开过程")
+		t.Fatal("running group should still offer 展开过程")
 	}
 	clickHit(t, d, "展开过程")
 	snap = d.Snapshot()
-	if !hasTextContaining(snap, "查看目录") || !hasHit(snap, "收起过程") {
+	if !hasTextContaining(snap, "查看目录") || !hasTextContaining(snap, "运行测试") || !hasHit(snap, "收起过程") {
 		t.Fatal("explicit expand should reveal every step")
+	}
+	cur.Turns[0].Items = append(cur.Turns[0].Items, app.Item{
+		ID: "i4", Type: "commandExecution", Status: "inProgress", Command: []string{"echo", "hi"}, StartedAtMs: 12000,
+	})
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasTextContaining(d.Snapshot(), "查看目录") {
+		t.Fatal("a new step collapsed the opened group")
+	}
+	clickHit(t, d, "收起过程")
+	cur.Turns[0].Items = append(cur.Turns[0].Items, app.Item{
+		ID: "i5", Type: "commandExecution", Status: "inProgress", Command: []string{"echo", "bye"}, StartedAtMs: 12000,
+	})
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if hasTextContaining(d.Snapshot(), "查看目录") {
+		t.Fatal("a new step reopened the collapsed group")
 	}
 }
 
@@ -556,6 +572,109 @@ func TestSearchTargetScrollHighlight(t *testing.T) {
 	if !hasTextContaining(snap, "第30答") {
 		t.Fatal("search target was not scrolled into view")
 	}
+}
+
+// The jump-to-latest button floats over the message list while the reader is
+// scrolled away from the end, as the Web UI's #btn-latest does.
+func TestJumpToLatestButton(t *testing.T) {
+	cur := overflowConversation()
+	m, _, d := newChatModel(t, cur)
+	scroll := settleAtEnd(t, d, m)
+	if hasHit(d.Snapshot(), "跳到最新") {
+		t.Fatal("jump button should hide while the list is at its end")
+	}
+
+	scroll.ScrollTo(scroll.Max() - 400)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasHit(d.Snapshot(), "跳到最新") || !hasText(d.Snapshot(), "↓") {
+		t.Fatalf("jump button missing after scrolling up: %v", labelValues(d.Snapshot()))
+	}
+	clickHit(t, d, "跳到最新")
+	for i := 0; i < 8 && !m.chat.scroll.AtEnd(); i++ {
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !m.chat.scroll.AtEnd() {
+		t.Fatalf("click did not scroll to the end: offset=%.1f max=%.1f",
+			m.chat.scroll.Offset, m.chat.scroll.Max())
+	}
+	if hasHit(d.Snapshot(), "跳到最新") {
+		t.Fatal("jump button should hide again at the end")
+	}
+}
+
+// A window whose newest turns were trimmed offers 回到最新, which pulls the
+// latest page back before scrolling to the end.
+func TestJumpToLatestRestoresTrimmedHistory(t *testing.T) {
+	cur := overflowConversation()
+	cur.HistoryTailTrimmed = true
+	m, f, d := newChatModel(t, cur)
+	f.RPCFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1","status":{"type":"idle"}}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[{"id":"far","status":"completed","items":[{"id":"fu","type":"user_message","content":[{"type":"text","text":"最新的问题"}]}]}],"nextCursor":""}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	if !hasHit(d.Snapshot(), "回到最新") {
+		t.Fatalf("a trimmed window should offer 回到最新: %v", labelValues(d.Snapshot()))
+	}
+	clickHit(t, d, "回到最新")
+	for i := 0; i < 8 && !m.chat.scroll.AtEnd(); i++ {
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := d.Snapshot()
+	if m.S.Current.HistoryTailTrimmed {
+		t.Fatal("回到最新 did not pull the latest turns back")
+	}
+	if !hasTextContaining(snap, "最新的问题") {
+		t.Fatalf("latest turn missing after 回到最新: %v", labelValues(snap))
+	}
+	if hasHit(snap, "回到最新") {
+		t.Fatal("回到最新 should hide after the latest turns arrive")
+	}
+	if !m.chat.scroll.AtEnd() {
+		t.Fatalf("回到最新 did not scroll to the end: offset=%.1f max=%.1f",
+			m.chat.scroll.Offset, m.chat.scroll.Max())
+	}
+}
+
+// overflowConversation is long enough to scroll the 1200x800 test window.
+func overflowConversation() *app.Conversation {
+	turns := make([]app.Turn, 0, 30)
+	for i := 1; i <= 30; i++ {
+		turns = append(turns, app.Turn{
+			ID: "turn" + itoa(i),
+			Items: []app.Item{
+				{ID: "q" + itoa(i), Type: "userMessage", Text: "第" + itoa(i) + "问"},
+				{ID: "a" + itoa(i), Type: "agentMessage", Text: "第" + itoa(i) + "答"},
+			},
+		})
+	}
+	return &app.Conversation{ThreadID: "t1", Turns: turns}
+}
+
+// settleAtEnd paints until the following list reaches its end and returns its
+// scroll state.
+func settleAtEnd(t *testing.T, d *vapp.Driver, m *Model) *vui.ScrollState {
+	t.Helper()
+	for i := 0; i < 8 && (m.chat.scroll == nil || !m.chat.scroll.AtEnd()); i++ {
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scroll := m.chat.scroll
+	if scroll == nil || !scroll.AtEnd() {
+		t.Fatalf("list did not settle at its end: %+v", scroll)
+	}
+	return scroll
 }
 
 func itoa(n int) string {

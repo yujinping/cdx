@@ -47,7 +47,7 @@ const usageText = `用法:
 
 环境变量:
   CDX_BIN         指定 cdx 可执行文件路径（默认依次：同目录 cdx → PATH）
-  CDX_STATE_DIR   状态目录（同 cdx，默认 ~/.codex-web）
+  CDX_STATE_DIR   状态目录（同 cdx；默认 <配置目录>/states，通常 ~/.config/cdx/states）
   CDX_URL         直接指向已运行的守护进程（http://127.0.0.1:<port>/?token=…）
   CDX_BASE/CDX_TOKEN  同上，分开给
   CDX_DESKTOP_CONFIG  桌面端本地配置文件路径（主题/窗口/侧栏宽度）

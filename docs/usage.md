@@ -22,7 +22,8 @@
 - **回合中的产物**：执行命令或外部工具完成后，当前回合会立即检查工作区并更新「产物」Tab，不等整轮回答结束。仍在运行的长命令不会定时轮询，命令完成后才会纳入；非 Git 工作区继续只使用结构化文件事件
 - **/ 或 $ 技能**：在消息开头或空格/标点后输入 `/` 或 `$` 都会列出 Codex skills（来自 app-server 的 `skills/list`），可按名称/描述搜索；开头输入 `/` 还会列出内置命令，句中只列技能。`↑/↓` 选择、`Enter`/`Tab` 插入；发送时 `/技能` 统一转成 `$技能名`，并附带显式 `skill` 输入项
 - **步骤条**：多轮对话后，会话区右侧会出现一列短横线，每条代表一轮。鼠标悬停显示这一轮的提问和回答摘要；点击跳到该轮；当前阅读位置对应的横线会加亮
-- **过程折叠**：每轮里连续的思考、命令、文件改动、工具调用、联网搜索、计划与子智能体合并成一行「过程」，默认收起。运行中只显示当前步骤并每秒计时，命令长时间无输出会标「暂无输出」；点该行展开全部细节。你的消息、最终答复和报错始终完整显示。设置「常规 → 会话区收起过程」可关闭
+- **回到底部**：长会话向上翻看、离开底部超过 160px 时，会话区右下角浮出 `↓` 按钮（Web 与桌面端一致）；点击滚到会话末尾并恢复跟随。最新回合被移出窗口时按钮变成「回到最新」，先拉回最新再滚到底部
+- **过程折叠**：每轮里连续的思考、命令、文件改动、工具调用、联网搜索、计划与子智能体合并成一行「过程」，默认收起。运行中只显示当前步骤并每秒计时，命令长时间无输出会标「暂无输出」；点该行展开全部细节。你的消息、最终答复和报错始终完整显示。设置「常规 → 会话区收起过程」可关闭。桌面端把这一行简化为无边框的工作时长（`工作了 40 秒` / `正在工作 12 秒`，有失败时追加 `· 失败 1`），不显示分类计数与「展开/收起」，运行中也默认折叠，点该行才展开
 
 ### 模型与权限
 
@@ -41,7 +42,7 @@ cdx 可以在本机托管一个 Responses 模型网关，把 WorkBuddy、Qoder �
 
 实例配置保存在配置目录的 `model-gateway-config.toml`（默认 `~/.config/cdx/model-gateway-config.toml`，解析规则见下文「配置目录与状态目录」），修改后重启 cdx 生效。配置只保存账号引用，不要把 token 或 service-account key 写进去。
 
-WorkBuddy 登录：cdx 自己完成设备码授权，凭据写在状态目录的 `modelgw/credentials/<实例 id>.json`（0600），不依赖 `wb2api` 进程或它的凭据目录。模型菜单里该来源不可用时会有「登录 WorkBuddy」入口，由浏览器打开授权页，完成后模型菜单自动刷新，不用重启 cdx；命令行等价入口是 `cdx modelgw login <实例 id>`（`--no-open` 只打印授权地址），另有 `cdx modelgw logout <实例 id>` 删除凭据、`cdx modelgw status` 查看实例与凭据状态。凭据到期前由实例自动刷新并写回同一文件。
+WorkBuddy 登录：cdx 自己完成设备码授权，凭据写在有效状态目录的 `modelgw/credentials/<实例 id>.json`（0600）；默认状态目录是 `~/.config/cdx/states/`，所以默认凭据路径是 `~/.config/cdx/states/modelgw/credentials/<实例 id>.json`。不依赖 `wb2api` 进程或它的凭据目录。模型菜单里该来源不可用时会有「登录 WorkBuddy」入口，由浏览器打开授权页，完成后模型菜单自动刷新，不用重启 cdx；命令行等价入口是 `cdx modelgw login <实例 id>`（`--no-open` 只打印授权地址），另有 `cdx modelgw logout <实例 id>` 删除凭据、`cdx modelgw status` 查看实例与凭据状态。凭据到期前由实例自动刷新并写回同一文件。
 
 WorkBuddy 示例：
 
@@ -90,9 +91,9 @@ custom_tools = "supported"
 cdx 把用户可编辑的配置和运行态分开：
 
 - 配置目录：`$CDX_CONFIG_DIR`，否则 `$XDG_CONFIG_HOME/cdx`，否则 `~/.config/cdx`。里面是 `settings.json`（开关）、`openers.json`（文件打开方式）、`workspaces.json`（工作区列表）、`pricing.json`（可选价格覆盖）和 `model-gateway-config.toml`（模型网关实例与 `model_ids` 白名单）。
-- 状态目录：沿用 `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` / `~/.codex-web`。里面是运行态：`token`、`session-id`、`dsh-token.log`、`cdx.pid`、`cdx.port`、`cdx.log`、`audit.jsonl`、`uploads/`、`backups/`，以及模型网关的 `modelgw/`（登录凭据与 Codex 模型目录缓存）。
+- 状态目录：显式 `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` 优先；未显式设置时默认是 `<配置目录>/states`（通常 `~/.config/cdx/states/`，设置 `CDX_CONFIG_DIR` 时随之变化）。里面是运行态：`token`、`session-id`、`dsh-token.log`、`cdx.pid`、`cdx.port`、`cdx.log`、`audit.jsonl`、`uploads/`、`backups/`，以及模型网关的 `modelgw/`（登录凭据与 Codex 模型目录缓存）。
 
-升级时 cdx 启动会把这些文件从状态目录一次性迁到配置目录（权限 0600）；两处都有同名文件时以配置目录为准，旧文件保留不动；迁移失败则继续从旧位置读取并在日志提示一次。
+升级时 cdx 会把旧 `~/.codex-web` 的状态（包括 WorkBuddy 凭据和模型目录缓存）一次性迁到 `<配置目录>/states`，并把用户配置迁到配置根目录。新位置已有同名文件时以新位置为准，旧副本保留；迁移失败时继续使用旧目录并在日志提示一次。旧版本守护进程仍存活时先继续使用 `~/.codex-web`，不会双开或运行中搬文件；停止旧进程后的下一次启动完成迁移。
 
 ### 编辑、文件跳转
 
@@ -176,7 +177,7 @@ cdx 把用户可编辑的配置和运行态分开：
 ### 图片
 
 - 把图片**粘贴**到输入框或**拖拽**进主区域即可附加；输入框不提供「＋」附件按钮，也不再浏览工作区图片
-- 粘贴的图片存到 `~/.codex-web/uploads/`，随消息以 `localImage` 发送；右栏图片预览、Markdown 图片和模型输出图片走 `/api/image`，不受影响
+- 粘贴的图片存到 `~/.config/cdx/states/uploads/`（显式状态目录时在对应 `uploads/`），随消息以 `localImage` 发送；右栏图片预览、Markdown 图片和模型输出图片走 `/api/image`，不受影响
 - 支持 PNG / JPEG / GIF / WebP，单张 10MB 以内，最多 6 张
 
 ### 会话管理
@@ -209,7 +210,7 @@ cdx 把用户可编辑的配置和运行态分开：
 - 常规 Tab 的「右侧栏显示『变更』」默认关闭，覆盖整个工作区：关闭时右侧栏只有「文件」标签，也不会轮询 Git 状态；开关同样存在 `settings.json`，所有标签页和浏览器共享
 - 常规 Tab 的「短指令不更改会话标题」默认开启，只跳过整条消息就是确认/继续词的自动标题更新；不会增加模型请求或 token。该开关由服务端保存在 `settings.json`，所有标签页和浏览器共享
 - 配置体检对比 5 个推荐项：`tool_output_token_limit`、`model_auto_compact_token_limit`、`project_doc_max_bytes`、`model_reasoning_effort`、`model_verbosity`
-- 勾选后一键写入 `~/.codex/config.toml`：走 app-server `config/batchWrite` 并带版本校验，写前备份到 `~/.codex-web/backups/`
+- 勾选后一键写入 `~/.codex/config.toml`：走 app-server `config/batchWrite` 并带版本校验，写前备份到 `~/.config/cdx/states/backups/`
 - 写入后不热加载，避免当前会话缓存失效；提示「新会话生效」
 - 会话中途换模型、改推理强度或压缩上下文时，按需提醒缓存会全量失效；可在面板里关闭「缓存破坏提醒」
 - 价格表内置百炼 `deepseek-v4.1-flash-1017` 忙闲时单价；其他模型或价格变动可在配置目录的 `pricing.json` 覆盖
@@ -223,7 +224,7 @@ cdx 把用户可编辑的配置和运行态分开：
 - 支持「允许一次 / 始终允许此命令（有 execpolicy 建议时）/ 本会话都允许 / 拒绝 / 取消本回合」
 - 不支持的请求会提供「拒绝」，不会再把回合挂死
 - 按 `Esc` 可以直接拒绝当前最靠前的一条命令/文件审批（需要填表单的请求不会被误拒）
-- 所有审批决定都会追加到 `~/.codex-web/audit.jsonl`（时间、会话、命令、cwd、决定）
+- 所有审批决定都会追加到 `~/.config/cdx/states/audit.jsonl`（时间、会话、命令、cwd、决定）
 
 ### 输出
 

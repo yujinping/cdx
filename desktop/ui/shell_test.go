@@ -40,6 +40,19 @@ func openDriver(t *testing.T, m *Model) *vapp.Driver {
 	return d
 }
 
+func TestPagePaintsAnOpaqueThemeBackgroundBeforeItsPanels(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+	snap := d.Snapshot()
+	for _, p := range snap.Primitives {
+		if p.Kind == vapp.RectanglePrimitive &&
+			p.Bounds.Width == float32(snap.Width) && p.Bounds.Height == float32(snap.Height) {
+			return
+		}
+	}
+	t.Fatal("page did not paint an opaque full-window background before its child panels")
+}
+
 func hasText(s vapp.Snapshot, want string) bool {
 	for _, l := range s.Labels {
 		if l.Value == want {

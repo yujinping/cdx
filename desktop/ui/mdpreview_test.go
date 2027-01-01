@@ -332,8 +332,11 @@ func TestMarkdownPreviewFileSwitchInvalidatesOldGeneration(t *testing.T) {
 	if !host.view.saw(`"action":"clear"`) {
 		t.Fatal("switching files must clear the old document at once")
 	}
-	if m.md.declared != 0 {
-		t.Fatal("the old document was declared while the new one loads")
+	if m.md.declared != 7 {
+		t.Fatal("switching files must keep the themed wrapper WebView attached instead of exposing the system default surface")
+	}
+	if !m.mdPreviewPrepare(&m.S.Panel.View).loading || !hasText(d.Snapshot(), "正在加载预览…") {
+		t.Fatal("the retained WebView must be covered by themed loading while the next document loads")
 	}
 	// A late result from the old generation must be dropped.
 	m.md.finish(m, oldGen, app.Md2xPreview{HTML: []byte("<p>old</p>")}, nil)

@@ -5,6 +5,11 @@
 > 一句话：cdx 手工编辑的配置文件统一放 `~/.config/cdx/`（或 `$CDX_CONFIG_DIR`），
 > 运行态与秘密继续放 `$CDX_STATE_DIR`（`~/.codex-web`）；升级时自动迁移旧位置的文件。
 
+> 后续修订（已批准，2027-01-01）：默认状态目录已改为 `<配置目录>/states`，旧
+> `~/.codex-web` 的迁移与活跃旧守护进程处理见
+> `2027-01-01-cdx-state-dir-under-config.md`。本文中把默认状态目录写成
+> `~/.codex-web` 的位置由该 spec 覆盖；配置/状态仍分开管理。
+
 本 spec 修正 `2027-01-01-cdx-model-gateway.md` 落地时把实例配置放进
 `$CDX_STATE_DIR/modelgw.toml` 的决定，并把 `settings.json` 等同样由用户编辑的
 文件一起迁出状态目录。

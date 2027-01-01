@@ -30,8 +30,12 @@ func TestResolveStateDir(t *testing.T) {
 		t.Fatalf("CODEX_WEB_STATE_DIR fallback: got %q, %v", got, err)
 	}
 	got, err = resolveStateDir(mapGetenv(map[string]string{}), home)
-	if err != nil || got != "/Users/me/.codex-web" {
+	if err != nil || got != "/Users/me/.config/cdx/states" {
 		t.Fatalf("default state dir: got %q, %v", got, err)
+	}
+	got, err = resolveStateDir(mapGetenv(map[string]string{"CDX_CONFIG_DIR": "/x/cdx"}), home)
+	if err != nil || got != "/x/cdx/states" {
+		t.Fatalf("state dir under config override: got %q, %v", got, err)
 	}
 	boom := errors.New("no home")
 	if _, err := resolveStateDir(mapGetenv(map[string]string{}), func() (string, error) { return "", boom }); !errors.Is(err, boom) {
@@ -284,6 +288,55 @@ func TestRunSuccess(t *testing.T) {
 	u2, _ := url.Parse(srv.URL)
 	if ep.Port != portOf(u2) || ep.Token != "tok123" {
 		t.Fatalf("endpoint = %+v", ep)
+	}
+}
+
+func TestRunFallsBackToLegacyStateForRunningDaemon(t *testing.T) {
+	home := t.TempDir()
+	legacy := filepath.Join(home, ".codex-web")
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok-legacy" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(legacy, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "token"), []byte("tok-legacy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{}),
+		Home:     func() (string, error) { return home, nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return []string{"PATH=/usr/bin"} },
+		RunCmd: func(string, string, []string, []string, []*os.File) (string, string, error) {
+			return "CDX 已在运行", "", nil
+		},
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
+	}
+	ep, lease, err := Run(deps)
+	if err != nil {
+		t.Fatalf("run with legacy daemon: %v", err)
+	}
+	defer lease.Close()
+	if ep.URL() != srv.URL+"/?token=tok-legacy" {
+		t.Fatalf("legacy endpoint = %q", ep.URL())
+	}
+	if _, err := os.Stat(filepath.Join(legacy, "token")); err != nil {
+		t.Fatalf("desktop must not migrate the legacy state behind a running daemon: %v", err)
 	}
 }
 

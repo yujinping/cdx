@@ -22,14 +22,14 @@ go build -trimpath -o cdx-gateway ./cmd/cdx-gateway
 
 ```bash
 CDX_GW_LISTEN=127.0.0.1:5298 \
-CDX_GW_STATE_DIR="$HOME/.codex-web" \
+CDX_GW_STATE_DIR="$HOME/.config/cdx/states" \
 ./cdx-gateway
 ```
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `CDX_GW_LISTEN` | `127.0.0.1:5298` | 监听地址；只应使用 loopback |
-| `CDX_GW_STATE_DIR` | `$HOME/.codex-web` | cdx 状态目录，读取 `token` 与 `cdx.port` |
+| `CDX_GW_STATE_DIR` | `$HOME/.config/cdx/states`（兼容回退到 `$HOME/.codex-web`） | cdx 状态目录，读取 `token` 与 `cdx.port` |
 
 `cdx.port` 不存在时回落到 `5299`。cdx 重启会换令牌和端口，网关每 2 秒重新读取一次。
 
@@ -46,7 +46,7 @@ CDX_GW_STATE_DIR="$HOME/.codex-web" \
   <key>EnvironmentVariables</key>
   <dict>
     <key>CDX_GW_LISTEN</key><string>127.0.0.1:5298</string>
-    <key>CDX_GW_STATE_DIR</key><string>/Users/you/.codex-web</string>
+    <key>CDX_GW_STATE_DIR</key><string>/Users/you/.config/cdx/states</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

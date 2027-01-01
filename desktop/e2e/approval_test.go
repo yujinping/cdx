@@ -45,7 +45,7 @@ func TestAPPROVAL01(t *testing.T) {
 			}
 			cmds := itemsOfType(cur, "commandExecution")
 			return len(cmds) == 1 && cmds[0].Status == "completed" &&
-				painted(s, "过程 · 命令 1")
+				painted(s, "完成了工作")
 		})
 		// 命令项默认折在「过程」组里：展开后看状态与命令行。
 		clickLabel(t, a, "展开过程")
@@ -74,7 +74,7 @@ func TestAPPROVAL02(t *testing.T) {
 			}
 			cmds := itemsOfType(cur, "commandExecution")
 			return len(cmds) == 1 && cmds[0].Status == "declined" &&
-				painted(s, "过程 · 命令 1")
+				painted(s, "完成了工作")
 		})
 		clickLabel(t, a, "展开过程")
 		waitFor(t, a, 5*time.Second, "展开被拒绝的命令", func(s vapp.Snapshot) bool {

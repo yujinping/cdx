@@ -233,7 +233,7 @@ func TestSettingsOptimizeTabMatchesWeb(t *testing.T) {
 	f.CostFn = func(context.Context) (api.CostResponse, error) {
 		return api.CostResponse{
 			OK: true, Provider: "aliyun-bailian", Model: "deepseek-v4.1-flash-1214",
-			ConfigPath: home + "/.codex/config.toml", BackupsDir: home + "/.codex-web/backups",
+			ConfigPath: home + "/.codex/config.toml", BackupsDir: home + "/.config/cdx/states/backups",
 			Items: []api.CostConfigItem{
 				{
 					Key: "tool_output_token_limit", Label: "单次工具输出上限",
@@ -255,7 +255,7 @@ func TestSettingsOptimizeTabMatchesWeb(t *testing.T) {
 			},
 			Pricing: api.CostPricing{
 				Currency: "CNY", Timezone: "Asia/Shanghai", PeakStart: 8, PeakEnd: 22,
-				Source: "built-in", File: home + "/.codex-web/pricing.json",
+				Source: "built-in", File: home + "/.config/cdx/pricing.json",
 			},
 		}, nil
 	}
@@ -272,7 +272,7 @@ func TestSettingsOptimizeTabMatchesWeb(t *testing.T) {
 		"AGENTS.md 注入上限", "与建议不同", "32.8k bytes", "→ 16.4k bytes",
 		"模型上下文窗口", "只读", "1.0M",
 		"价格：内置 · CNY/百万 tokens · 忙时 8:00–22:00 · Asia/Shanghai",
-		"~/.codex-web/pricing.json", "~/.codex-web/backups",
+		"~/.config/cdx/pricing.json", "~/.config/cdx/states/backups",
 		"为避免当前会话缓存失效，应用后不热加载，新会话生效。",
 		"缓存破坏提醒", "重新检查", "应用选中项（1）",
 	} {

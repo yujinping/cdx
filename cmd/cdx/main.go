@@ -21,6 +21,7 @@ import (
 
 	cdxweb "github.com/yujinping/cdx"
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/cdxpath"
 	"github.com/yujinping/cdx/internal/kernel"
 	"github.com/yujinping/cdx/internal/modelgw/configured"
 	modelgwHost "github.com/yujinping/cdx/internal/modelgw/host"
@@ -110,22 +111,34 @@ func usage(w io.Writer) {
 环境变量:
   CDX_PORT        起始端口（默认 5299，被占用时自动 +1）
   CDX_BIND        绑定地址（默认 127.0.0.1）
-  CDX_STATE_DIR   状态目录（默认 ~/.codex-web）
+  CDX_STATE_DIR   状态目录（默认 <配置目录>/states，通常 ~/.config/cdx/states）
   CDX_CONFIG_DIR  配置目录（默认 $XDG_CONFIG_HOME/cdx 或 ~/.config/cdx）
   CDX_NO_OPEN=1   启动后不打开浏览器
   CODEX_BIN       codex 可执行文件（默认 PATH 里的 codex）
 
-状态文件: ~/.codex-web/{cdx.pid,cdx.port,token,session-id,cdx.log}
+状态文件: ~/.config/cdx/states/{cdx.pid,cdx.port,token,session-id,cdx.log}
 配置文件: ~/.config/cdx/{settings.json,openers.json,workspaces.json,pricing.json,model-gateway-config.toml}
 `)
 }
 
 func statePaths() paths {
-	dir := firstEnv("CDX_STATE_DIR", "CODEX_WEB_STATE_DIR")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = filepath.Join(home, ".codex-web")
+	dirs := resolvedDirs()
+	if dirs.ExplicitState {
+		return pathsFor(dirs.StateDir)
 	}
+	legacy := pathsFor(dirs.LegacyStateDir)
+	if legacyDaemonActive(legacy) {
+		return legacy
+	}
+	result := cdxpath.MigrateState(dirs.LegacyStateDir, dirs.StateDir)
+	printWarnings(result.Warnings)
+	if result.Failed {
+		return legacy
+	}
+	return pathsFor(dirs.StateDir)
+}
+
+func pathsFor(dir string) paths {
 	return paths{
 		dir:     dir,
 		pid:     filepath.Join(dir, "cdx.pid"),
@@ -136,6 +149,78 @@ func statePaths() paths {
 		token:   filepath.Join(dir, "token"),
 		session: filepath.Join(dir, "session-id"),
 	}
+}
+
+func resolvedDirs() cdxpath.Dirs {
+	home, _ := os.UserHomeDir()
+	return cdxpath.Resolve(os.Getenv, home)
+}
+
+func migrateConfigFiles() (string, map[string]string, []error) {
+	cfgDir := configDir()
+	dirs := resolvedDirs()
+	source := dirs.LegacyStateDir
+	if dirs.ExplicitState {
+		source = dirs.StateDir
+	}
+	legacy, warnings := kernel.MigrateConfigFiles(source, cfgDir)
+	// A daemon spawned by `cdx start` receives the resolved new state directory
+	// through CDX_STATE_DIR. If the parent could not finish migrating an old
+	// config file from ~/.codex-web, keep that source visible to the child too.
+	defaultState := filepath.Join(dirs.ConfigDir, cdxpath.StateDirName)
+	if dirs.ExplicitState && dirs.LegacyStateDir != "" && filepath.Clean(dirs.StateDir) == filepath.Clean(defaultState) && filepath.Clean(dirs.LegacyStateDir) != filepath.Clean(source) {
+		more, moreWarnings := kernel.MigrateConfigFiles(dirs.LegacyStateDir, cfgDir)
+		warnings = append(warnings, moreWarnings...)
+		for name, path := range more {
+			if legacy[name] == "" {
+				legacy[name] = path
+			}
+		}
+	}
+	return cfgDir, legacy, warnings
+}
+
+func printWarnings(warnings []error) {
+	for _, warning := range warnings {
+		if warning != nil {
+			fmt.Fprintln(os.Stderr, "cdx: "+warning.Error())
+		}
+	}
+}
+
+// legacyDaemonActive keeps an old daemon usable while cdx upgrades in place:
+// moving its pid, token and credentials would split the running process from
+// the state the new CLI reads. A stale pid file alone is not enough; the
+// daemon must also answer its health check.
+func legacyDaemonActive(p paths) bool {
+	if _, ok := running(p); ok {
+		return true
+	}
+	portRaw, err := os.ReadFile(p.port)
+	if err != nil {
+		return false
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(string(portRaw)))
+	tokenRaw, err := os.ReadFile(p.token)
+	if err != nil || port <= 0 {
+		return false
+	}
+	token := strings.TrimSpace(string(tokenRaw))
+	if token == "" {
+		return false
+	}
+	client := &http.Client{Timeout: 600 * time.Millisecond}
+	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/api/health", port), nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("X-Auth-Token", token)
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusOK
 }
 
 // configDir resolves the user-editable config directory (CDX_CONFIG_DIR,
@@ -172,6 +257,8 @@ func restartCommand() error {
 }
 
 func startWithLifetime(lifetime *os.File) error {
+	_, _, configWarnings := migrateConfigFiles()
+	printWarnings(configWarnings)
 	p := statePaths()
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return fmt.Errorf("无法创建状态目录 %s: %w", p.dir, err)
@@ -312,6 +399,8 @@ func runCommand() error {
 }
 
 func runWithLifetime(lifetime *os.File) error {
+	cfgDir, legacyConfig, configWarnings := migrateConfigFiles()
+	printWarnings(configWarnings)
 	p := statePaths()
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
@@ -355,11 +444,6 @@ func runWithLifetime(lifetime *os.File) error {
 	defer cancel()
 	if lifetime != nil {
 		go watchLifetime(lifetime, cancel)
-	}
-	cfgDir := configDir()
-	legacyConfig, configWarnings := kernel.MigrateConfigFiles(p.dir, cfgDir)
-	for _, warning := range configWarnings {
-		fmt.Fprintln(os.Stderr, "cdx: "+warning.Error())
 	}
 	gatewayConfig := filepath.Join(cfgDir, kernel.GatewayConfigFileName)
 	if legacy := legacyConfig[kernel.GatewayConfigFileName]; legacy != "" {

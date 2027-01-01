@@ -14,6 +14,7 @@ import (
 
 	"github.com/yujinping/cdx/api"
 	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/app/apptest"
 )
 
 // topFillAt is the colour of the topmost rectangle covering pt, which is what
@@ -690,4 +691,455 @@ func sqrt32(v float32) float32 {
 		x = 0.5 * (x + v/x)
 	}
 	return x
+}
+
+// ---------------------------------------------------------------- 技能补全弹层
+
+// skillPopupModel builds a model whose workspace answers with the given skills.
+func skillPopupModel(t *testing.T, skills ...api.Skill) (*Model, *apptest.Fake) {
+	t.Helper()
+	m, f := newTestModel(t)
+	f.SkillsFn = func(_ context.Context, cwd string) (api.SkillsResponse, error) {
+		return api.SkillsResponse{OK: true, CWD: cwd, Skills: skills}, nil
+	}
+	return m, f
+}
+
+func typeComposer(t *testing.T, d *vapp.Driver, text string) {
+	t.Helper()
+	if err := d.Type(text); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func absDiff(a, b float32) float32 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+func rectHolds(pt gfx.Point, r gfx.Rect) bool {
+	return pt.X >= r.X && pt.X < r.X+r.Width && pt.Y >= r.Y && pt.Y < r.Y+r.Height
+}
+
+// composerCardRect is the composer card's rounded outline: the 16px surface
+// that holds the 消息 field.
+func composerCardRect(t *testing.T, snap vapp.Snapshot) gfx.Rect {
+	t.Helper()
+	input, ok := hitByLabel(snap, "消息")
+	if !ok {
+		t.Fatalf("找不到输入框「消息」: %v", labelValues(snap))
+	}
+	pt := gfx.Point{X: input.Bounds.X + input.Bounds.Width/2, Y: input.Bounds.Y + input.Bounds.Height/2}
+	for _, p := range snap.Primitives {
+		if p.Kind == vapp.RectanglePrimitive && p.Radius == 16 && rectHolds(pt, p.Bounds) {
+			return p.Bounds
+		}
+	}
+	t.Fatal("找不到输入卡片")
+	return gfx.Rect{}
+}
+
+// skillPopupRect is the skill popup's panel: the 10px rounded surface hanging
+// just off the composer card's top edge.
+func skillPopupRect(t *testing.T, snap vapp.Snapshot, card gfx.Rect) gfx.Rect {
+	t.Helper()
+	for _, p := range snap.Primitives {
+		if p.Kind != vapp.RectanglePrimitive || p.Radius != 10 {
+			continue
+		}
+		b := p.Bounds
+		if b.X < card.X-2 || b.X > card.X+40 {
+			continue
+		}
+		if b.Y+b.Height < card.Y-16 || b.Y+b.Height > card.Y+8 {
+			continue
+		}
+		return b
+	}
+	t.Fatalf("输入卡片上方没有技能弹层（card=%+v）", card)
+	return gfx.Rect{}
+}
+
+func labelNamed(t *testing.T, snap vapp.Snapshot, value string) vapp.Label {
+	t.Helper()
+	for _, l := range snap.Labels {
+		if l.Value == value {
+			return l
+		}
+	}
+	t.Fatalf("没有文字 %q: %v", value, labelValues(snap))
+	return vapp.Label{}
+}
+
+// 技能弹层浮在输入卡片上方：底边与卡片顶边重叠 2px、左缘 8px、宽 min(600, 卡片-16)，
+// 不挤动卡片。
+func TestComposerSkillPopupFloatsAboveCard(t *testing.T) {
+	m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查", Path: "/skills/review/SKILL.md"})
+	d := openDriver(t, m)
+	before := composerCardRect(t, d.Snapshot())
+
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+
+	snap := d.Snapshot()
+	if !m.S.Completion.Open {
+		t.Fatalf("completion = %+v", m.S.Completion)
+	}
+	card := composerCardRect(t, snap)
+	if card != before {
+		t.Fatalf("弹层弹出时输入卡片从 %+v 移到 %+v", before, card)
+	}
+	panel := skillPopupRect(t, snap, card)
+	if want := card.X + 8; absDiff(panel.X, want) > 0.5 {
+		t.Fatalf("弹层左缘 = %v, want 卡片左缘 + 8 = %v", panel.X, want)
+	}
+	if want := min(float32(600), card.Width-16); absDiff(panel.Width, want) > 0.5 {
+		t.Fatalf("弹层宽 = %v, want min(600, 卡片-16) = %v", panel.Width, want)
+	}
+	if want := card.Y + 2; absDiff(panel.Y+panel.Height, want) > 0.5 {
+		t.Fatalf("弹层底边 = %v, want 卡片顶边 + 2 = %v", panel.Y+panel.Height, want)
+	}
+}
+
+// 每条两行：名称 12px 等宽主文字色 + 说明 11px 等宽 muted-2；右侧 命令/技能 徽标。
+func TestComposerSkillPopupRowsShowNameDescAndKind(t *testing.T) {
+	m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查", Path: "/skills/review/SKILL.md"})
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	snap := d.Snapshot()
+	theme := webTheme(false)
+
+	name := labelNamed(t, snap, "/review")
+	if name.FontSize != 12 || !name.Mono || !sameRGB(name.Color, theme.Foreground) {
+		t.Fatalf("名称标签 = %+v, want 12px 等宽 foreground", name)
+	}
+	desc := labelNamed(t, snap, "代码审查")
+	if desc.FontSize != 11 || !desc.Mono || !sameRGB(desc.Color, m.muted2()) {
+		t.Fatalf("说明标签 = %+v, want 11px 等宽 muted-2", desc)
+	}
+	skillKind := labelNamed(t, snap, "技能")
+	if skillKind.FontSize != 10 || !skillKind.Mono || !sameRGB(skillKind.Color, theme.Primary) {
+		t.Fatalf("技能徽标 = %+v, want 10px 等宽 primary", skillKind)
+	}
+	if hit, ok := hitByLabel(snap, "/review"); !ok {
+		t.Fatalf("整行不可点: %v", labelValues(snap))
+	} else if hit.Bounds.Height < 30 {
+		t.Fatalf("行高 = %v, 应容纳两行文字", hit.Bounds.Height)
+	}
+
+	m2, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	d2 := openDriver(t, m2)
+	clickHit(t, d2, "消息")
+	typeComposer(t, d2, "/ne")
+	snap = d2.Snapshot()
+	cmdKind := labelNamed(t, snap, "命令")
+	if cmdKind.FontSize != 10 || !sameRGB(cmdKind.Color, m.muted2()) {
+		t.Fatalf("命令徽标 = %+v, want 10px 等宽 muted-2", cmdKind)
+	}
+	if cmdName := labelNamed(t, snap, "/new"); cmdName.FontSize != 12 {
+		t.Fatalf("命令名称标签 = %+v, want 12px", cmdName)
+	}
+}
+
+// 长说明不能把右侧的 命令/技能 徽标压扁：各行的徽标宽度一样，容得下两个字。
+func TestComposerSkillPopupKindBadgeKeepsItsWidth(t *testing.T) {
+	m, _ := skillPopupModel(t,
+		api.Skill{Name: "short", ShortDescription: "短", Path: "/a"},
+		api.Skill{Name: "long", ShortDescription: strings.Repeat("很长的说明，", 20), Path: "/b"},
+	)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "$")
+	snap := d.Snapshot()
+	width := float32(0)
+	seen := 0
+	for _, l := range snap.Labels {
+		if l.Value != "技能" {
+			continue
+		}
+		seen++
+		if l.Bounds.Width < 30 {
+			t.Fatalf("徽标被压扁: 宽 %v (%+v)", l.Bounds.Width, l.Bounds)
+		}
+		if width == 0 {
+			width = l.Bounds.Width
+		} else if absDiff(l.Bounds.Width, width) > 0.5 {
+			t.Fatalf("徽标宽度随说明长度变化: %v vs %v", l.Bounds.Width, width)
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("技能徽标数 = %d, want 2: %v", seen, labelValues(snap))
+	}
+}
+
+// 选中行与 hover 行都是 t.Hover 的极浅底色，不是 Secondary 实心块。
+func TestComposerSkillPopupSelectedAndHoverUseHoverFill(t *testing.T) {
+	m, _ := skillPopupModel(t,
+		api.Skill{Name: "review", ShortDescription: "代码审查", Path: "/a"},
+		api.Skill{Name: "render", ShortDescription: "渲染页面", Path: "/b"},
+	)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	snap := d.Snapshot()
+	hover := webTheme(false).Hover
+	rowSpot := func(h gfx.Hit) gfx.Point {
+		return gfx.Point{X: h.Bounds.X + 3, Y: h.Bounds.Y + h.Bounds.Height/2}
+	}
+	first, ok := hitByLabel(snap, "/review")
+	if !ok {
+		t.Fatalf("缺少第一项: %v", labelValues(snap))
+	}
+	second, ok := hitByLabel(snap, "/render")
+	if !ok {
+		t.Fatalf("缺少第二项: %v", labelValues(snap))
+	}
+	if got, ok := topFillAt(snap, rowSpot(first)); !ok || !sameRGBA(got, hover) {
+		t.Fatalf("选中行底色 = %+v, want t.Hover %+v", got, hover)
+	}
+	if got, ok := topFillAt(snap, rowSpot(second)); ok && sameRGBA(got, hover) {
+		t.Fatalf("未选中的行不该有 hover 底色: %+v", got)
+	}
+
+	hoverHit(t, d, "/render")
+	snap = d.Snapshot()
+	if got, ok := topFillAt(snap, rowSpot(second)); !ok || !sameRGBA(got, hover) {
+		t.Fatalf("hover 行底色 = %+v, want t.Hover %+v", got, hover)
+	}
+	if got, ok := topFillAt(snap, rowSpot(first)); !ok || !sameRGBA(got, hover) {
+		t.Fatalf("hover 第二项后选中行底色 = %+v, want t.Hover %+v", got, hover)
+	}
+}
+
+// 无匹配时：开头显示空态文案，句中直接收起并让 Enter 正常发送。
+func TestComposerSkillPopupEmptyStateAndSentenceCollapse(t *testing.T) {
+	t.Run("空态", func(t *testing.T) {
+		m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+		d := openDriver(t, m)
+		clickHit(t, d, "消息")
+		typeComposer(t, d, "/zzz")
+		snap := d.Snapshot()
+		if !m.S.Completion.Open {
+			t.Fatalf("开头的 /zzz 应保留空态弹层: %+v", m.S.Completion)
+		}
+		empty := labelNamed(t, snap, "没有匹配的技能或命令")
+		if empty.FontSize != 12 || !empty.Mono || !sameRGB(empty.Color, m.muted2()) {
+			t.Fatalf("空态文案 = %+v, want 12px 等宽 muted-2", empty)
+		}
+
+		m.draftField.SetText("")
+		_ = d.Paint()
+		typeComposer(t, d, "$zzz")
+		snap = d.Snapshot()
+		if !hasText(snap, "没有匹配的技能") {
+			t.Fatalf("开头的 $zzz 应显示技能空态: %v", labelValues(snap))
+		}
+		if hasText(snap, "没有匹配的技能或命令") {
+			t.Fatal("$ 空态不该出现命令文案")
+		}
+	})
+
+	for _, text := range []string{"foo /zzz", "foo $zzz"} {
+		t.Run("句中 "+text, func(t *testing.T) {
+			m, f := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+			sendFake(f)
+			d := openDriver(t, m)
+			clickHit(t, d, "消息")
+			typeComposer(t, d, text)
+			if m.S.Completion.Open {
+				t.Fatalf("句中的 %q 无匹配应直接收起: %+v", text, m.S.Completion)
+			}
+			if hasText(d.Snapshot(), "没有匹配的技能或命令") {
+				t.Fatal("句中不该弹空态面板")
+			}
+			if err := d.Key(gfx.KeyEnter, 0); err != nil {
+				t.Fatal(err)
+			}
+			_ = d.Paint()
+			if got := f.RPCCount("turn/start"); got != 1 {
+				t.Fatalf("句中无匹配后 Enter 应发送: turn/start calls = %d", got)
+			}
+		})
+	}
+}
+
+// 候选多于一屏：面板最高 280px 并内部滚动，↑/↓ 选中项滚进视野，查询词变了回顶部。
+func TestComposerSkillPopupScrollsSelectedIntoView(t *testing.T) {
+	skills := make([]api.Skill, 0, 12)
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("skill%02d", i)
+		skills = append(skills, api.Skill{Name: name, ShortDescription: fmt.Sprintf("说明 %d", i), Path: "/skills/" + name})
+	}
+	m, _ := skillPopupModel(t, skills...)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/sk")
+	snap := d.Snapshot()
+	card := composerCardRect(t, snap)
+	panel := skillPopupRect(t, snap, card)
+	if panel.Height > 280.5 {
+		t.Fatalf("弹层高 = %v, want ≤ 280", panel.Height)
+	}
+	if hasHit(snap, "/skill11") {
+		t.Fatal("最后一项一开始不该在视野里")
+	}
+	for i := 0; i < 10; i++ {
+		if err := d.Key(gfx.KeyDown, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap = d.Snapshot()
+	panel = skillPopupRect(t, snap, card)
+	hit, ok := hitByLabel(snap, "/skill10")
+	if !ok {
+		t.Fatalf("选中项没有滚进视野: %v", labelValues(snap))
+	}
+	if hit.Bounds.Y < panel.Y-1 || hit.Bounds.Y+hit.Bounds.Height > panel.Y+panel.Height+1 {
+		t.Fatalf("选中项 %+v 不在弹层 %+v 内", hit.Bounds, panel)
+	}
+
+	typeComposer(t, d, "i")
+	snap = d.Snapshot()
+	panel = skillPopupRect(t, snap, card)
+	first, ok := hitByLabel(snap, "/skill00")
+	if !ok {
+		t.Fatalf("查询词变化后应回到第一项: %v", labelValues(snap))
+	}
+	if first.Bounds.Y > panel.Y+4+1 {
+		t.Fatalf("查询词变化后列表没回顶部: first=%+v panel=%+v", first.Bounds, panel)
+	}
+}
+
+// 弹层不抢焦点；点输入框不关闭；Esc/点弹层外关闭且不再自己弹回；关闭后 Enter 发送。
+func TestComposerSkillPopupFocusAndDismiss(t *testing.T) {
+	m, f := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	sendFake(f)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	snap := d.Snapshot()
+	input, _ := hitByLabel(snap, "消息")
+	if snap.Focused != input.ID {
+		t.Fatalf("弹层抢了焦点: focused=%v input=%v", snap.Focused, input.ID)
+	}
+	clickHit(t, d, "消息")
+	_ = d.Paint()
+	if !m.S.Completion.Open {
+		t.Fatal("点击输入框内部关闭了弹层")
+	}
+	if err := d.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Paint()
+	if m.S.Completion.Open {
+		t.Fatalf("Esc 后弹层还在: %+v", m.S.Completion)
+	}
+	if hasHit(d.Snapshot(), "/review") {
+		t.Fatal("Esc 后弹层画还在")
+	}
+	_ = d.Paint()
+	if m.S.Completion.Open {
+		t.Fatal("Esc 关闭后弹层自己弹回来了")
+	}
+	if err := d.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Paint()
+	if got := f.RPCCount("turn/start"); got != 1 {
+		t.Fatalf("关闭弹层后 Enter 应发送: turn/start calls = %d", got)
+	}
+}
+
+func TestComposerSkillPopupClosesOnOutsidePress(t *testing.T) {
+	m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	if err := d.Click(600, 200); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Paint()
+	if m.S.Completion.Open {
+		t.Fatalf("点击弹层外应关闭: %+v", m.S.Completion)
+	}
+	_ = d.Paint()
+	if m.S.Completion.Open {
+		t.Fatal("点弹层外关闭后弹层自己弹回来了")
+	}
+	typeComposer(t, d, "v")
+	if !m.S.Completion.Open {
+		t.Fatal("继续打字应重新弹出补全")
+	}
+}
+
+// 点击条目与 Tab 都能接受补全并插入带空格的文本。
+func TestComposerSkillPopupAcceptByClickAndTab(t *testing.T) {
+	m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	clickHit(t, d, "/review")
+	_ = d.Paint()
+	if got := m.draftField.Text(); got != "/review " {
+		t.Fatalf("点击接受后 draft = %q, want %q", got, "/review ")
+	}
+	if m.S.Completion.Open {
+		t.Fatalf("点击接受后补全未关闭: %+v", m.S.Completion)
+	}
+
+	m2, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	d2 := openDriver(t, m2)
+	clickHit(t, d2, "消息")
+	typeComposer(t, d2, "/re")
+	if err := d2.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	_ = d2.Paint()
+	if got := m2.draftField.Text(); got != "/review " {
+		t.Fatalf("Tab 接受后 draft = %q, want %q", got, "/review ")
+	}
+}
+
+// 深色下的面板/描边/说明/技能徽标/选中底色跟随主题。
+func TestComposerSkillPopupFollowsTheme(t *testing.T) {
+	m, _ := skillPopupModel(t, api.Skill{Name: "review", ShortDescription: "代码审查"})
+	m.applyTheme("dark")
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	typeComposer(t, d, "/re")
+	snap := d.Snapshot()
+	card := composerCardRect(t, snap)
+	panel := skillPopupRect(t, snap, card)
+	theme := webTheme(true)
+
+	if got, ok := topFillAt(snap, gfx.Point{X: panel.X + panel.Width/2, Y: panel.Y + 1.5}); !ok || !sameRGB(got, theme.Popover) {
+		t.Fatalf("弹层底色 = %+v, want t.Popover %+v", got, theme.Popover)
+	}
+	bordered := false
+	for _, p := range snap.Primitives {
+		if p.Kind != vapp.RectanglePrimitive || p.Radius != 10 {
+			continue
+		}
+		if p.Bounds == panel && sameRGB(p.Color, theme.Border) {
+			bordered = true
+		}
+	}
+	if !bordered {
+		t.Fatal("弹层没有 t.Border 描边")
+	}
+	if desc := labelNamed(t, snap, "代码审查"); !sameRGB(desc.Color, m.muted2()) {
+		t.Fatalf("深色说明颜色 = %+v, want %+v", desc.Color, m.muted2())
+	}
+	if kind := labelNamed(t, snap, "技能"); !sameRGB(kind.Color, theme.Primary) {
+		t.Fatalf("深色技能徽标颜色 = %+v, want %+v", kind.Color, theme.Primary)
+	}
 }

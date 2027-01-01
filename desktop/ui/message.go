@@ -657,49 +657,41 @@ func (m *Model) genericView(it app.Item, t *vui.Theme) {
 
 // ---------------------------------------------------------------- process fold
 
-// groupView renders the header of a folded process group: what happened, how
-// long it took, and the live line while it runs.
+// groupView renders a folded process group as one borderless line: the arrow,
+// the working time and the failure count. What the group did shows only after
+// the reader opens it.
 func (m *Model) groupView(r chatRow) {
 	t := vui.PageTheme()
-	summary, _, failed := activitySummary(r.groupItems)
+	running, failed, dur := activitySummary(r.groupItems)
 	open := r.groupOpen
-	// The Web UI draws the fold as one dashed button spanning the content
-	// column (.activity-head): caret, live dot, summary, failure count, the
-	// live line while it runs, then 展开 / 收起 on the trailing edge.
+	elapsed := dur
+	if r.groupLive {
+		// The live tail ticks from the running step (the turn's start when it
+		// has none), as the Web UI's activity timer does.
+		active := activeItem(r.groupItems)
+		started := time.Time{}
+		if cur := m.S.Current; cur != nil {
+			started = cur.TurnStartedAt
+		}
+		elapsed = m.stepElapsed(r.groupItems, active, started)
+	}
+	// No border, no card background and no 展开/收起 wording: the whole line is
+	// the toggle, and the arrow is what says whether the group is open.
 	btn := vui.Button(foldLabel("过程", open)).Ghost().FillWidth().Height(32).Shrink(0).
-		Border(1, t.Border).Dashed().Radius(8).PadSides(7, 10, 7, 10).Gap(8)
+		Justify(vui.Start).PadSides(7, 10, 7, 10).Gap(8)
 	btn.Children(func() {
 		if open {
 			vui.Icon(ChevronDown).Width(12).Height(12).Color(t.MutedForeground)
 		} else {
 			vui.Icon(ChevronRight).Width(12).Height(12).Color(t.MutedForeground)
 		}
-		if r.groupLive {
+		if running {
 			vui.Row().Width(7).Height(7).Radius(4).Background(t.Primary)
-		} else {
-			vui.Row().Width(7).Height(7).Radius(4).Background(t.MutedForeground)
 		}
-		vui.Text(summary).FontSize(12).Color(t.MutedForeground)
+		vui.Text(activityWorkText(running, elapsed)).FontSize(12).Color(t.MutedForeground)
 		if failed > 0 {
-			vui.Text(fmt.Sprintf("失败 %d", failed)).FontSize(11).Color(t.Danger)
+			vui.Text(fmt.Sprintf("· 失败 %d", failed)).FontSize(11).Color(t.Danger)
 		}
-		if r.groupLive {
-			active := activeItem(r.groupItems)
-			started := time.Time{}
-			if cur := m.S.Current; cur != nil {
-				started = cur.TurnStartedAt
-			}
-			ms := m.stepElapsed(r.groupItems, active, started)
-			hasOut := active != nil && active.AggregatedOutput != ""
-			vui.Text(activityLiveText(true, active, ms, hasOut)).FontSize(11.5).Color(t.MutedForeground).Grow(1).Ellipsis()
-		}
-		// .activity-act sits right after the summary (the Web's .spacer is an
-		// unstyled span); only a running group's live line pushes it out.
-		act := "展开"
-		if open {
-			act = "收起"
-		}
-		vui.Text(act).FontSize(11.5).Color(t.MutedForeground)
 	})
 	if btn.Clicked() {
 		key, was := r.groupKey, r.groupOpen
@@ -713,62 +705,63 @@ func (m *Model) groupView(r chatRow) {
 	}
 }
 
-// activitySummary is the fold header: 过程 · 命令 1 · 文件 2 · 用时 3s.
-func activitySummary(items []app.Item) (label string, running bool, failed int) {
-	counts := map[string]int{}
-	var dur int64
+// activitySummary measures a process group for its fold header: whether any
+// item still runs, how many failed, and the time the items took in total.
+func activitySummary(items []app.Item) (running bool, failed int, durMs int64) {
 	for _, it := range items {
 		if itemRole(it) == roleSkip {
 			continue
 		}
-		typ := camel(it.Type)
 		if itemRunning(it) {
 			running = true
 		}
 		if itemFailed(it) {
 			failed++
 		}
-		dur += durationOf(it)
-		switch typ {
-		case "reasoning":
-			counts["reasoning"]++
-		case "agentMessage":
-			counts["commentary"]++
-		case "commandExecution":
-			counts["command"]++
-		case "fileChange", "imageGeneration":
-			counts["file"] += fileCount(it)
-		case "mcpToolCall", "dynamicToolCall":
-			counts["tool"]++
-		case "webSearch":
-			counts["search"]++
-		case "team":
-			counts["team"]++
-		case "plan":
-			counts["plan"]++
-		default:
-			counts["other"]++
+		durMs += durationOf(it)
+	}
+	return running, failed, durMs
+}
+
+// activityWorkText is the fold header's one line: 工作了 40 秒 for a group that
+// finished, 正在工作 12 秒 while it runs, 完成了工作 when no time is known.
+func activityWorkText(running bool, elapsedMs int64) string {
+	work := workDurationText(elapsedMs)
+	if running {
+		if work == "" {
+			return "正在工作"
 		}
+		return "正在工作 " + work
 	}
-	bits := []string{"过程"}
-	add := func(k, name string) {
-		if counts[k] > 0 {
-			bits = append(bits, fmt.Sprintf("%s %d", name, counts[k]))
+	if work == "" {
+		return "完成了工作"
+	}
+	return "工作了 " + work
+}
+
+// workDurationText formats a duration as 40 秒 / 2 分 5 秒 / 1 小时 20 分, or
+// "" under a second.
+func workDurationText(ms int64) string {
+	total := ms / 1000
+	if total <= 0 {
+		return ""
+	}
+	if total < 60 {
+		return strconv.FormatInt(total, 10) + " 秒"
+	}
+	minutes := total / 60
+	seconds := total % 60
+	if minutes < 60 {
+		if seconds == 0 {
+			return strconv.FormatInt(minutes, 10) + " 分"
 		}
+		return fmt.Sprintf("%d 分 %d 秒", minutes, seconds)
 	}
-	add("reasoning", "思考")
-	add("commentary", "进展")
-	add("command", "命令")
-	add("file", "文件")
-	add("tool", "工具")
-	add("search", "搜索")
-	add("team", "团队")
-	add("plan", "计划")
-	add("other", "其他")
-	if !running && dur >= 1000 {
-		bits = append(bits, "用时 "+clockText(dur))
+	hours := minutes / 60
+	if minutes%60 == 0 {
+		return fmt.Sprintf("%d 小时", hours)
 	}
-	return strings.Join(bits, " · "), running, failed
+	return fmt.Sprintf("%d 小时 %d 分", hours, minutes%60)
 }
 
 // activityLiveText is the running sentence, matching activityLiveText in
@@ -1068,27 +1061,6 @@ func durationOf(it app.Item) int64 {
 		return *it.DurationMs
 	}
 	return 0
-}
-
-// clockText formats a duration as the fold header does: 3s / 2m 5s / 1h 20m.
-func clockText(ms int64) string {
-	total := (ms + 500) / 1000
-	if total < 60 {
-		return strconv.FormatInt(total, 10) + "s"
-	}
-	m := total / 60
-	s := total % 60
-	if m < 60 {
-		if s == 0 {
-			return strconv.FormatInt(m, 10) + "m"
-		}
-		return fmt.Sprintf("%dm %ds", m, s)
-	}
-	h := m / 60
-	if m%60 == 0 {
-		return fmt.Sprintf("%dh", h)
-	}
-	return fmt.Sprintf("%dh %dm", h, m%60)
 }
 
 // clock formats a running timer as m:ss (or h:mm:ss past an hour).

@@ -47,18 +47,86 @@ const mdDocCSP = "default-src 'none'; img-src data: blob: cdx-md:; " +
 const mdWrapperBGPlaceholder = "__MD_WRAPPER_BG__"
 
 const mdWrapperHTML = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Markdown 预览</title>
-<style>html,body{margin:0;height:100%;background:__MD_WRAPPER_BG__}html{overflow:hidden;color-scheme:light}html[data-theme="dark"]{color-scheme:dark}body{overflow-y:auto;overscroll-behavior:contain}iframe{display:block;width:100%;height:100%;border:0;background:transparent}::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(128,128,136,.45);border:2px solid transparent;border-radius:6px;background-clip:content-box}</style>
+<html data-loading="1" style="--md-bg:__MD_WRAPPER_BG__"><head><meta charset="utf-8"><title>Markdown 预览</title>
+<style>
+html{background:var(--md-bg);overflow:hidden;color-scheme:light}
+html[data-theme="dark"]{color-scheme:dark}
+body{margin:0;height:100%;overflow:hidden;background:var(--md-bg)}
+#scroll{position:absolute;inset:0;overflow:hidden}
+iframe{display:block;width:100%;height:100%;border:0;background:transparent}
+#loading{position:fixed;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--md-bg);color:#71717a;font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+html[data-theme="dark"] #loading{color:#c9c9cf}
+html[data-loading="0"] #loading{display:none}
+.spinner{box-sizing:border-box;width:16px;height:16px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;opacity:.8;animation:md-spin .8s linear infinite}
+@keyframes md-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:1.6s}}
+</style>
 </head><body>
-<iframe id="doc" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Markdown 预览"></iframe>
+<div id="scroll"></div>
+<div id="loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span>正在加载预览…</span></div>
 <script>
 (function () {
-  var frame = document.getElementById('doc');
+  var loading = document.getElementById('loading');
+  var scroller = document.getElementById('scroll');
+  var frame = null;
   var currentDoc = '', loadedDoc = '', readyDoc = '', announcedDoc = '', paintedDoc = '';
+  var scrollY = 0, contentHeight = 0;
   function paint(color) {
     if (typeof color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(color)) return;
+    document.documentElement.style.setProperty('--md-bg', color);
     document.documentElement.style.background = color;
     document.body.style.background = color;
+  }
+  function showLoading() {
+    document.documentElement.dataset.loading = '1';
+    if (frame) {
+      frame.setAttribute('aria-hidden', 'true');
+      frame.style.pointerEvents = 'none';
+      frame.style.height = '100%';
+    }
+  }
+  function hideLoading() {
+    document.documentElement.dataset.loading = '0';
+    if (frame) {
+      frame.removeAttribute('aria-hidden');
+      frame.style.pointerEvents = '';
+    }
+  }
+  function removeFrame() {
+    if (!frame) return;
+    frame.remove();
+    frame = null;
+    contentHeight = 0;
+    setScrollOffset(0);
+  }
+  function setScrollOffset(pixels) {
+    var max = Math.max(0, contentHeight - scroller.clientHeight);
+    scrollY = Math.max(0, Math.min(max, Number(pixels) || 0));
+    if (frame) frame.style.transform = 'translate3d(0,-' + scrollY + 'px,0)';
+  }
+  function loadDoc(doc) {
+    showLoading();
+    currentDoc = '';
+    removeFrame();
+    currentDoc = doc;
+    loadedDoc = readyDoc = announcedDoc = paintedDoc = '';
+    var next = document.createElement('iframe');
+    next.id = 'doc';
+    next.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+    next.setAttribute('referrerpolicy', 'no-referrer');
+    next.setAttribute('scrolling', 'no');
+    next.title = 'Markdown 预览';
+    next.setAttribute('aria-hidden', 'true');
+    next.style.pointerEvents = 'none';
+    next.style.transform = 'translate3d(0,0,0)';
+    next.addEventListener('load', function () {
+      if (currentDoc !== doc) return;
+      loadedDoc = doc;
+      announceReady();
+    });
+    scroller.appendChild(next);
+    frame = next;
+    next.src = doc;
   }
   var nonce = '';
   try {
@@ -74,6 +142,7 @@ const mdWrapperHTML = `<!doctype html>
     if (!doc) return;
     function afterPaint() {
       if (currentDoc !== doc || paintedDoc === doc) return;
+      hideLoading();
       paintedDoc = doc;
       post({ type: 'painted', doc: doc });
     }
@@ -91,22 +160,29 @@ const mdWrapperHTML = `<!doctype html>
     post({ type: 'ready', doc: currentDoc });
     schedulePainted(currentDoc);
   }
-  frame.addEventListener('load', function () {
-    if (!currentDoc) return;
-    loadedDoc = currentDoc;
-    announceReady();
-  });
   post({ type: 'hello' });
   window.addEventListener('message', function (e) {
     if (!frame || e.source !== frame.contentWindow) return;
     var d = e.data;
     if (!d || typeof d !== 'object') return;
     if (d.type === 'md2x:ready') { readyDoc = currentDoc; announceReady(); return; }
+    if (d.type === 'md2x:scroll') {
+      var delta = Number(d.deltaY);
+      if (isFinite(delta)) setScrollOffset(scrollY + delta);
+      return;
+    }
+    if (d.type === 'md2x:scrollTo') {
+      var top = Number(d.top);
+      if (isFinite(top)) setScrollOffset(top);
+      return;
+    }
     if (d.type === 'md2x:height') {
       var h = Number(d.height);
       if (!isFinite(h) || h < 0 || h > 200000) return;
       // 与 Web 版一致：iframe 撑到文档高度，滚动交给外层（wrapper）文档。
+      contentHeight = h;
       if (currentDoc) frame.style.height = h + 'px';
+      setScrollOffset(scrollY);
       post({ type: 'height', height: h });
       return;
     }
@@ -115,23 +191,24 @@ const mdWrapperHTML = `<!doctype html>
       post({ type: 'link', href: d.href });
     }
   });
+  window.addEventListener('wheel', function (e) {
+    if (e.ctrlKey || !e.deltaY) return;
+    var scale = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? window.innerHeight : 1);
+    setScrollOffset(scrollY + e.deltaY * scale);
+    e.preventDefault();
+  }, { passive: false });
   window.viva.onmessage = function (e) {
     var m;
     try { m = JSON.parse(e.data); } catch (err) { return; }
     if (!m || typeof m !== 'object' || m.type !== 'md2x:host') return;
     if (m.action === 'doc' && typeof m.url === 'string' && m.url.indexOf('cdx-md://preview/doc/') === 0) {
-      currentDoc = m.url;
-      loadedDoc = '';
-      readyDoc = '';
-      announcedDoc = '';
-      paintedDoc = '';
-      frame.src = m.url;
+      loadDoc(m.url);
       return;
     }
     if (m.action === 'clear') {
+      showLoading();
       currentDoc = loadedDoc = readyDoc = announcedDoc = paintedDoc = '';
-      frame.style.height = '100%';
-      frame.src = 'about:blank';
+      removeFrame();
       return;
     }
     if (m.action === 'theme' && (m.theme === 'light' || m.theme === 'dark')) {
@@ -182,7 +259,23 @@ func isMDHexColor(value string) bool {
 // mdAnchorScript lets the document scroll its own anchors. md2x's link bridge
 // consumes anchor clicks to report them upward, so the document needs a small
 // listener that scrolls once the host validated the anchor.
-const mdAnchorScript = `<script>(function(){window.addEventListener('message',function(e){var d=e.data;if(!d||d.type!=='md2x:anchor'||typeof d.anchor!=='string')return;var el=null;try{el=document.getElementById(d.anchor);if(!el){var a=document.getElementsByName(d.anchor);if(a.length)el=a[0];}}catch(err){}if(el&&el.scrollIntoView)el.scrollIntoView();});})();</script>`
+const mdAnchorScript = `<script>(function(){window.addEventListener('message',function(e){var d=e.data;if(!d||d.type!=='md2x:anchor'||typeof d.anchor!=='string')return;var el=null;try{el=document.getElementById(d.anchor);if(!el){var a=document.getElementsByName(d.anchor);if(a.length)el=a[0];}}catch(err){}if(el){var top=0;try{top=el.getBoundingClientRect().top}catch(err){}parent.postMessage({type:'md2x:scrollTo',top:top},'*');}});})();</script>`
+
+const mdScrollScript = `<script>(function(){
+function editable(t){return !!t&&(t.isContentEditable||t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT');}
+window.addEventListener('wheel',function(e){
+if(e.ctrlKey||!e.deltaY||(e.deltaX&&Math.abs(e.deltaX)>=Math.abs(e.deltaY)))return;
+for(var n=e.target;n&&n.nodeType===1&&n!==document.documentElement;n=n.parentElement){var s=getComputedStyle(n);if((s.overflowY==='auto'||s.overflowY==='scroll')&&n.scrollHeight>n.clientHeight+1)return;}
+var scale=e.deltaMode===1?16:(e.deltaMode===2?window.innerHeight:1);
+parent.postMessage({type:'md2x:scroll',deltaY:e.deltaY*scale},'*');e.preventDefault();
+},{passive:false});
+window.addEventListener('keydown',function(e){
+if(editable(e.target)||e.altKey||e.ctrlKey||e.metaKey)return;var y=null;
+if(e.key==='PageDown'||(e.key===' '&&!e.shiftKey))y=window.innerHeight*0.9;
+else if(e.key==='PageUp'||(e.key===' '&&e.shiftKey))y=-window.innerHeight*0.9;
+else if(e.key==='Home')y=-1e9;else if(e.key==='End')y=1e9;
+if(y!==null){parent.postMessage({type:'md2x:scroll',deltaY:y},'*');e.preventDefault();}
+},false);})();</script>`
 
 // mdHostMessage is what the native side posts into the wrapper through the
 // viva bridge (window.viva.onmessage).

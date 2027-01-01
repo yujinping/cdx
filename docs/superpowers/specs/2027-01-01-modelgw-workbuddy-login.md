@@ -5,6 +5,10 @@
 > 一句话：cdx 自己发起 WorkBuddy 设备码授权、轮询拿到 token，并把凭据写进
 > cdx 状态目录；不依赖 `wb2api` 进程，也不借用它的凭据目录。
 
+> 后续修订（已批准，2027-01-01）：状态目录默认值改为 `<配置目录>/states`，因此默认
+> WorkBuddy 凭据路径为 `<配置目录>/states/modelgw/credentials/<instance>.json`，见
+> `2027-01-01-cdx-state-dir-under-config.md`；凭据格式与登录流程不变。
+
 本 spec 修正 `2027-01-01-cdx-model-gateway.md` 第 6 节「WorkBuddy adapter 承接
 `wb2api` 已有的账号登录/导入和刷新」只在文档里出现、没有实际入口与凭据归属的问题。
 其余关于能力校验、Responses 入口、两个 adapter 和失败可见性的要求继续有效。

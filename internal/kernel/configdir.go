@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yujinping/cdx/internal/cdxpath"
 )
 
 // GatewayConfigFileName is the model gateway instance config inside the cdx
@@ -25,13 +27,7 @@ var configFileMigrations = []struct{ legacy, current string }{
 // ResolveConfigDir picks the directory for user-editable cdx config:
 // CDX_CONFIG_DIR, then $XDG_CONFIG_HOME/cdx, then ~/.config/cdx.
 func ResolveConfigDir(lookupEnv func(string) string, home string) string {
-	if dir := strings.TrimSpace(lookupEnv("CDX_CONFIG_DIR")); dir != "" {
-		return dir
-	}
-	if xdg := strings.TrimSpace(lookupEnv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "cdx")
-	}
-	return filepath.Join(home, ".config", "cdx")
+	return cdxpath.ConfigDir(lookupEnv, home)
 }
 
 // MigrateConfigFiles moves user-editable config left in the state directory

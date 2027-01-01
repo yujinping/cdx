@@ -44,6 +44,33 @@ type composerState struct {
 
 	// branchesFor is the workspace whose branches were last requested.
 	branchesFor string
+
+	// completionList is the skill popup's list: it measures and scrolls the
+	// rows while the popup stays open. completionShown and completionQuery are
+	// the row scrolled into view last and the query those rows answer, and
+	// completionOpen says the popup was drawn last paint.
+	completionList  vui.ListState
+	completionShown int
+	completionQuery string
+	completionOpen  bool
+
+	// completionDismissed is the skill mention whose popup the user closed: it
+	// stays closed until the mention changes (Esc, a press outside, losing the
+	// keyboard focus).
+	completionDismissed skillMention
+
+	// inputID is the composer text area's identity, to tell whether it still
+	// holds the keyboard focus.
+	inputID gfx.ID
+}
+
+// skillMention names the / $ mention a skill popup belongs to: the same
+// trigger, query and span keep a dismissed popup closed.
+type skillMention struct {
+	trigger string
+	query   string
+	start   int
+	end     int
 }
 
 // effortLabels matches EFFORT_LABELS in the Web UI.
@@ -82,8 +109,8 @@ func (m *Model) composerView() {
 		vui.Column().FillWidth().MaxWidth(contentMax).Self(vui.Center).Children(func() {
 			m.composerBranchBar()
 			m.composerQueueView()
-			m.composerCard()
-			m.completionView()
+			card := m.composerCard()
+			m.completionView(card)
 			m.composerHintView()
 		})
 	})
@@ -157,9 +184,9 @@ func (m *Model) hasComposerMetaRow() bool {
 
 // composerCard is the rounded input box: the attachments, the text area and
 // the toolbar row under it (#composer in the Web UI).
-func (m *Model) composerCard() {
+func (m *Model) composerCard() vui.Box {
 	t := vui.PageTheme()
-	vui.Column().FillWidth().Border(1, t.Border).Radius(16).Background(t.CardElevated).
+	return vui.Column().FillWidth().Border(1, t.Border).Radius(16).Background(t.CardElevated).
 		PadSides(12, 12, 8, 12).Children(func() {
 		m.composerAttachmentsView()
 		m.composerInputView()
@@ -341,7 +368,7 @@ func (m *Model) composerKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 	case gfx.KeyEscape:
 		if c.Open {
-			m.S.CloseCompletion()
+			m.dismissSkillCompletion()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if m.handleEscape() {
@@ -412,7 +439,16 @@ func (m *Model) syncCompletion() {
 		m.S.UpdateFileCompletion(caret, files)
 		return
 	}
-	if _, _, _, _, _, ok := app.SkillToken(value, caret); ok {
+	if trigger, query, start, end, _, ok := app.SkillToken(value, caret); ok {
+		mention := skillMention{trigger: trigger, query: query, start: start, end: end}
+		if m.composer.completionDismissed == mention {
+			return
+		}
+		if m.S.Completion.Open && m.S.Completion.Kind == "skill" && !m.composerInputFocused() {
+			m.dismissSkillCompletion()
+			return
+		}
+		m.composer.completionDismissed = skillMention{}
 		if _, err := m.S.EnsureSkills(m.Context()); err != nil {
 			m.S.CloseCompletion()
 			return
@@ -420,9 +456,30 @@ func (m *Model) syncCompletion() {
 		m.S.UpdateSkillCompletion(caret)
 		return
 	}
+	m.composer.completionDismissed = skillMention{}
 	if m.S.Completion.Open {
 		m.S.CloseCompletion()
 	}
+}
+
+// composerInputFocused reports whether the composer text area holds the
+// keyboard, as last painted; before it is first declared it assumes it does.
+func (m *Model) composerInputFocused() bool {
+	if m.composer.inputID.IsZero() {
+		return true
+	}
+	return vui.Canvas().Focused() == m.composer.inputID
+}
+
+// dismissSkillCompletion closes the popup and remembers the mention it
+// belonged to, so the next paint does not open it again until the mention
+// changes.
+func (m *Model) dismissSkillCompletion() {
+	c := m.S.Completion
+	if c.Kind == "skill" {
+		m.composer.completionDismissed = skillMention{trigger: c.Trigger, query: c.Query, start: c.Start, end: c.End}
+	}
+	m.S.CloseCompletion()
 }
 
 // ---------------------------------------------------------------- queue
@@ -892,6 +949,7 @@ func (m *Model) composerInputView() {
 		Height(composerInputHeight).MinHeight(composerInputHeight).FontSize(14.5).
 		LineHeight(composerInputLineHeight).FillWidth().EnterRouting(true).
 		Border(0, t.CardElevated).Background(t.CardElevated)
+	m.composer.inputID = area.N().ID
 	area.OnKey(m.composerKey)
 	area.OnPaste(m.composerPaste)
 	area.DropFiles(&m.composer.drop)
@@ -900,10 +958,22 @@ func (m *Model) composerInputView() {
 	}
 }
 
-// completionView is the popup above the composer: @ files or /$ skills.
-func (m *Model) completionView() {
+// completionView is the completion popup: the @ file list sits under the
+// composer card as it always has, while the / and $ skill popup floats over
+// the card the way the Web UI's #skill-pop hangs off #composer.
+func (m *Model) completionView(card vui.Box) {
 	c := m.S.Completion
-	if !c.Open || len(c.Items) == 0 {
+	if !c.Open || c.Kind != "skill" {
+		m.composer.completionOpen = false
+	}
+	if !c.Open {
+		return
+	}
+	if c.Kind == "skill" {
+		m.skillCompletionView(card)
+		return
+	}
+	if len(c.Items) == 0 {
 		return
 	}
 	vui.Column().FillWidth().Gap(2).Children(func() {
@@ -922,6 +992,139 @@ func (m *Model) completionView() {
 				m.acceptCompletion()
 			}
 		}
+	})
+}
+
+// skillCompletionView hangs the skill popup on the composer card: Side Top,
+// 8px in from the card's start, its bottom 2px into the card, as wide as
+// min(600, card - 16). The panel's fill, border and shadow are the popover
+// recipe's (t.Popover, t.Border); the keys stay with the text area.
+func (m *Model) skillCompletionView(card vui.Box) {
+	c := &m.S.Completion
+	spec := vui.PopoverSpec{
+		Side:        vui.PopoverTop,
+		Align:       vui.Start,
+		AlignOffset: 8,
+		Offset:      -2,
+		Width:       m.skillPopupWidth(),
+		Padding:     skillPopupPadding,
+		Radius:      skillPopupRadius,
+		// The panel is the text area's suggestion list: the press on the card is
+		// the user moving the caret, not a dismissal. It closes on Escape and
+		// when the text area loses the keyboard (mentions does the same).
+		NoDismiss:        true,
+		KeepOpenOnAnchor: true,
+		Instant:          true,
+	}
+	vui.Popover(card, &c.Open, spec, func() { m.skillPopupBody(c) })
+}
+
+// skillPopupWidth is the Web UI's #skill-pop width: min(600px, 100% - 16px)
+// of the composer card, which fills the composer column less its 20px sides.
+func (m *Model) skillPopupWidth() float32 {
+	card := m.mainColumnWidth() - 40
+	if card > contentMax {
+		card = contentMax
+	}
+	width := card - 16
+	if width > 600 {
+		width = 600
+	}
+	if width < 1 {
+		width = 1
+	}
+	return width
+}
+
+// skillPopupBody is the panel's content: the empty-state line, or the list.
+func (m *Model) skillPopupBody(c *app.Completion) {
+	if len(c.Items) == 0 {
+		msg := "没有匹配的技能或命令"
+		if c.Trigger == "$" {
+			msg = "没有匹配的技能"
+		}
+		vui.Text(msg).FontSize(12).Mono().Color(m.muted2()).Pad(10)
+		return
+	}
+	m.skillCompletionList(c)
+}
+
+// skillCompletionList lists the candidates in a panel that grows to its rows
+// and stops at 280px, scrolling inside.
+func (m *Model) skillCompletionList(c *app.Completion) {
+	list := &m.composer.completionList
+	list.NoTypeahead = true
+	m.revealSkillCompletion(list, c)
+	list.Select(c.Index)
+	area := vui.List(list, len(c.Items), func(row vui.ListRow) {
+		if row.Index < 0 || row.Index >= len(c.Items) {
+			return
+		}
+		row.Element.Children(func() { m.skillCompletionRow(row, c, c.Items[row.Index]) })
+	})
+	// The Web UI's #skill-pop is 280px tall at the most, its 4px padding and
+	// 1px border included.
+	area.MaxHeight(skillPopupHeight - 2*skillPopupPadding - 2)
+}
+
+const (
+	skillPopupHeight  = float32(280)
+	skillPopupPadding = float32(4)
+	skillPopupRadius  = float32(10)
+)
+
+// revealSkillCompletion scrolls as the Web UI's scrollIntoView({block:
+// 'nearest'}) does: to the selected row when the index moved, and back to the
+// top when the query changed or the popup just opened.
+func (m *Model) revealSkillCompletion(list *vui.ListState, c *app.Completion) {
+	s := &m.composer
+	if !s.completionOpen || c.Query != s.completionQuery {
+		s.completionOpen = true
+		s.completionQuery = c.Query
+		s.completionShown = c.Index
+		list.ScrollTo(0, vui.ListStart)
+		return
+	}
+	if c.Index != s.completionShown {
+		s.completionShown = c.Index
+		list.ScrollIntoView(c.Index)
+	}
+}
+
+// skillCompletionRow is one candidate: the name over its description on the
+// left, and the 命令/技能 badge on the right. The selected and hovered rows
+// share the Web UI's faint t.Hover fill.
+func (m *Model) skillCompletionRow(row vui.ListRow, c *app.Completion, item app.CompletionItem) {
+	t := vui.PageTheme()
+	rowBox := vui.Row().FillWidth().Items(vui.Center).Gap(10).PadSides(8, 10, 8, 10).Radius(8)
+	if row.Index == c.Index {
+		rowBox = rowBox.Background(t.Hover)
+	}
+	// A click on a row accepts it without taking the keyboard from the text
+	// area, as the Web UI's option buttons do.
+	rowBox = rowBox.HitWith(vui.ID(), item.Label, gfx.HitOptions{Role: gfx.RoleOption, SkipFocus: true})
+	rowBox = rowBox.Hover(vui.Look{}.Background(t.Hover))
+	if rowBox.Clicked() {
+		m.S.Completion.Index = row.Index
+		m.acceptCompletion()
+	}
+	rowBox.Children(func() {
+		vui.Column().Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			vui.Text(item.Label).FontSize(12).Mono().LineHeight(16).Color(t.Foreground)
+			if item.Desc != "" {
+				vui.Text(item.Desc).FontSize(11).Mono().LineHeight(15).Color(m.muted2()).Ellipsis()
+			}
+		})
+		if item.Kind == "" {
+			return
+		}
+		ink, edge := m.muted2(), t.Border
+		if item.Kind == "技能" {
+			ink, edge = t.Primary, t.Primary
+			edge.Alpha *= 0.26
+		}
+		vui.Text(item.Kind).FontSize(10).Mono().Color(ink).Radius(999).
+			PadSides(1, 6, 1, 6).Border(1, edge).Shrink(0)
 	})
 }
 

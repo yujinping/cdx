@@ -139,7 +139,7 @@ VERSION=$(git describe --tags --abbrev=0 | sed 's/^v//') ./desktop/package-dmg.s
 
 - 只绑定 `127.0.0.1`，启动时生成随机 token；token 换取 7 天有效的 HttpOnly Cookie，地址栏会被 302 清洗。
 - 所有 `/api/*` 需要认证；写操作校验同源 Origin、`Content-Type` 和 `X-Codex-Web: 1`，并校验 Host 防 DNS rebinding。
-- `/api/rpc` 只允许白名单方法；审批决定追加到 `~/.codex-web/audit.jsonl`。
+- `/api/rpc` 只允许白名单方法；审批决定追加到 `~/.config/cdx/states/audit.jsonl`。
 - 单用户、单 app-server 子进程；不建议两个标签页同时操作同一会话。
 
 完整防护与 dsh-auth 子路径部署见 [安全模型](docs/security.md)。

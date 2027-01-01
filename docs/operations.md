@@ -61,22 +61,22 @@ cdx status
 ./cdx run       # 前台运行，调试用，Ctrl+C 退出
 ```
 
-`cdx start` 会把自己 fork 成后台进程，日志写到 `~/.codex-web/cdx.log`，等端口就绪后再打开浏览器。
-运行状态都在 `~/.codex-web/`：
+`cdx start` 会把自己 fork 成后台进程，日志写到 `<配置目录>/states/cdx.log`（默认 `~/.config/cdx/states/cdx.log`），等端口就绪后再打开浏览器。
+运行状态都在 `<配置目录>/states/`（默认 `~/.config/cdx/states/`）：
 
 | 文件 | 作用 |
 | --- | --- |
 | `cdx.pid` | 当前服务进程号，`stop`/`status` 靠它判断 |
 | `cdx.port` | 实际监听端口（5299 被占用时会自动往后试） |
 | `cdx.exe` | 启动它的二进制路径，防止误停别的进程 |
-| `cdx.log` | 服务日志，启动失败先看这里：`tail -n 50 ~/.codex-web/cdx.log` |
+| `cdx.log` | 服务日志，启动失败先看这里：`tail -n 50 ~/.config/cdx/states/cdx.log` |
 | `token` | 访问令牌，首次运行自动生成，之后一直复用 |
 | `session-id` | 会话 Cookie 密钥，重启后浏览器不掉线 |
 
-想换令牌就删掉 `~/.codex-web/token` 再 `./cdx restart`；旧链接随即失效。
+想换令牌就删掉 `~/.config/cdx/states/token` 再 `./cdx restart`；旧链接随即失效。
 
 从 0.5.2 Node 版迁移：如果旧的 Node 服务还在运行，先在旧目录执行 `./cdx.sh stop`；旧目录已删除的话，先确认 5299 端口没有被占用。
-状态目录、令牌、会话 Cookie 都沿用 `~/.codex-web`，已登录的浏览器不需要重新打开。
+旧版本遗留的 `~/.codex-web` 会在没有旧守护进程运行时自动迁到 `~/.config/cdx/states/`；令牌和会话 Cookie 保持不变，已登录的浏览器不需要重新打开。旧守护进程仍存活时先复用旧目录，停止后再迁。
 
 启动后浏览器会自动打开；网址形如：
 
@@ -107,11 +107,11 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 ## 数据放在哪
 
 - 会话：`~/.codex/`（Codex 自己的会话库，和 CLI 共用）
-- 工作区列表：`~/.codex-web/workspaces.json`（含手动添加的目录和隐藏列表，原子写入）
-- 审批审计：`~/.codex-web/audit.jsonl`
-- 上传图片：`~/.codex-web/uploads/`
+- 工作区列表：`~/.config/cdx/workspaces.json`（含手动添加的目录和隐藏列表，原子写入）
+- 审批审计：`~/.config/cdx/states/audit.jsonl`
+- 上传图片：`~/.config/cdx/states/uploads/`
 
-想重来就删掉 `~/.codex-web/`，下次启动会重新生成。
+想重来就删掉 `~/.config/cdx/states/`，下次启动会重新生成；配置根里的 `settings.json` 等用户配置不会被删。
 
 ## 环境变量
 
@@ -119,7 +119,7 @@ http://127.0.0.1:5299/?token=xxxxxxxx
 | --- | --- |
 | `CDX_PORT` / `PORT` | 起始端口，默认 5299，占用时自动往后试 |
 | `CDX_BIND` / `CODEX_WEB_HOST` | 绑定地址，默认 `127.0.0.1`（不建议改） |
-| `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` | 状态目录，默认 `~/.codex-web` |
+| `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` | 状态目录，默认 `<配置目录>/states`（通常 `~/.config/cdx/states`） |
 | `CODEX_WEB_TOKEN` | 固定访问令牌（默认随机生成并复用） |
 | `CDX_NO_OPEN=1` / `CODEX_WEB_NO_OPEN=1` | 不自动打开浏览器 |
 | `CODEX_BIN` | `codex` 可执行文件路径 |

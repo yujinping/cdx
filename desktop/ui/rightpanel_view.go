@@ -179,7 +179,7 @@ func (m *Model) fileTreeView() {
 		m.panel.focusTreePath = ""
 	}
 
-	vui.Column().FillWidth().FillHeight().Children(func() {
+	vui.Column().FillWidth().FillHeight().Background(t.Card).Children(func() {
 		if files.Error != "" {
 			vui.Row().Pad(12).Gap(6).Children(func() {
 				vui.Text(files.Error).Small().Color(t.Danger)
@@ -225,7 +225,7 @@ func (m *Model) fileTreeView() {
 			if r.Loading {
 				vui.Text("加载中…").Small().Muted()
 			}
-		}).Label("文件树").Grow(1).PadLeft(fileTreeRowInset).PadRight(scrollbarGutter).AlwaysScrollbars()
+		}).Label("文件树").Grow(1).PadLeft(fileTreeRowInset).PadRight(scrollbarGutter).AlwaysScrollbars().Background(t.Card)
 
 		if idx, ok := tree.Toggled(); ok && idx >= 0 && idx < len(rows) {
 			r := rows[idx]

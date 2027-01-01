@@ -17,8 +17,9 @@ import (
 	"time"
 )
 
-// Store owns everything the server persists under ~/.codex-web (or
-// CODEX_WEB_STATE_DIR), plus the read-only filesystem helpers.
+// Store owns everything the server persists under its state directory
+// (<configDir>/states by default, or CDX_STATE_DIR / CODEX_WEB_STATE_DIR),
+// plus the read-only filesystem helpers.
 type Store struct {
 	StateDir  string
 	ConfigDir string

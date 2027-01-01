@@ -387,8 +387,11 @@ const md2xPaletteSample = `<!doctype html><html lang="zh-CN" data-theme="dark" d
 
 const wantMd2xFrameStyle = `<style data-cdx-frame>html{overflow-y:hidden}</style>`
 
-func md2xHTMLWithFrameStyle(html string) string {
-	return strings.Replace(html, "</head>", wantMd2xFrameStyle+"</head>", 1)
+// md2xHTMLWithInjectedStyles 是 cdx 装配后的完整输出：frame 样式在前，画布样式在后，
+// 都在 </head> 之前。
+func md2xHTMLWithInjectedStyles(html string) string {
+	injected := wantMd2xFrameStyle + string(kernel.Md2xCanvasCSS)
+	return strings.Replace(html, "</head>", injected+"</head>", 1)
 }
 
 // md2xResultScriptMeta 同 md2xResultScript，但可指定 --meta 里的 version。
@@ -440,8 +443,8 @@ func TestMd2xPreviewPassesPaletteVars(t *testing.T) {
 	}
 }
 
-// 亮色也带 dark.*：iframe 不重渲染就切暗色时，暗块必须已经就位；除 frame 样式外原样返回。
-func TestMd2xPreviewLightKeepsVarsAndOnlyAddsFrameStyle(t *testing.T) {
+// 亮色也带 dark.*：iframe 不重渲染就切暗色时，暗块必须已经就位；除 frame 与画布样式外原样返回。
+func TestMd2xPreviewLightKeepsVarsAndAddsInjectedStyles(t *testing.T) {
 	_, ts, cwd := newServer(t)
 	doc := writeDoc(t, cwd, "a.md", "# a")
 	argsFile := filepath.Join(t.TempDir(), "args")
@@ -455,7 +458,7 @@ func TestMd2xPreviewLightKeepsVarsAndOnlyAddsFrameStyle(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status = %d body=%s", res.StatusCode, body)
 	}
-	if got, want := string(body), md2xHTMLWithFrameStyle(out)+"\n"; got != want {
+	if got, want := string(body), md2xHTMLWithInjectedStyles(out)+"\n"; got != want {
 		t.Fatalf("亮色响应被改动\n got: %q\nwant: %q", got, want)
 	}
 	raw, err := os.ReadFile(argsFile)
@@ -515,7 +518,7 @@ func TestMd2xPreviewInjectsCdxDarkPalette(t *testing.T) {
 	}
 }
 
-func TestMd2xPreviewLightOnlyAddsFrameStyle(t *testing.T) {
+func TestMd2xPreviewLightAddsInjectedStyles(t *testing.T) {
 	_, ts, cwd := newServer(t)
 	doc := writeDoc(t, cwd, "a.md", "# a")
 	out := strings.Replace(md2xPaletteSample, `data-theme="dark"`, `data-theme="light"`, 1)
@@ -527,7 +530,7 @@ func TestMd2xPreviewLightOnlyAddsFrameStyle(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("status = %d body=%s", res.StatusCode, body)
 	}
-	if got, want := string(body), md2xHTMLWithFrameStyle(out)+"\n"; got != want {
+	if got, want := string(body), md2xHTMLWithInjectedStyles(out)+"\n"; got != want {
 		t.Fatalf("亮色响应被改动\n got: %q\nwant: %q", got, want)
 	}
 }
@@ -553,6 +556,89 @@ func TestInjectMd2xFrameCSS(t *testing.T) {
 		if got := kernel.InjectMd2xFrameCSS(input); !bytes.Equal(got, input) {
 			t.Fatalf("缺失完整 head 时应原样返回，got %q", got)
 		}
+	}
+}
+
+func TestInjectMd2xCanvasCSS(t *testing.T) {
+	got := string(kernel.InjectMd2xCanvasCSS([]byte(md2xPaletteSample)))
+	if n := strings.Count(got, "data-cdx-canvas"); n != 1 {
+		t.Fatalf("画布样式注入 %d 次，want 1", n)
+	}
+	own, canvas, head := strings.Index(got, "md2x-own"), strings.Index(got, "data-cdx-canvas"), strings.Index(got, "</head>")
+	if !(own >= 0 && canvas > own && canvas < head) {
+		t.Fatalf("画布注入位置不对：md2x 自带样式 %d / canvas %d / </head> %d", own, canvas, head)
+	}
+	if restored := strings.Replace(got, string(kernel.Md2xCanvasCSS), "", 1); restored != md2xPaletteSample {
+		t.Fatalf("除画布样式外还改动了输出\n got: %q\nwant: %q", restored, md2xPaletteSample)
+	}
+	if again := kernel.InjectMd2xCanvasCSS([]byte(got)); string(again) != got {
+		t.Fatalf("重复注入不幂等\n got: %q\nwant: %q", again, got)
+	}
+	for _, input := range [][]byte{
+		nil,
+		[]byte(`<html><body>x</body></html>`),
+		[]byte(`<html><head><style>md2x-own</style><body>x</body></html>`),
+	} {
+		if got := kernel.InjectMd2xCanvasCSS(input); !bytes.Equal(got, input) {
+			t.Fatalf("缺失完整 head 时应原样返回，got %q", got)
+		}
+	}
+}
+
+func TestMd2xCanvasCSSPaintsPanelForBothThemes(t *testing.T) {
+	css := string(kernel.Md2xCanvasCSS)
+	for _, want := range []string{
+		"html,body{background:" + kernel.Md2xCanvasLight + "}",
+		`html[data-theme="dark"],html[data-theme="dark"] body{background:` + kernel.Md2xCanvasDark + "}",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("画布样式缺少 %q：%s", want, css)
+		}
+	}
+}
+
+func TestMd2xCanvasMatchesCdxTheme(t *testing.T) {
+	css, err := os.ReadFile(filepath.Join("..", "..", "public", "style.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(css)
+	for _, value := range []string{kernel.Md2xCanvasDark, kernel.Md2xCanvasLight} {
+		if !strings.Contains(s, "--panel: "+value+";") {
+			t.Fatalf("画布颜色 %s 不是 style.css 的 --panel（token 漂移）", value)
+		}
+	}
+}
+
+func TestMd2xPreviewInjectsCanvasInBothThemes(t *testing.T) {
+	for _, theme := range []string{"light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			_, ts, cwd := newServer(t)
+			doc := writeDoc(t, cwd, "a.md", "# a")
+			out := md2xPaletteSample
+			if theme == "light" {
+				out = strings.Replace(md2xPaletteSample, `data-theme="dark"`, `data-theme="light"`, 1)
+			}
+			t.Setenv("MD2X_BIN", fakeMd2x(t, md2xResultScriptMeta("1.8.12", out)))
+
+			res := request(t, ts, "GET", previewURL(cwd, doc, theme), nil, nil)
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if res.StatusCode != 200 {
+				t.Fatalf("status = %d body=%s", res.StatusCode, body)
+			}
+			s := string(body)
+			if n := strings.Count(s, "data-cdx-canvas"); n != 1 {
+				t.Fatalf("画布样式注入 %d 次，want 1\n%s", n, s)
+			}
+			frame, canvas, head := strings.Index(s, "data-cdx-frame"), strings.Index(s, "data-cdx-canvas"), strings.Index(s, "</head>")
+			if !(frame >= 0 && canvas > frame && canvas < head) {
+				t.Fatalf("注入位置不对：frame %d / canvas %d / </head> %d", frame, canvas, head)
+			}
+			if got, want := s, md2xHTMLWithInjectedStyles(out)+"\n"; got != want {
+				t.Fatalf("响应与预期不一致\n got: %q\nwant: %q", got, want)
+			}
+		})
 	}
 }
 

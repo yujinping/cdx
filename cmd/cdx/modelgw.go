@@ -50,8 +50,8 @@ func modelgwCommand(args []string) error {
 // gatewayConfigLocation resolves the model gateway config file, migrating any
 // legacy copy first so the CLI and the daemon read the same file.
 func gatewayConfigLocation() (string, string) {
-	dir := configDir()
-	legacy, _ := kernel.MigrateConfigFiles(statePaths().dir, dir)
+	dir, legacy, warnings := migrateConfigFiles()
+	printWarnings(warnings)
 	if old := legacy[kernel.GatewayConfigFileName]; old != "" {
 		return dir, old
 	}

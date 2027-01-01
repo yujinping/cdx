@@ -7,6 +7,7 @@ import (
 	vui "github.com/vivaui/viva/ui"
 
 	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/platform"
 )
 
 // page is the root of the Viva page. Viva runs it on every frame: it declares
@@ -38,8 +39,9 @@ func (m *Model) page() {
 		m.S.ExportRequested = false
 		m.exportThreadMarkdown(m.S.CurrentID)
 	}
+	platform.SetWindowBackground(mdColorHex(vui.PageTheme().Background))
 
-	vui.Row().Fill().Children(func() {
+	vui.Row().Fill().Background(vui.PageTheme().Background).Children(func() {
 		m.sidebarView()
 		vui.Column().FillHeight().Grow(1).Children(func() {
 			m.topBarView()

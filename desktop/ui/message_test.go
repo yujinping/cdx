@@ -2,9 +2,11 @@ package ui
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
+	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 
 	"github.com/yujinping/cdx/desktop/app"
@@ -284,15 +286,15 @@ func TestActivitySummaryAndLiveText(t *testing.T) {
 		{Type: "fileChange", Status: "completed", Changes: []app.FileChange{{Path: "a.go"}, {Path: "b.go"}}},
 		{Type: "mcpToolCall", Status: "completed", Tool: "read", Success: &ok},
 	}
-	summary, running, failed := activitySummary(items)
+	running, failed, total := activitySummary(items)
 	if running {
 		t.Fatal("finished items must not be reported as running")
 	}
 	if failed != 1 {
 		t.Fatalf("failed = %d, want 1", failed)
 	}
-	if !strings.Contains(summary, "过程 · 思考 1 · 命令 1 · 文件 2 · 工具 1 · 用时 2s") {
-		t.Fatalf("summary = %q", summary)
+	if total != 2000 {
+		t.Fatalf("total = %d, want 2000", total)
 	}
 
 	cmd := &app.Item{Type: "commandExecution", Command: []string{"go", "test"}}
@@ -305,6 +307,104 @@ func TestActivitySummaryAndLiveText(t *testing.T) {
 	if got := activityLiveText(false, cmd, 5000, true); got != "" {
 		t.Fatalf("stopped live text = %q", got)
 	}
+}
+
+// activityWorkText is the fold header's one line: how long the group worked,
+// never what it worked on.
+func TestActivityWorkText(t *testing.T) {
+	cases := []struct {
+		name    string
+		running bool
+		ms      int64
+		want    string
+	}{
+		{"seconds", false, 40000, "工作了 40 秒"},
+		{"minutes", false, 125000, "工作了 2 分 5 秒"},
+		{"whole minutes", false, 120000, "工作了 2 分"},
+		{"hours", false, 4800000, "工作了 1 小时 20 分"},
+		{"unknown duration", false, 0, "完成了工作"},
+		{"under one second", false, 600, "完成了工作"},
+		{"running", true, 12000, "正在工作 12 秒"},
+		{"running under one second", true, 600, "正在工作"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := activityWorkText(tc.running, tc.ms); got != tc.want {
+				t.Fatalf("activityWorkText(%v, %d) = %q, want %q", tc.running, tc.ms, got, tc.want)
+			}
+		})
+	}
+}
+
+// The fold header is a borderless line of working time: no counts, no
+// 展开/收起 wording, no active step name and no dashed box around it.
+func TestProcessFoldHeaderSummary(t *testing.T) {
+	dur := int64(40000)
+	cur := &app.Conversation{ThreadID: "t1", Turns: []app.Turn{{
+		ID: "turn1",
+		Items: []app.Item{
+			{ID: "r1", Type: "reasoning", ContentText: "先想一想"},
+			{ID: "c1", Type: "commandExecution", Status: "completed", Command: []string{"go", "test"}, DurationMs: &dur},
+			{ID: "a1", Type: "agentMessage", Text: "完成"},
+		},
+	}}}
+	_, _, d := newChatModel(t, cur)
+	snap := d.Snapshot()
+	if !hasText(snap, "工作了 40 秒") {
+		t.Fatalf("fold header summary = %v", labelValues(snap))
+	}
+	for _, gone := range []string{"过程 ·", "展开", "收起", "运行测试"} {
+		if hasTextContaining(snap, gone) {
+			t.Fatalf("fold header still shows %q: %v", gone, labelValues(snap))
+		}
+	}
+	hit, ok := hitByLabel(snap, "展开过程")
+	if !ok {
+		t.Fatal("missing the process fold toggle")
+	}
+	// The line starts at the message column's left edge, not centred in the
+	// fold button the way an ordinary button caption sits.
+	summary, ok := paintedLabelContaining(snap, "工作了 40 秒")
+	if !ok {
+		t.Fatal("missing the working-time label")
+	}
+	if inset := summary.Bounds.X - hit.Bounds.X; inset < 0 || inset > 40 {
+		t.Fatalf("working-time label inset = %.1f, want it left-aligned in the fold row", inset)
+	}
+	// No card or box may sit behind the header line (the page background and
+	// the small activity dot are not boxes of the header).
+	for _, p := range snap.Primitives {
+		if p.Kind != vapp.RectanglePrimitive || p.Bounds.Width < hit.Bounds.Width/2 {
+			continue
+		}
+		if p.Bounds.Y >= hit.Bounds.Y-1 && p.Bounds.Y+p.Bounds.Height <= hit.Bounds.Y+hit.Bounds.Height+1 {
+			t.Fatalf("fold header painted a box behind its summary: %+v", p)
+		}
+	}
+	if strings.Contains(groupViewSource(t), ".Dashed()") {
+		t.Fatal("fold header must not paint a dashed border")
+	}
+}
+
+// groupViewSource is the body of groupView in message.go, for the guard that
+// keeps the fold header borderless.
+func groupViewSource(t *testing.T) string {
+	t.Helper()
+	src, err := os.ReadFile("message.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	start := strings.Index(s, "func (m *Model) groupView(")
+	if start < 0 {
+		t.Fatal("groupView not found in message.go")
+	}
+	rest := s[start:]
+	end := strings.Index(rest, "\n}\n")
+	if end < 0 {
+		t.Fatal("groupView has no end")
+	}
+	return rest[:end+2]
 }
 
 func TestFileRefAt(t *testing.T) {

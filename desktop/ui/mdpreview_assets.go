@@ -166,6 +166,10 @@ func rewriteMDNode(n *html.Node, assets *mdDocAssets) {
 	}
 	if n.Type == html.ElementNode && n.DataAtom == atom.Body {
 		appendMDAnchorScript(n)
+		appendMDScrollScript(n)
+	}
+	if n.Type == html.ElementNode && n.DataAtom == atom.Head {
+		appendMDEmbedScrollGuard(n)
 	}
 }
 
@@ -286,4 +290,23 @@ func appendMDAnchorScript(body *html.Node) {
 	script := &html.Node{Type: html.ElementNode, Data: "script", DataAtom: atom.Script}
 	script.AppendChild(&html.Node{Type: html.TextNode, Data: strings.TrimSuffix(strings.TrimPrefix(mdAnchorScript, "<script>"), "</script>")})
 	body.AppendChild(script)
+}
+
+func appendMDScrollScript(body *html.Node) {
+	script := &html.Node{Type: html.ElementNode, Data: "script", DataAtom: atom.Script}
+	script.AppendChild(&html.Node{Type: html.TextNode, Data: strings.TrimSuffix(strings.TrimPrefix(mdScrollScript, "<script>"), "</script>")})
+	body.AppendChild(script)
+}
+
+const mdEmbedScrollGuard = "html,body{overflow:hidden!important;scrollbar-width:none!important}" +
+	"html::-webkit-scrollbar,body::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}"
+
+func appendMDEmbedScrollGuard(head *html.Node) {
+	style := &html.Node{
+		Type: html.ElementNode,
+		Data: "style",
+		Attr: []html.Attribute{{Key: "data-cdx-embed-scroll"}},
+	}
+	style.AppendChild(&html.Node{Type: html.TextNode, Data: mdEmbedScrollGuard})
+	head.AppendChild(style)
 }

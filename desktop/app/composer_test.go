@@ -908,6 +908,32 @@ func TestSkillAndFileCompletion(t *testing.T) {
 	}
 }
 
+// 句中无匹配的 / 或 $ mention 直接收起；开头的无匹配仍保留空态弹层。
+func TestSkillCompletionDropsMidSentenceWithoutMatches(t *testing.T) {
+	s, _ := testState()
+	s.WorkDir = "/work"
+	s.Skills = []api.Skill{{Name: "review", ShortDescription: "代码审查", Path: "/s/review"}}
+	for _, text := range []string{"foo /zzz", "foo $zzz"} {
+		s.SetDraft(text)
+		if s.UpdateSkillCompletion(len(text)) {
+			t.Fatalf("%q 不应打开展开补全", text)
+		}
+		if c := s.Completion; c.Open || c.Kind != "" || len(c.Items) != 0 {
+			t.Fatalf("%q completion = %+v, want cleared", text, c)
+		}
+	}
+	s.SetDraft("/zzz")
+	if !s.UpdateSkillCompletion(len("/zzz")) {
+		t.Fatal("/zzz at start should keep the empty-state popup")
+	}
+	if c := s.Completion; !c.Open || c.Kind != "skill" || !c.AtStart || len(c.Items) != 0 {
+		t.Fatalf("/zzz completion = %+v", c)
+	}
+	if s.Completion.Index != 0 {
+		t.Fatalf("empty-state index = %d, want 0", s.Completion.Index)
+	}
+}
+
 func TestLoadFileCompletionsAndSkillsCache(t *testing.T) {
 	b := &fakeBackend{}
 	s := newTestState(t, b)

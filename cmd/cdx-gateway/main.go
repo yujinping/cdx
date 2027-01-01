@@ -23,7 +23,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/yujinping/cdx/internal/cdxpath"
 )
 
 func main() {
@@ -31,47 +34,34 @@ func main() {
 	if listen == "" {
 		listen = "127.0.0.1:5298"
 	}
-	stateDir := os.Getenv("CDX_GW_STATE_DIR")
-	if stateDir == "" {
-		home, _ := os.UserHomeDir()
-		stateDir = filepath.Join(home, ".codex-web")
+	stateDirs := gatewayStateDirs()
+	tokenFile := filepath.Join(stateDirs[0], "token")
+
+	var stateMu sync.Mutex
+	var cachedPort, cachedToken string
+	var stateAt time.Time
+	currentState := func() (string, string) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		if time.Since(stateAt) < 2*time.Second && !stateAt.IsZero() {
+			return cachedPort, cachedToken
+		}
+		cachedPort, cachedToken, _ = readStateSnapshot(stateDirs)
+		stateAt = time.Now()
+		return cachedPort, cachedToken
 	}
-
-	portFile := filepath.Join(stateDir, "cdx.port")
-	tokenFile := filepath.Join(stateDir, "token")
-
-	var cachedHost string
-	var hostAt time.Time
 	upstreamHost := func() string {
-		if time.Since(hostAt) < 2*time.Second {
-			return cachedHost
-		}
 		port := "5299"
-		if b, err := os.ReadFile(portFile); err == nil {
-			if v := strings.TrimSpace(string(b)); v != "" {
-				port = v
-			}
+		if v, _ := currentState(); v != "" {
+			port = v
 		}
-		cachedHost = net.JoinHostPort("127.0.0.1", port)
-		hostAt = time.Now()
-		return cachedHost
+		return net.JoinHostPort("127.0.0.1", port)
 	}
 
 	// cdx 重启会换 token；缓存 2 秒，既能跟上重启，又不用每个请求读盘。
-	var cachedToken string
-	var tokenAt time.Time
 	readToken := func() string {
-		if time.Since(tokenAt) < 2*time.Second {
-			return cachedToken
-		}
-		b, err := os.ReadFile(tokenFile)
-		if err != nil {
-			cachedToken = ""
-		} else {
-			cachedToken = strings.TrimSpace(string(b))
-		}
-		tokenAt = time.Now()
-		return cachedToken
+		_, token := currentState()
+		return token
 	}
 
 	proxy := newProxy(upstreamHost, readToken)
@@ -83,8 +73,45 @@ func main() {
 	}
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("cdx-gateway 上游 cdx 端口：%s（token 文件 %s）", upstreamHost(), tokenFile)
-	log.Printf("cdx-gateway 监听 %s（state=%s）", listen, stateDir)
+	log.Printf("cdx-gateway 监听 %s（state=%s）", listen, strings.Join(stateDirs, " ⇢ "))
 	log.Fatal(srv.Serve(ln))
+}
+
+// gatewayStateDirs returns the directories that may hold cdx's port and token.
+// CDX_GW_STATE_DIR is the explicit gateway override; otherwise the new states
+// directory is preferred, with the legacy .codex-web directory as a fallback
+// while an old daemon is still running.
+func gatewayStateDirs() []string {
+	if dir := strings.TrimSpace(os.Getenv("CDX_GW_STATE_DIR")); dir != "" {
+		return []string{dir}
+	}
+	home, _ := os.UserHomeDir()
+	dirs := cdxpath.Resolve(os.Getenv, home)
+	out := []string{dirs.StateDir}
+	if !dirs.ExplicitState && dirs.LegacyStateDir != "" && dirs.LegacyStateDir != dirs.StateDir {
+		out = append(out, dirs.LegacyStateDir)
+	}
+	return out
+}
+
+func readStateSnapshot(dirs []string) (port, token, tokenFile string) {
+	for _, dir := range dirs {
+		portRaw, portErr := os.ReadFile(filepath.Join(dir, "cdx.port"))
+		tokenRaw, tokenErr := os.ReadFile(filepath.Join(dir, "token"))
+		if portErr != nil || tokenErr != nil {
+			continue
+		}
+		port = strings.TrimSpace(string(portRaw))
+		token = strings.TrimSpace(string(tokenRaw))
+		if port != "" && token != "" {
+			return port, token, filepath.Join(dir, "token")
+		}
+	}
+	fallback := ""
+	if len(dirs) > 0 {
+		fallback = filepath.Join(dirs[0], "token")
+	}
+	return "", "", fallback
 }
 
 // newHandler 在 token 不可读时直接 502：此时注入空 token 只会让 cdx 返回 401，

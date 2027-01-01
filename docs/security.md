@@ -25,7 +25,7 @@ cdx 只把服务端机器上当前探测到的应用条目交给浏览器，`/ap
 dsh-auth user instance add yujinping codex \
   -name Codex -port 5299 \
   -dsh-home /var/lib/codex \
-  -token-log /var/lib/codex/.codex-web/dsh-token.log
+  -token-log /var/lib/codex/.config/cdx/states/dsh-token.log
 systemctl restart dsh-auth
 ```
 
@@ -33,7 +33,7 @@ Codex 侧需要两个环境变量（systemd 或启动脚本）：
 
 ```ini
 Environment=CDX_REQUIRE_AUTH=1
-Environment=CDX_DSH_TOKEN_LOG=/var/lib/codex/.codex-web/dsh-token.log
+Environment=CDX_DSH_TOKEN_LOG=/var/lib/codex/.config/cdx/states/dsh-token.log
 ```
 
 `CDX_REQUIRE_AUTH=1` 让未登录的页面导航返回 401，dsh-auth 会用实例的启动令牌 302 到 `?token=…`；Codex 换取自己的 HttpOnly Cookie 后用相对地址 `./` 回跳，路径前缀不会丢。之后浏览器同时持有 dsh-auth 的 `dsh_portal_session` 和 Codex 的 `codex_web_session`，SSE 与审批都正常。

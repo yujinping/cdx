@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="title desc">
   <title id="title">CDX 工作方式</title>
-  <desc id="desc">浏览器通过 HTTP 与 SSE 连接本机 cdx，cdx 通过 JSONL stdio 连接 codex app-server，app-server 再访问模型；会话与状态分别存放在 ~/.codex 和 ~/.codex-web。</desc>
+  <desc id="desc">浏览器通过 HTTP 与 SSE 连接本机 cdx，cdx 通过 JSONL stdio 连接 codex app-server，app-server 再访问模型；会话与状态分别存放在 ~/.codex 和 ~/.config/cdx/states。</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1220"/>
@@ -80,7 +80,7 @@
   <!-- storage -->
   <path class="dash" d="M460 278V356"/>
   <rect class="node" x="340" y="356" width="240" height="82" rx="14"/>
-  <text class="mono" x="362" y="384" font-size="13">~/.codex-web</text>
+  <text class="mono" x="362" y="384" font-size="13">~/.config/cdx/states</text>
   <text class="m" x="362" y="407" font-size="12">状态 · 令牌 · 审计 · 上传</text>
   <text class="m" x="362" y="425" font-size="11">可删除后重新生成</text>
 

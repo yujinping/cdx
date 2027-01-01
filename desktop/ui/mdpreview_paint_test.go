@@ -120,7 +120,7 @@ func TestMDWrapperFirstDocumentUsesHostPanelBackground(t *testing.T) {
 	var wrapper vapp.WebResponse
 	m.mdSchemeServe(vapp.WebRequest{Path: "/index.html"}, func(r vapp.WebResponse) { wrapper = r })
 	page := string(wrapper.Data)
-	if wrapper.Status != 200 || !strings.Contains(page, "background:"+want) {
+	if wrapper.Status != 200 || !strings.Contains(page, "--md-bg:"+want) || !strings.Contains(page, "background:var(--md-bg)") {
 		t.Fatalf("wrapper first response does not use %s: status=%d page=%s", want, wrapper.Status, page)
 	}
 	if strings.Contains(page, "background:__MD_WRAPPER_BG__") {

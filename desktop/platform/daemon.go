@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yujinping/cdx/api"
+	"github.com/yujinping/cdx/internal/cdxpath"
 )
 
 // Deps are the side-effecting dependencies of Run, so tests never touch a
@@ -115,21 +116,23 @@ func isExecutable(path string) bool {
 	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
 }
 
-// resolveStateDir matches cmd/cdx: CDX_STATE_DIR, then CODEX_WEB_STATE_DIR,
-// then ~/.codex-web.
-func resolveStateDir(getenv func(string) string, home func() (string, error)) (string, error) {
-	dir := strings.TrimSpace(getenv("CDX_STATE_DIR"))
-	if dir == "" {
-		dir = strings.TrimSpace(getenv("CODEX_WEB_STATE_DIR"))
-	}
-	if dir != "" {
-		return dir, nil
-	}
+// resolveStateDirs matches cmd/cdx: explicit state overrides win, otherwise
+// state lives under <configDir>/states with the legacy ~/.codex-web directory
+// available as a read fallback for an old running daemon.
+func resolveStateDirs(getenv func(string) string, home func() (string, error)) (cdxpath.Dirs, error) {
 	h, err := home()
+	if err != nil {
+		return cdxpath.Dirs{}, err
+	}
+	return cdxpath.Resolve(getenv, h), nil
+}
+
+func resolveStateDir(getenv func(string) string, home func() (string, error)) (string, error) {
+	dirs, err := resolveStateDirs(getenv, home)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(h, ".codex-web"), nil
+	return dirs.StateDir, nil
 }
 
 // cdxFallbackPaths are common install locations tried after PATH, because a
@@ -290,6 +293,40 @@ func waitHealthy(ctx context.Context, client *http.Client, origin, token string,
 	}
 }
 
+func stateDirCandidates(dirs cdxpath.Dirs) []string {
+	out := []string{dirs.StateDir}
+	if !dirs.ExplicitState && dirs.LegacyStateDir != "" && dirs.LegacyStateDir != dirs.StateDir {
+		out = append(out, dirs.LegacyStateDir)
+	}
+	return out
+}
+
+func readReadyEndpoint(ctx context.Context, client *http.Client, dirs cdxpath.Dirs, timeout, poll time.Duration, sleep func(time.Duration)) (Endpoint, api.Health, error) {
+	var lastErr error
+	for _, dir := range stateDirCandidates(dirs) {
+		port, token, err := readPortToken(dir)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		origin := healthOrigin(port)
+		perCandidate := 800 * time.Millisecond
+		if timeout > 0 && timeout < perCandidate {
+			perCandidate = timeout
+		}
+		health, err := waitHealthy(ctx, client, origin, token, perCandidate, poll, sleep)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return Endpoint{Base: origin, Token: token, Port: port}, health, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("找不到 CDX 状态目录")
+	}
+	return Endpoint{}, api.Health{}, lastErr
+}
+
 // requiredCapabilities 是这个桌面构建依赖的守护进程接口能力。/api/health
 // 没列出它们，说明端口上跑着升级前留下的旧进程：`cdx start` 会直接复用它。
 var requiredCapabilities = []string{api.CapabilityFileSave}
@@ -384,7 +421,7 @@ func withoutLifetimeEnv(env []string) []string {
 // Run resolves the state dir and cdx, ensures the service is up, and returns
 // the endpoint and ownership channels tied to the services this launch created.
 func Run(deps Deps) (Endpoint, *ServiceLease, error) {
-	stateDir, err := resolveStateDir(deps.Getenv, deps.Home)
+	stateDirs, err := resolveStateDirs(deps.Getenv, deps.Home)
 	if err != nil {
 		return Endpoint{}, nil, fmt.Errorf("解析状态目录失败: %w", err)
 	}
@@ -418,12 +455,7 @@ func Run(deps Deps) (Endpoint, *ServiceLease, error) {
 	if err != nil {
 		return Endpoint{}, nil, err
 	}
-	port, token, err := readPortToken(stateDir)
-	if err != nil {
-		return Endpoint{}, nil, err
-	}
-	origin := healthOrigin(port)
-	health, err := waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
+	ep, health, err := readReadyEndpoint(context.Background(), deps.Client, stateDirs, deps.Timeout, deps.Poll, deps.Sleep)
 	if err != nil {
 		return Endpoint{}, nil, err
 	}
@@ -435,11 +467,7 @@ func Run(deps Deps) (Endpoint, *ServiceLease, error) {
 		if err != nil {
 			return Endpoint{}, nil, err
 		}
-		if port, token, err = readPortToken(stateDir); err != nil {
-			return Endpoint{}, nil, err
-		}
-		origin = healthOrigin(port)
-		health, err = waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
+		ep, health, err = readReadyEndpoint(context.Background(), deps.Client, stateDirs, deps.Timeout, deps.Poll, deps.Sleep)
 		if err != nil {
 			return Endpoint{}, nil, err
 		}
@@ -448,5 +476,5 @@ func Run(deps Deps) (Endpoint, *ServiceLease, error) {
 		}
 	}
 	ok = true
-	return Endpoint{Base: origin, Token: token, Port: port}, lease, nil
+	return ep, lease, nil
 }

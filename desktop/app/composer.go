@@ -287,6 +287,12 @@ func (s *State) UpdateSkillCompletion(caret int) bool {
 		index = prev.Index
 	}
 	items := SkillCompletionItems(query, trigger, atStart, s.Skills)
+	if len(items) == 0 && !atStart {
+		// A mention in the middle of a message that matches nothing (/usr, $HOME)
+		// closes the popup, as the Web UI does, so the keys stay with the text.
+		s.Completion = Completion{}
+		return false
+	}
 	s.Completion = Completion{
 		Open:    true,
 		Kind:    "skill",

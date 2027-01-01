@@ -171,10 +171,10 @@ ssh -L 5299:127.0.0.1:5299 <wsl用户>@<WSL_IP>
 - 代码仓库建议放在 WSL 的 ext4 里，例如 `~/code/my-project`。
   放在 `/mnt/c/Users/...` 也能用，但 `git status`、文件遍历会明显变慢。
 - 工作区选择器里可以直接输入 `/home/<user>/code/...`。
-- 状态目录：`~/.codex-web/`（WSL 内）。
+- 状态目录：`~/.config/cdx/states/`（WSL 内，旧 `~/.codex-web/` 会在停止旧守护进程后自动迁移）。
 - Codex 会话：`~/.codex/`（WSL 内，和 macOS 的不是同一份）。
 - 想在 Windows 资源管理器里备份：
-  `\\wsl$\Ubuntu\home\<user>\.codex-web`。
+  `\\wsl$\Ubuntu\home\<user>\.config\cdx\states`。
 
 ## 7. 常用操作
 
@@ -198,5 +198,5 @@ wsl.exe -d Ubuntu -u <user> -- bash -lc "cdx start"
 - 没有原生 `cdx.exe`；`cdx start/stop/status` 都要在 WSL 里执行。
 - 文件树的「用 Zed / VS Code 打开」依赖 WSL 里存在对应命令。
   只装了 Windows 版编辑器时可能打不开，可以先用「复制路径」。
-- 图片上传正常：浏览器把 Windows 文件上传到 WSL 里的 `~/.codex-web/uploads`。
+- 图片上传正常：浏览器把 Windows 文件上传到 WSL 里的 `~/.config/cdx/states/uploads`。
 - 只监听 loopback（方案 B 临时除外），局域网其他机器默认访问不到。

@@ -6,7 +6,7 @@ import (
 )
 
 func TestMDWrapperSandboxHasNoSameOrigin(t *testing.T) {
-	want := `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`
+	want := `next.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox')`
 	if !strings.Contains(mdWrapperHTML, want) {
 		t.Fatalf("wrapper iframe sandbox missing: %s", mdWrapperHTML)
 	}
@@ -119,20 +119,69 @@ func TestResolveMDLink(t *testing.T) {
 	}
 }
 
-// wrapper 与 Web 版同一套滚动模型：iframe 撑到文档高度、外层文档滚动，滚动条
-// 与 color-scheme 跟随主题（暗色下不再露出浅色滚动条），并支持重新挂载后的 repaint。
+// wrapper 与 Web 版同一套滚动模型：iframe 撑到文档高度，由 wrapper 自己滚动。macOS
+// 原生 overlay 滚动条不能主题化，因此不保留可滚动系统槽，避免露出浅色竖线。
 func TestMDWrapperScrollsLikeTheWebUIAndFollowsTheTheme(t *testing.T) {
 	for _, want := range []string{
 		"color-scheme:dark",
 		"document.documentElement.dataset.theme = m.theme",
 		"frame.style.height = h + 'px'",
-		"overflow-y:auto",
-		"::-webkit-scrollbar-thumb",
+		"#scroll{position:absolute;inset:0;overflow:hidden",
+		"function setScrollOffset(pixels)",
+		"frame.style.transform = 'translate3d(0,-' + scrollY + 'px,0)'",
+		"d.type === 'md2x:scroll'",
+		"d.type === 'md2x:scrollTo'",
 		"frame.style.height = '100%'",
 		"m.action === 'repaint'",
 	} {
 		if !strings.Contains(mdWrapperHTML, want) {
 			t.Errorf("wrapper missing %q", want)
 		}
+	}
+}
+
+func TestMDWrapperSwitchKeepsThemedLoadingInsteadOfBlankDocument(t *testing.T) {
+	for _, want := range []string{
+		`id="loading"`,
+		`class="spinner"`,
+		"正在加载预览…",
+		`data-loading="1"`,
+		"--md-bg:__MD_WRAPPER_BG__",
+		"background:var(--md-bg)",
+		"setProperty('--md-bg', color)",
+		"showLoading()",
+		"hideLoading()",
+		"function loadDoc(doc)",
+		"document.createElement('iframe')",
+		"next.setAttribute('scrolling', 'no')",
+		"frame.remove()",
+		"e.source !== frame.contentWindow",
+		"document.documentElement.dataset.loading = '0'",
+		"#scroll{position:absolute;inset:0;overflow:hidden",
+		"function setScrollOffset(pixels)",
+		"d.type === 'md2x:scroll'",
+	} {
+		if !strings.Contains(mdWrapperHTML, want) {
+			t.Errorf("wrapper missing loading contract %q", want)
+		}
+	}
+	if strings.Contains(mdWrapperHTML, "about:blank") {
+		t.Fatal("clearing a preview must not navigate the visible frame to the browser's white blank document")
+	}
+	clearAt := strings.Index(mdWrapperHTML, "if (m.action === 'clear')")
+	if clearAt < 0 {
+		t.Fatal("wrapper clear handler is missing")
+	}
+	clearTail := mdWrapperHTML[clearAt:]
+	clearEnd := strings.Index(clearTail, "return;")
+	if clearEnd < 0 {
+		t.Fatal("wrapper clear handler does not return")
+	}
+	clearBlock := clearTail[:clearEnd]
+	if !strings.Contains(clearBlock, "showLoading()") || strings.Contains(clearBlock, "frame.src") {
+		t.Fatalf("clear must show the themed loading surface without navigating the frame: %s", clearBlock)
+	}
+	if strings.Index(clearBlock, "showLoading()") > strings.Index(clearBlock, "removeFrame()") {
+		t.Fatal("clear must cover the old frame before removing it")
 	}
 }

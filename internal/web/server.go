@@ -2038,7 +2038,7 @@ func openBrowser(url string) {
 }
 
 // RandomToken returns 18 random bytes as hex (the same shape the old cdx.sh
-// stored in ~/.codex-web/token).
+// stored in the daemon's state-directory token file).
 func RandomToken() string {
 	b := make([]byte, 18)
 	if _, err := rand.Read(b); err != nil {

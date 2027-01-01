@@ -113,6 +113,37 @@ func InjectMd2xFrameCSS(html []byte) []byte {
 	return out
 }
 
+// Md2xCanvasDark / Md2xCanvasLight 是 md2x 文档画布用的 cdx --panel token 值
+// （public/style.css 的深色 :root 与浅色覆盖），测试会对照 style.css 防漂移。
+const (
+	Md2xCanvasDark  = "#33333b"
+	Md2xCanvasLight = "#ffffff"
+)
+
+// Md2xCanvasCSS 让 md2x 文档自带随 data-theme 翻转的不透明画布。md2x embed 模板的
+// html/body 是 transparent，原本靠 iframe 透明露出宿主面板；而 WebKit（WKWebView 与
+// Safari）在 iframe 的 used color-scheme 与系统外观不一致时会给 iframe 画不透明默认
+// 画布（系统浅色 → 白，深色 → #1e1e1e），盖住宿主面板，深色文档就变成白底浅字。
+// 文档自己画 --panel 的颜色后，任何组合下都不再依赖 iframe 透明。
+var Md2xCanvasCSS = []byte(`<style data-cdx-canvas>html,body{background:` + Md2xCanvasLight +
+	`}html[data-theme="dark"],html[data-theme="dark"] body{background:` + Md2xCanvasDark + `}</style>`)
+
+// InjectMd2xCanvasCSS 在 </head> 前插入画布样式；已有则原样返回，缺 </head> 也原样返回。
+func InjectMd2xCanvasCSS(html []byte) []byte {
+	if bytes.Contains(html, []byte("data-cdx-canvas")) {
+		return html
+	}
+	i := bytes.LastIndex(html, []byte("</head>"))
+	if i < 0 {
+		return html
+	}
+	out := make([]byte, 0, len(html)+len(Md2xCanvasCSS))
+	out = append(out, html[:i]...)
+	out = append(out, Md2xCanvasCSS...)
+	out = append(out, html[i:]...)
+	return out
+}
+
 // injectMd2xPalette 在 </head> 前插入 cdx 调色板；亮色与畸形输出原样返回。
 func InjectMd2xPalette(html []byte, theme string) []byte {
 	if theme != "dark" {
@@ -265,6 +296,7 @@ func (k *Kernel) Md2xPreview(ctx context.Context, store *Store, cwd, raw, theme 
 
 	html := append([]byte(nil), out.buf.Bytes()...)
 	html = InjectMd2xFrameCSS(html)
+	html = InjectMd2xCanvasCSS(html)
 	// 1.8.12 起 --var dark.* 已经写进 html[data-theme="dark"]，不用再注入；
 	// 更早的版本忽略未知 key，靠注入兜底。
 	if theme == "dark" && !Md2xSupportsPaletteVars(meta.Version) {
