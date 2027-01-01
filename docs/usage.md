@@ -150,7 +150,7 @@ cdx 把用户可编辑的配置和运行态分开：
 - **本机偏好**：主题、窗口尺寸位置、侧栏/右侧栏宽度与收起、通知开关、花费显示等存在 `<用户配置目录>/cdx-desktop/config.json`（macOS 为 `~/Library/Application Support/cdx-desktop/config.json`），可用 `CDX_DESKTOP_CONFIG` 覆盖；与浏览器端的 `localStorage` 互不影响
 - **系统通知**：「设置 → 常规」打开桌面通知后，窗口不在前台（未激活或已最小化）且回合完成时发系统通知；点击通知切到该会话并前置窗口
 - **Dock 徽标 / 窗口标题**：未读消息与待审批数量以 `●` / `●N` 显示（对应 Web 的标签页角标）
-- **退出与守护进程**：关闭窗口只退出桌面窗口，`cdx` 服务继续运行（与浏览器 / PWA 共用同一服务）；`Cmd+Q` 退出；`cdx stop` 后页面提示断线并自动重连
+- **退出与守护进程**：关闭窗口只退出桌面窗口，桌面进程与 `cdx` 服务继续运行；彻底退出桌面时，只停止这次桌面启动的 `cdx` 服务。此前已由命令行或其他程序启动的服务保持不变；`cdx stop` 后页面提示断线并自动重连
 - **命令查找**：`CDX_BIN` → 与可执行文件同目录的 `cdx` → `PATH` 里的 `cdx` → `/usr/local/bin/cdx`、`/opt/homebrew/bin/cdx`；传给 `cdx start` 的 `PATH` 会补上 `~/.local/bin`、`/usr/local/bin`、`/opt/homebrew/bin`、`~/go/bin`，子进程工作目录设为 `$HOME`
 - 环境变量 `CDX_STATE_DIR` / `CODEX_WEB_STATE_DIR` / `CDX_PORT` / `CDX_URL`（`http://127.0.0.1:<端口>/?token=…`）/ `CDX_BASE` + `CDX_TOKEN` 与 `cdx` 一致
 - 构建并安装：

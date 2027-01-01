@@ -112,11 +112,13 @@ func main() {
 func run(waker *platform.Waker) error {
 	deps := platform.DefaultDeps()
 	ep, ok := platform.FromEnv(deps.Getenv)
+	var lease *platform.ServiceLease
 	if !ok {
 		var err error
-		if ep, err = platform.Run(deps); err != nil {
+		if ep, lease, err = platform.Run(deps); err != nil {
 			return err
 		}
+		defer lease.Close()
 	}
 
 	var cfgPath string

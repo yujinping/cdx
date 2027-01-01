@@ -29,9 +29,11 @@ import (
 )
 
 const (
-	defaultPort  = 5299
-	maxPortTries = 12
-	logMaxBytes  = 5 << 20
+	defaultPort     = 5299
+	maxPortTries    = 12
+	logMaxBytes     = 5 << 20
+	lifetimeFDEnv   = "CDX_DESKTOP_LIFETIME_FD"
+	lifetimeChildFD = 3
 )
 
 type paths struct {
@@ -53,7 +55,7 @@ func main() {
 	cmd := os.Args[1]
 	switch cmd {
 	case "start":
-		if err := start(); err != nil {
+		if err := startCommand(); err != nil {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
 		}
@@ -63,11 +65,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "restart":
-		restart()
-		// Restart keeps the existing tab and URL valid; only `start` opens a
-		// browser window.
-		_ = os.Setenv("CDX_NO_OPEN", "1")
-		if err := start(); err != nil {
+		if err := restartCommand(); err != nil {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
 		}
@@ -77,7 +75,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "run":
-		if err := run(); err != nil {
+		if err := runCommand(); err != nil {
 			fmt.Fprintln(os.Stderr, "cdx: "+err.Error())
 			os.Exit(1)
 		}
@@ -147,7 +145,33 @@ func configDir() string {
 	return kernel.ResolveConfigDir(os.Getenv, home)
 }
 
-func start() error {
+func startCommand() error {
+	lifetime, err := takeInheritedLifetime()
+	if err != nil {
+		return err
+	}
+	if lifetime != nil {
+		defer lifetime.Close()
+	}
+	return startWithLifetime(lifetime)
+}
+
+func restartCommand() error {
+	lifetime, err := takeInheritedLifetime()
+	if err != nil {
+		return err
+	}
+	if lifetime != nil {
+		defer lifetime.Close()
+	}
+	restart()
+	// Restart keeps the existing tab and URL valid; only `start` opens a
+	// browser window.
+	_ = os.Setenv("CDX_NO_OPEN", "1")
+	return startWithLifetime(lifetime)
+}
+
+func startWithLifetime(lifetime *os.File) error {
 	p := statePaths()
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return fmt.Errorf("无法创建状态目录 %s: %w", p.dir, err)
@@ -186,7 +210,8 @@ func start() error {
 
 	cmd := exec.Command(self, "run")
 	cmd.Dir, _ = os.Getwd()
-	cmd.Env = append(os.Environ(),
+	cmd.Env = withoutLifetimeEnv(os.Environ())
+	cmd.Env = append(cmd.Env,
 		"CDX_DAEMON=1",
 		"CDX_NO_OPEN=1",
 		"CDX_STATE_DIR="+p.dir,
@@ -194,6 +219,10 @@ func start() error {
 		"CODEX_WEB_TOKEN="+token,
 		"CODEX_WEB_SESSION="+session,
 	)
+	if lifetime != nil {
+		cmd.ExtraFiles = []*os.File{lifetime}
+		cmd.Env = append(cmd.Env, lifetimeFDEnv+"="+strconv.Itoa(lifetimeChildFD))
+	}
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Stdin = nil
@@ -271,7 +300,18 @@ func status() error {
 	return nil
 }
 
-func run() error {
+func runCommand() error {
+	lifetime, err := takeInheritedLifetime()
+	if err != nil {
+		return err
+	}
+	if lifetime != nil {
+		defer lifetime.Close()
+	}
+	return runWithLifetime(lifetime)
+}
+
+func runWithLifetime(lifetime *os.File) error {
 	p := statePaths()
 	if err := os.MkdirAll(p.dir, 0o700); err != nil {
 		return err
@@ -313,6 +353,9 @@ func run() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if lifetime != nil {
+		go watchLifetime(lifetime, cancel)
+	}
 	cfgDir := configDir()
 	legacyConfig, configWarnings := kernel.MigrateConfigFiles(p.dir, cfgDir)
 	for _, warning := range configWarnings {
@@ -330,6 +373,9 @@ func run() error {
 		return err
 	}
 	defer modelHost.Close()
+	if ctx.Err() != nil {
+		return nil
+	}
 	cfg := web.Config{
 		Version:          version.Version,
 		Token:            token,
@@ -355,6 +401,60 @@ func run() error {
 		},
 	}
 	return web.Run(ctx, cfg)
+}
+
+func watchLifetime(lifetime *os.File, cancel context.CancelFunc) {
+	var buf [1]byte
+	for {
+		n, err := lifetime.Read(buf[:])
+		if n > 0 {
+			continue
+		}
+		if err != nil {
+			cancel()
+			return
+		}
+	}
+}
+
+func takeInheritedLifetime() (*os.File, error) {
+	raw := strings.TrimSpace(os.Getenv(lifetimeFDEnv))
+	if raw == "" {
+		return nil, nil
+	}
+	if err := os.Unsetenv(lifetimeFDEnv); err != nil {
+		return nil, fmt.Errorf("清除服务归属环境变量失败: %w", err)
+	}
+	fd, err := strconv.Atoi(raw)
+	if err != nil || fd <= 2 || fd > 1<<20 {
+		return nil, fmt.Errorf("服务归属描述符无效: %q", raw)
+	}
+	file := os.NewFile(uintptr(fd), "cdx-desktop-lifetime")
+	if file == nil {
+		return nil, fmt.Errorf("无法接管服务归属描述符 %d", fd)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("无法检查服务归属描述符 %d: %w", fd, err)
+	}
+	if info.Mode()&os.ModeNamedPipe == 0 {
+		_ = file.Close()
+		return nil, fmt.Errorf("服务归属描述符 %d 不是管道", fd)
+	}
+	syscall.CloseOnExec(fd)
+	return file, nil
+}
+
+func withoutLifetimeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	prefix := lifetimeFDEnv + "="
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, prefix) {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 type runInfo struct {

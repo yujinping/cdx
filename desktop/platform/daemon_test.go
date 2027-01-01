@@ -193,11 +193,11 @@ func TestWaitHealthy(t *testing.T) {
 func TestRunStart(t *testing.T) {
 	var gotDir, gotName string
 	var gotArgs, gotEnv []string
-	runCmd := func(dir, name string, args []string, env []string) (string, string, error) {
+	runCmd := func(dir, name string, args []string, env []string, _ []*os.File) (string, string, error) {
 		gotDir, gotName, gotArgs, gotEnv = dir, name, args, env
 		return "started\n", "", nil
 	}
-	if err := runStart(runCmd, "/usr/local/bin/cdx", []string{"CDX_NO_OPEN=1"}, "/Users/me"); err != nil {
+	if err := runStart(runCmd, "/usr/local/bin/cdx", []string{"CDX_NO_OPEN=1"}, "/Users/me", nil); err != nil {
 		t.Fatalf("runStart: %v", err)
 	}
 	if gotDir != "/Users/me" {
@@ -210,10 +210,10 @@ func TestRunStart(t *testing.T) {
 		t.Fatalf("runStart env = %v", gotEnv)
 	}
 
-	fail := func(dir, name string, args []string, env []string) (string, string, error) {
+	fail := func(dir, name string, args []string, env []string, _ []*os.File) (string, string, error) {
 		return "", "cdx: boom stderr\n", errors.New("exit status 1")
 	}
-	err := runStart(fail, "/usr/local/bin/cdx", nil, "/Users/me")
+	err := runStart(fail, "/usr/local/bin/cdx", nil, "/Users/me", nil)
 	if err == nil || !strings.Contains(err.Error(), "boom stderr") {
 		t.Fatalf("runStart error should include stderr, got %v", err)
 	}
@@ -246,7 +246,7 @@ func TestRunSuccess(t *testing.T) {
 		IsExec:   func(string) bool { return false },
 		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
 		Environ:  func() []string { return []string{"PATH=/usr/bin"} },
-		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+		RunCmd: func(dir, name string, args []string, env []string, files []*os.File) (string, string, error) {
 			if name != "/usr/local/bin/cdx" || len(args) != 1 || args[0] != "start" {
 				t.Errorf("unexpected cdx start: %q %v", name, args)
 			}
@@ -263,10 +263,11 @@ func TestRunSuccess(t *testing.T) {
 		Poll:    time.Millisecond,
 	}
 
-	ep, err := Run(deps)
+	ep, lease, err := Run(deps)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	defer lease.Close()
 	if !started.Load() {
 		t.Fatal("run should call cdx start")
 	}
@@ -295,7 +296,7 @@ func TestRunStartFailureSkipsHealth(t *testing.T) {
 		IsExec:   func(string) bool { return false },
 		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
 		Environ:  func() []string { return nil },
-		RunCmd: func(string, string, []string, []string) (string, string, error) {
+		RunCmd: func(string, string, []string, []string, []*os.File) (string, string, error) {
 			return "", "cdx: 端口被占用", errors.New("exit status 1")
 		},
 		Client:  http.DefaultClient,
@@ -303,7 +304,7 @@ func TestRunStartFailureSkipsHealth(t *testing.T) {
 		Timeout: time.Second,
 		Poll:    time.Millisecond,
 	}
-	_, err := Run(deps)
+	_, _, err := Run(deps)
 	if err == nil || !strings.Contains(err.Error(), "端口被占用") {
 		t.Fatalf("run error should include cdx stderr, got %v", err)
 	}
@@ -342,7 +343,7 @@ func TestRunRestartsDaemonMissingCapabilities(t *testing.T) {
 		IsExec:   func(string) bool { return false },
 		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
 		Environ:  func() []string { return nil },
-		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+		RunCmd: func(dir, name string, args []string, env []string, files []*os.File) (string, string, error) {
 			calls = append(calls, strings.Join(args, " "))
 			if len(args) == 1 && args[0] == "restart" {
 				restarted.Store(true)
@@ -355,10 +356,11 @@ func TestRunRestartsDaemonMissingCapabilities(t *testing.T) {
 		Poll:    time.Millisecond,
 	}
 
-	ep, err := Run(deps)
+	ep, lease, err := Run(deps)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	defer lease.Close()
 	if strings.Join(calls, ",") != "start,restart" {
 		t.Fatalf("cdx calls = %v, want start then restart", calls)
 	}
@@ -394,7 +396,7 @@ func TestRunFailsWhenRestartedDaemonStillLacksCapabilities(t *testing.T) {
 		IsExec:   func(string) bool { return false },
 		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
 		Environ:  func() []string { return nil },
-		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+		RunCmd: func(dir, name string, args []string, env []string, files []*os.File) (string, string, error) {
 			calls = append(calls, strings.Join(args, " "))
 			return "", "", nil
 		},
@@ -404,7 +406,7 @@ func TestRunFailsWhenRestartedDaemonStillLacksCapabilities(t *testing.T) {
 		Poll:    time.Millisecond,
 	}
 
-	_, err := Run(deps)
+	_, _, err := Run(deps)
 	if err == nil || !strings.Contains(err.Error(), "cdx restart") {
 		t.Fatalf("run error = %v, want an actionable cdx restart hint", err)
 	}
@@ -452,13 +454,15 @@ func TestRunMergesShellEnv(t *testing.T) {
 		Timeout: time.Second,
 		Poll:    time.Millisecond,
 	}
-	deps.RunCmd = func(_, name string, args, env []string) (string, string, error) {
+	deps.RunCmd = func(_, name string, args, env []string, files []*os.File) (string, string, error) {
 		startEnv = env
 		return "", "", nil
 	}
-	if _, err := Run(deps); err != nil {
+	_, lease, err := Run(deps)
+	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	defer lease.Close()
 	if v, ok := envValue(startEnv, "ALIYUN_BAILIAN_API_KEY"); !ok || v != "sk-test" {
 		t.Fatalf("cdx start env is missing the shell API key: %v", startEnv)
 	}
@@ -510,7 +514,7 @@ func TestRunShellEnvFallback(t *testing.T) {
 		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
 		Environ:  func() []string { return []string{"PATH=/usr/bin:/bin", "HOME=/Users/me"} },
 		ShellEnv: func() []string { return nil },
-		RunCmd: func(_, _ string, _, env []string) (string, string, error) {
+		RunCmd: func(_, _ string, _, env []string, files []*os.File) (string, string, error) {
 			startEnv = env
 			return "", "", nil
 		},
@@ -519,9 +523,11 @@ func TestRunShellEnvFallback(t *testing.T) {
 		Timeout: time.Second,
 		Poll:    time.Millisecond,
 	}
-	if _, err := Run(deps); err != nil {
+	_, lease, err := Run(deps)
+	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	defer lease.Close()
 	if v, _ := envValue(startEnv, "PATH"); v != "/usr/bin:/bin:/Users/me/.local/bin:/usr/local/bin:/opt/homebrew/bin:/Users/me/go/bin" {
 		t.Fatalf("PATH = %q, want the app PATH augmented", v)
 	}

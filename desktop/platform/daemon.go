@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yujinping/cdx/api"
@@ -29,7 +30,7 @@ type Deps struct {
 	Environ  func() []string
 	// ShellEnv collects the login shell's environment; nil keeps the app's own.
 	ShellEnv func() []string
-	RunCmd   func(dir, name string, args []string, env []string) (stdout, stderr string, err error)
+	RunCmd   func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error)
 	Client   *http.Client
 	Sleep    func(time.Duration)
 	Timeout  time.Duration
@@ -49,7 +50,7 @@ func DefaultDeps() Deps {
 		LookPath: exec.LookPath,
 		Environ:  os.Environ,
 		ShellEnv: ShellEnv,
-		RunCmd:   execRun,
+		RunCmd:   execRunWithFiles,
 		Client:   &http.Client{Timeout: 800 * time.Millisecond},
 		Sleep:    time.Sleep,
 		Timeout:  5 * time.Second,
@@ -57,17 +58,56 @@ func DefaultDeps() Deps {
 	}
 }
 
-func execRun(dir, name string, args []string, env []string) (string, string, error) {
+func execRunWithFiles(dir, name string, args []string, env []string, files []*os.File) (string, string, error) {
 	cmd := exec.Command(name, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	cmd.Env = env
+	cmd.ExtraFiles = files
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	return stdout.String(), stderr.String(), err
+}
+
+const (
+	lifetimeFDEnv   = "CDX_DESKTOP_LIFETIME_FD"
+	lifetimeChildFD = 3
+)
+
+// ServiceLease keeps the write ends of channels held by CDX processes created
+// for this desktop. Closing it tells those processes that their owner exited.
+// A reused process never holds one of these channels, so closing unused write
+// ends cannot affect it.
+type ServiceLease struct {
+	once  sync.Once
+	files []*os.File
+	err   error
+}
+
+func (l *ServiceLease) add(file *os.File) {
+	if l != nil && file != nil {
+		l.files = append(l.files, file)
+	}
+}
+
+// Close releases every ownership channel held for the desktop.
+func (l *ServiceLease) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.once.Do(func() {
+		var errs []error
+		for _, file := range l.files {
+			if err := file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+				errs = append(errs, err)
+			}
+		}
+		l.err = errors.Join(errs...)
+	})
+	return l.err
 }
 
 func isExecutable(path string) bool {
@@ -164,6 +204,9 @@ func cdxEnv(base []string, home string) []string {
 	pathValue := ""
 	out := make([]string, 0, len(base)+2)
 	for _, kv := range base {
+		if strings.HasPrefix(kv, lifetimeFDEnv+"=") {
+			continue
+		}
 		if strings.HasPrefix(kv, "CDX_NO_OPEN=") {
 			continue
 		}
@@ -271,18 +314,18 @@ func missingCapabilities(have []string) []string {
 
 // runStart executes `cdx start` in dir and folds stderr into the error so the
 // error window can show why it failed.
-func runStart(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath string, env []string, dir string) error {
-	return runCDXCommand(runCmd, cdxPath, "start", "启动", env, dir)
+func runStart(runCmd func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error), cdxPath string, env []string, dir string, files []*os.File) error {
+	return runCDXCommand(runCmd, cdxPath, "start", "启动", env, dir, files)
 }
 
 // runRestart executes `cdx restart`, stopping the running daemon and starting
 // it again from the cdx we resolved (the desktop app's bundled copy).
-func runRestart(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath string, env []string, dir string) error {
-	return runCDXCommand(runCmd, cdxPath, "restart", "重启", env, dir)
+func runRestart(runCmd func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error), cdxPath string, env []string, dir string, files []*os.File) error {
+	return runCDXCommand(runCmd, cdxPath, "restart", "重启", env, dir, files)
 }
 
-func runCDXCommand(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath, action, verb string, env []string, dir string) error {
-	stdout, stderr, err := runCmd(dir, cdxPath, []string{action}, env)
+func runCDXCommand(runCmd func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error), cdxPath, action, verb string, env []string, dir string, files []*os.File) error {
+	stdout, stderr, err := runCmd(dir, cdxPath, []string{action}, env, files)
 	if err == nil {
 		return nil
 	}
@@ -296,12 +339,54 @@ func runCDXCommand(runCmd func(dir, name string, args []string, env []string) (s
 	return fmt.Errorf("%s CDX 失败: %w\n%s", verb, err, detail)
 }
 
+func startWithLifetime(runCmd func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error), cdxPath string, env []string, dir string) (*os.File, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("创建 CDX 服务归属通道失败: %w", err)
+	}
+	commandEnv := withoutLifetimeEnv(env)
+	commandEnv = append(commandEnv, lifetimeFDEnv+"="+fmt.Sprint(lifetimeChildFD))
+	err = runStart(runCmd, cdxPath, commandEnv, dir, []*os.File{reader})
+	_ = reader.Close()
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	return writer, nil
+}
+
+func restartWithLifetime(runCmd func(dir, name string, args []string, env []string, files []*os.File) (stdout, stderr string, err error), cdxPath string, env []string, dir string) (*os.File, error) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("创建 CDX 服务归属通道失败: %w", err)
+	}
+	commandEnv := withoutLifetimeEnv(env)
+	commandEnv = append(commandEnv, lifetimeFDEnv+"="+fmt.Sprint(lifetimeChildFD))
+	err = runRestart(runCmd, cdxPath, commandEnv, dir, []*os.File{reader})
+	_ = reader.Close()
+	if err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	return writer, nil
+}
+
+func withoutLifetimeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, lifetimeFDEnv+"=") {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
 // Run resolves the state dir and cdx, ensures the service is up, and returns
-// the endpoint the clients should talk to.
-func Run(deps Deps) (Endpoint, error) {
+// the endpoint and ownership channels tied to the services this launch created.
+func Run(deps Deps) (Endpoint, *ServiceLease, error) {
 	stateDir, err := resolveStateDir(deps.Getenv, deps.Home)
 	if err != nil {
-		return Endpoint{}, fmt.Errorf("解析状态目录失败: %w", err)
+		return Endpoint{}, nil, fmt.Errorf("解析状态目录失败: %w", err)
 	}
 	homeDir := ""
 	if deps.Home != nil {
@@ -311,7 +396,7 @@ func Run(deps Deps) (Endpoint, error) {
 	}
 	cdxPath, err := findCDX(deps.Getenv, deps.ExeDir, deps.IsExec, deps.LookPath)
 	if err != nil {
-		return Endpoint{}, err
+		return Endpoint{}, nil, err
 	}
 	baseEnv := []string(nil)
 	if deps.Environ != nil {
@@ -321,35 +406,47 @@ func Run(deps Deps) (Endpoint, error) {
 		baseEnv = mergeEnv(baseEnv, deps.ShellEnv())
 	}
 	env := cdxEnv(baseEnv, homeDir)
-	if err := runStart(deps.RunCmd, cdxPath, env, homeDir); err != nil {
-		return Endpoint{}, err
+	lease := &ServiceLease{}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = lease.Close()
+		}
+	}()
+	writer, err := startWithLifetime(deps.RunCmd, cdxPath, env, homeDir)
+	lease.add(writer)
+	if err != nil {
+		return Endpoint{}, nil, err
 	}
 	port, token, err := readPortToken(stateDir)
 	if err != nil {
-		return Endpoint{}, err
+		return Endpoint{}, nil, err
 	}
 	origin := healthOrigin(port)
 	health, err := waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
 	if err != nil {
-		return Endpoint{}, err
+		return Endpoint{}, nil, err
 	}
 	if missing := missingCapabilities(health.Capabilities); len(missing) > 0 {
 		// 端口上还是升级前启动的旧守护进程。用刚解析到的 cdx 重启一次，
 		// 让服务端接口与本构建匹配，否则新功能（如文件保存）会静默失效。
-		if err := runRestart(deps.RunCmd, cdxPath, env, homeDir); err != nil {
-			return Endpoint{}, err
+		writer, err = restartWithLifetime(deps.RunCmd, cdxPath, env, homeDir)
+		lease.add(writer)
+		if err != nil {
+			return Endpoint{}, nil, err
 		}
 		if port, token, err = readPortToken(stateDir); err != nil {
-			return Endpoint{}, err
+			return Endpoint{}, nil, err
 		}
 		origin = healthOrigin(port)
 		health, err = waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
 		if err != nil {
-			return Endpoint{}, err
+			return Endpoint{}, nil, err
 		}
 		if missing = missingCapabilities(health.Capabilities); len(missing) > 0 {
-			return Endpoint{}, fmt.Errorf("CDX 后台服务版本过旧，缺少能力 %s；请手动运行 cdx restart 后重试", strings.Join(missing, "、"))
+			return Endpoint{}, nil, fmt.Errorf("CDX 后台服务版本过旧，缺少能力 %s；请手动运行 cdx restart 后重试", strings.Join(missing, "、"))
 		}
 	}
-	return Endpoint{Base: origin, Token: token, Port: port}, nil
+	ok = true
+	return Endpoint{Base: origin, Token: token, Port: port}, lease, nil
 }
