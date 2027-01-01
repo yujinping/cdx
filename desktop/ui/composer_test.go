@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1403,5 +1404,22 @@ func TestModelMenuDescriptionOnlyHintsVisionSupport(t *testing.T) {
 	model.DisabledReason = "账号已撤销"
 	if got, want := modelMenuDescription(model), "账号已撤销 · 支持图片"; got != want {
 		t.Fatalf("disabled description = %q, want %q", got, want)
+	}
+}
+
+func TestPermissionPresetIconsMatchTheMenuAndTrigger(t *testing.T) {
+	cases := []struct {
+		value string
+		want  gfx.Icon
+	}{
+		{"read-only", Eye},
+		{"workspace-write", Shield},
+		{"full-access", Shield},
+		{"", Shield},
+	}
+	for _, c := range cases {
+		if got := permissionPresetIcon(c.value); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("permissionPresetIcon(%q) = %d commands, want %d", c.value, len(got.Commands), len(c.want.Commands))
+		}
 	}
 }

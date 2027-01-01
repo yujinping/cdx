@@ -698,16 +698,12 @@ func (m *Model) effortPicker() {
 
 // permissionPicker picks one of the three permission presets. 完全权限 opens a
 // confirmation first; it only takes effect after the acknowledgement is ticked.
-// The trigger is the Web UI's narrow-screen icon-only shield; each preset gets
-// its own glyph in the menu (仅可查看 / 工作区内修改 / 完全权限).
+// 仅可查看 uses the eye, 工作区内修改 the shield with its check; 完全权限 keeps
+// the same shield drawn in the destructive red, both in the menu and on the
+// trigger that shows the current preset.
 func permissionPresetIcon(value string) gfx.Icon {
-	switch value {
-	case "read-only":
+	if value == "read-only" {
 		return Eye
-	case "workspace-write":
-		return Pencil
-	case "full-access":
-		return TriangleAlert
 	}
 	return Shield
 }
@@ -727,7 +723,7 @@ func (m *Model) permissionPicker() {
 			fg = gfx.RGB24(0xff9e9e)
 		}
 	}
-	btn := m.pickerIconButton(preset.Label, Shield, fg).Tooltip("权限：" + preset.Label)
+	btn := m.pickerIconButton(preset.Label, permissionPresetIcon(preset.Value), fg).Tooltip("权限：" + preset.Label)
 	if btn.Clicked() {
 		m.composer.permMenu = !m.composer.permMenu
 	}
