@@ -74,3 +74,47 @@ func TestMarkdownPreviewLoadingPlaceholderShowsSpinner(t *testing.T) {
 		t.Fatal("loading placeholder paints no spinner beside its label")
 	}
 }
+
+// 右栏收起再打开（或切走再切回预览）时 webview 会重新挂到窗口上：引擎在合成
+// 第一帧前会露出自己的默认底色，所以占位必须重新盖住并等一次新的 painted。
+func TestMarkdownPreviewCoversTheViewWhenItIsReattached(t *testing.T) {
+	f := md2xFake(`<!doctype html><html><body><p>hi</p></body></html>`)
+	m := openMDPreviewModel(t, f, "/work/README.md")
+	view := &fakeMDView{id: 7}
+	m.withWebHost(&fakeMDHost{view: view}, true)
+	d := openDriverWithDelivery(t, m)
+	showPreviewTab(t, d, "README.md")
+	waitPaint(t, d, func() bool { return m.md.ready })
+	m.mdPageMessage(`{"type":"hello","nonce":"` + testMDNonce + `"}`)
+	m.mdPageMessage(`{"type":"ready","nonce":"` + testMDNonce + `"}`)
+	m.mdPageMessage(`{"type":"painted","nonce":"` + testMDNonce + `","doc":"` + mdDocURL(m.md.gen) + `"}`)
+	waitPaint(t, d, func() bool { return !m.mdPreviewPrepare(&m.S.Panel.View).loading })
+
+	// 切回会话标签（预览标签在会话区 tab 里）：两帧之后 page() 才能确认这一帧
+	// 没有再次声明 webview。
+	previewTab := m.mainTab
+	m.mainTab = ""
+	for i := 0; i < 2; i++ {
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.mainTab = previewTab
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasText(d.Snapshot(), "正在加载预览…") {
+		t.Fatal("re-attached WebView must be covered by the loading surface again")
+	}
+	if !view.saw("repaint") {
+		t.Fatal("re-attach must ask the wrapper for a fresh painted signal")
+	}
+	if !m.mdPreviewPrepare(&m.S.Panel.View).loading {
+		t.Fatal("loading must stay until the fresh painted signal arrives")
+	}
+	m.mdPageMessage(`{"type":"painted","nonce":"` + testMDNonce + `","doc":"` + mdDocURL(m.md.gen) + `"}`)
+	waitPaint(t, d, func() bool { return !m.mdPreviewPrepare(&m.S.Panel.View).loading })
+	if hasText(d.Snapshot(), "正在加载预览…") {
+		t.Fatal("placeholder must lift after the fresh painted signal")
+	}
+}

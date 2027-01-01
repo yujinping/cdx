@@ -48,7 +48,7 @@ const mdWrapperBGPlaceholder = "__MD_WRAPPER_BG__"
 
 const mdWrapperHTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Markdown 预览</title>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:__MD_WRAPPER_BG__}iframe{display:block;width:100%;height:100%;border:0;background:transparent}</style>
+<style>html,body{margin:0;height:100%;background:__MD_WRAPPER_BG__}html{overflow:hidden;color-scheme:light}html[data-theme="dark"]{color-scheme:dark}body{overflow-y:auto;overscroll-behavior:contain}iframe{display:block;width:100%;height:100%;border:0;background:transparent}::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(128,128,136,.45);border:2px solid transparent;border-radius:6px;background-clip:content-box}</style>
 </head><body>
 <iframe id="doc" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Markdown 预览"></iframe>
 <script>
@@ -71,6 +71,7 @@ const mdWrapperHTML = `<!doctype html>
     try { window.viva.postMessage(JSON.stringify(msg)); } catch (e) {}
   }
   function schedulePainted(doc) {
+    if (!doc) return;
     function afterPaint() {
       if (currentDoc !== doc || paintedDoc === doc) return;
       paintedDoc = doc;
@@ -104,6 +105,8 @@ const mdWrapperHTML = `<!doctype html>
     if (d.type === 'md2x:height') {
       var h = Number(d.height);
       if (!isFinite(h) || h < 0 || h > 200000) return;
+      // 与 Web 版一致：iframe 撑到文档高度，滚动交给外层（wrapper）文档。
+      if (currentDoc) frame.style.height = h + 'px';
       post({ type: 'height', height: h });
       return;
     }
@@ -127,12 +130,21 @@ const mdWrapperHTML = `<!doctype html>
     }
     if (m.action === 'clear') {
       currentDoc = loadedDoc = readyDoc = announcedDoc = paintedDoc = '';
+      frame.style.height = '100%';
       frame.src = 'about:blank';
       return;
     }
     if (m.action === 'theme' && (m.theme === 'light' || m.theme === 'dark')) {
+      document.documentElement.dataset.theme = m.theme;
       paint(m.bg);
       try { frame.contentWindow.postMessage({ type: 'md2x:theme', theme: m.theme }, '*'); } catch (err) {}
+      return;
+    }
+    if (m.action === 'repaint') {
+      // The host attached the view to the window again: report a fresh painted
+      // frame from that state so the loading surface only lifts on real pixels.
+      paintedDoc = '';
+      schedulePainted(currentDoc);
       return;
     }
     if (m.action === 'anchor' && typeof m.anchor === 'string' && m.anchor) {

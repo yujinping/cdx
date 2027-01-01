@@ -180,17 +180,6 @@ func (m *Model) fileTreeView() {
 	}
 
 	vui.Column().FillWidth().FillHeight().Children(func() {
-		head := vui.Row().FillWidth().PadSides(10, 12, 10, 12).Items(vui.Center).Gap(8).Hit(vui.ID(), "复制工作区路径")
-		head.Tooltip("点击复制工作区完整路径").Children(func() {
-			vui.Icon(Folder).Color(t.MutedForeground)
-			vui.Text(shortPath(files.Root)).FontSize(12).Color(t.MutedForeground).Grow(1).Ellipsis()
-			vui.Text("当前工作区").FontSize(10.5).Color(m.muted2()).Shrink(0)
-		})
-		if head.Clicked() && files.Root != "" {
-			m.copyPanelText(files.Root, "已复制工作区路径："+files.Root)
-		}
-		vui.Row().FillWidth().Height(1).Background(m.borderSoft())
-
 		if files.Error != "" {
 			vui.Row().Pad(12).Gap(6).Children(func() {
 				vui.Text(files.Error).Small().Color(t.Danger)

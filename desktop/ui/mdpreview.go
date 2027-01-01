@@ -95,6 +95,17 @@ type mdPreview struct {
 	// declared is the NativeView the last paint declared, zero when the
 	// preview area did not show the WebView this frame.
 	declared gfx.NativeViewID
+
+	// detached is set when a paint stops declaring a WebView that was showing
+	// (panel closed, another tab): the next preview paint re-attaches it and
+	// must cover the re-attach with the loading surface.
+	detached bool
+	// showing is whether the previous paint declared the WebView.
+	showing bool
+	// panelOpen is the right panel state of the last preview paint; toggling it
+	// resizes the message column and the WebView with it.
+	panelOpen     bool
+	panelOpenInit bool
 }
 
 // mdPreviewStatus is what one paint of the Markdown preview area shows.
@@ -165,9 +176,33 @@ func (m *Model) mdPreviewPrepare(v *app.FileViewState) mdPreviewStatus {
 		return mdPreviewStatus{fallback: p.fallback}
 	}
 	if p.docReady {
+		// Attaching or re-attaching the view to the window: the engine paints its
+		// own background until the page composites a frame here, so keep the
+		// placeholder up and ask the wrapper for a fresh painted signal.
+		panelOpen := m.S != nil && m.S.Panel.Open
+		toggled := p.panelOpenInit && panelOpen != p.panelOpen
+		p.panelOpen, p.panelOpenInit = panelOpen, true
+		if p.detached || toggled {
+			// The view is being re-attached, or the right panel toggled and the
+			// engine is resizing: its default background shows until it composites
+			// a frame at the new size, so cover it and ask for a fresh painted.
+			p.detached = false
+			p.panelOpen = panelOpen
+			p.painted = false
+			p.sendRepaint(m)
+		}
 		return mdPreviewStatus{web: true, viewID: p.viewID, loading: !p.painted}
 	}
 	return mdPreviewStatus{loading: true}
+}
+
+// sendRepaint asks the wrapper to report a fresh painted frame from the current
+// attachment state.
+func (p *mdPreview) sendRepaint(m *Model) {
+	if p.view == nil || !p.wrapperUp {
+		return
+	}
+	p.view.PostMessage(encodeMDHostMessage(mdHostMessage{Action: "repaint"}))
 }
 
 func (p *mdPreview) open(m *Model) error {

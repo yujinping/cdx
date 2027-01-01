@@ -118,3 +118,21 @@ func TestResolveMDLink(t *testing.T) {
 		})
 	}
 }
+
+// wrapper 与 Web 版同一套滚动模型：iframe 撑到文档高度、外层文档滚动，滚动条
+// 与 color-scheme 跟随主题（暗色下不再露出浅色滚动条），并支持重新挂载后的 repaint。
+func TestMDWrapperScrollsLikeTheWebUIAndFollowsTheTheme(t *testing.T) {
+	for _, want := range []string{
+		"color-scheme:dark",
+		"document.documentElement.dataset.theme = m.theme",
+		"frame.style.height = h + 'px'",
+		"overflow-y:auto",
+		"::-webkit-scrollbar-thumb",
+		"frame.style.height = '100%'",
+		"m.action === 'repaint'",
+	} {
+		if !strings.Contains(mdWrapperHTML, want) {
+			t.Errorf("wrapper missing %q", want)
+		}
+	}
+}

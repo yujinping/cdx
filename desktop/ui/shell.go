@@ -13,8 +13,15 @@ import (
 // the whole window from the model, and nothing declared here is kept past the
 // frame.
 func (m *Model) page() {
-	// A NativeView is declared by each paint: clear last frame's declaration
-	// so leaving a Markdown preview hides it immediately.
+	// A NativeView is declared by each paint. A paint that stops declaring a
+	// WebView that was showing (panel closed, another tab) detaches it: showing
+	// it again must cover the re-attach with the loading surface.
+	showing := m.md.viewID != 0 && m.md.declared == m.md.viewID
+	if m.md.showing && !showing {
+		m.md.detached = true
+	}
+	m.md.showing = showing
+	// Clear last frame's declaration so leaving the preview hides it immediately.
 	m.md.declared = 0
 	if w := vui.PageBounds().Width; w > 0 {
 		m.pageW = w
