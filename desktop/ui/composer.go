@@ -167,6 +167,16 @@ func (m *Model) composerCard() {
 	})
 }
 
+// sendButtonIcon picks the composer's primary button: a solid square while a
+// turn runs and the composer is empty (clicking stops it), the send arrow when
+// there is input (running turns queue it) or the turn is idle.
+func sendButtonIcon(running, hasInput bool) gfx.Icon {
+	if running && !hasInput {
+		return StopSquare
+	}
+	return ArrowUp
+}
+
 // composerFootView is the toolbar inside the composer card: permissions on the
 // left, model, effort and send on the right (.composer-foot).
 func (m *Model) composerFootView() {
@@ -182,10 +192,11 @@ func (m *Model) composerFootView() {
 		// composer offers 停止; anything typed while it runs turns the button
 		// back into 发送 and queues the message. Empty and idle is a disabled
 		// send (opacity .36).
-		hasInput := strings.TrimSpace(m.S.Draft()) != "" || len(m.S.DraftImages()) > 0
+		hasInput := strings.TrimSpace(m.draftField.Text()) != "" || strings.TrimSpace(m.S.Draft()) != "" ||
+			len(m.S.DraftImages()) > 0
 		running := m.S.Current != nil && m.S.Current.Running
 		if running && !hasInput {
-			if vui.Button("").Icon(CircleStop).IconOnly().Label("停止").Tooltip("停止本轮").
+			if vui.Button("").Icon(sendButtonIcon(running, hasInput)).IconOnly().Label("停止").Tooltip("停止本轮").
 				Primary().Radius(999).Width(34).Height(34).Clicked() {
 				if err := m.S.Stop(m.Context()); err != nil {
 					m.toast(err.Error())
@@ -197,7 +208,7 @@ func (m *Model) composerFootView() {
 		if running {
 			tip = "发送并排队（Enter）"
 		}
-		send := vui.Button("").Icon(ArrowUp).IconOnly().Label("发送").Tooltip(tip).
+		send := vui.Button("").Icon(sendButtonIcon(running, hasInput)).IconOnly().Label("发送").Tooltip(tip).
 			Primary().Radius(999).Width(34).Height(34).Disabled(!hasInput)
 		if send.Clicked() {
 			m.submitComposer()

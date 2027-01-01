@@ -1423,3 +1423,52 @@ func TestPermissionPresetIconsMatchTheMenuAndTrigger(t *testing.T) {
 		}
 	}
 }
+
+func TestSendButtonIconFollowsRunningAndInput(t *testing.T) {
+	cases := []struct {
+		running, hasInput bool
+		want              gfx.Icon
+	}{
+		{true, false, StopSquare},
+		{true, true, ArrowUp},
+		{false, false, ArrowUp},
+		{false, true, ArrowUp},
+	}
+	for _, c := range cases {
+		if got := sendButtonIcon(c.running, c.hasInput); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("sendButtonIcon(%v, %v): %d commands, want %d", c.running, c.hasInput, len(got.Commands), len(c.want.Commands))
+		}
+	}
+	if len(StopSquare.Commands) == 0 || StopSquare.Stroke != 0 {
+		t.Fatal("stop glyph must be the Web UI's filled square (Stroke 0)")
+	}
+}
+
+// 运行中：空输入是「停止」；一打字就回到「发送」（排队），清空后又回到「停止」。
+func TestComposerStopButtonTurnsBackIntoSendWhenTyping(t *testing.T) {
+	m, f := newTestModel(t)
+	sendFake(f)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	if err := d.Type("hello"); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Paint()
+	_ = d.Key(gfx.KeyEnter, 0)
+	_ = d.Paint()
+	if !hasHit(d.Snapshot(), "停止") || hasHit(d.Snapshot(), "发送") {
+		t.Fatalf("running with an empty composer must offer 停止: %v", labelValues(d.Snapshot()))
+	}
+	if err := d.Type("next"); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Paint()
+	if hasHit(d.Snapshot(), "停止") || !hasHit(d.Snapshot(), "发送") {
+		t.Fatalf("typing during a running turn must offer 发送: %v", labelValues(d.Snapshot()))
+	}
+	m.draftField.SetText("")
+	_ = d.Paint()
+	if !hasHit(d.Snapshot(), "停止") || hasHit(d.Snapshot(), "发送") {
+		t.Fatalf("clearing the composer must return 停止: %v", labelValues(d.Snapshot()))
+	}
+}

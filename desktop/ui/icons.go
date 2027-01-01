@@ -193,6 +193,25 @@ var CircleStop = gfx.Icon{
 	},
 }
 
+// stop-square is the composer's stop glyph: a solid rounded square, matching
+// the Web UI's .stop-icon rect (STOP_ICON), filled when Stroke is zero.
+var StopSquare = gfx.Icon{
+	ViewBox: 16.0,
+	Stroke:  0,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(6.0, 4.0),
+		gfx.LineTo(10.0, 4.0),
+		gfx.QuadTo(12.0, 4.0, 12.0, 6.0),
+		gfx.LineTo(12.0, 10.0),
+		gfx.QuadTo(12.0, 12.0, 10.0, 12.0),
+		gfx.LineTo(6.0, 12.0),
+		gfx.QuadTo(4.0, 12.0, 4.0, 10.0),
+		gfx.LineTo(4.0, 6.0),
+		gfx.QuadTo(4.0, 4.0, 6.0, 4.0),
+		gfx.ClosePath(),
+	},
+}
+
 // copy is a compiled vector icon.
 var Copy = gfx.Icon{
 	ViewBox: 24.0,
