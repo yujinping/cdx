@@ -73,6 +73,38 @@ func jsonReplyString(w http.ResponseWriter, status int, body string) {
 	jsonReply(w, status, []byte(body))
 }
 
+func TestClientSaveFile(t *testing.T) {
+	srv := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.URL.Path != api.PathFile {
+			t.Fatalf("%s %s, want PUT %s", r.Method, r.URL.Path, api.PathFile)
+		}
+		var req api.FileSaveRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if req.CWD != "/work" || req.Path != "notes.md" || req.Text != "新内容\n" || req.Revision != "old-rev" {
+			t.Fatalf("request = %+v", req)
+		}
+		jsonReplyString(w, 200, `{"ok":true,"path":"notes.md","size":10,"text":"新内容\n","revision":"new-rev","editable":true}`)
+	})
+	out, err := stubClient(srv).SaveFile(context.Background(), "/work", "notes.md", "新内容\n", "old-rev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != "新内容\n" || out.Revision != "new-rev" || !out.Editable {
+		t.Fatalf("response = %+v", out)
+	}
+
+	conflict := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		jsonReplyString(w, http.StatusConflict, `{"ok":false,"error":{"message":"changed","code":"file_conflict"}}`)
+	})
+	_, err = stubClient(conflict).SaveFile(context.Background(), "/work", "notes.md", "x", "old")
+	var apiErr *Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict || apiErr.ErrorCode() != "file_conflict" {
+		t.Fatalf("conflict error = %#v", err)
+	}
+}
+
 func TestNewFromEndpoint(t *testing.T) {
 	c := New(platform.Endpoint{Base: "http://127.0.0.1:5299/", Token: "  abc  "})
 	if c.Base != "http://127.0.0.1:5299" {
@@ -571,6 +603,82 @@ func TestRPC(t *testing.T) {
 	}
 }
 
+func TestRPCWithModelSelection(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("selection rides at top level beside params", func(t *testing.T) {
+		srv, call := capturePost(t, `{"ok":true,"result":{"turn":{"id":"turn-1"}}}`)
+		params := map[string]any{"threadId": "t1", "model": "m"}
+		selection := &api.ModelSelection{Provider: "B", Model: "m"}
+		raw, err := stubClient(srv).RPCWithModelSelection(ctx, "turn/start", params, 120000, selection)
+		if err != nil {
+			t.Fatalf("RPCWithModelSelection: %v", err)
+		}
+		call.requirePost(t, api.PathRPC)
+		sel, ok := call.body["modelSelection"].(map[string]any)
+		if !ok || sel["provider"] != "B" || sel["model"] != "m" {
+			t.Errorf("modelSelection = %v, want top-level {provider:B, model:m}", call.body["modelSelection"])
+		}
+		gotParams, ok := call.body["params"].(map[string]any)
+		if !ok || len(gotParams) != 2 || gotParams["threadId"] != "t1" || gotParams["model"] != "m" {
+			t.Errorf("params = %v, want untouched {threadId:t1, model:m}", call.body["params"])
+		}
+		if _, has := gotParams["modelSelection"]; has {
+			t.Errorf("params 不应包含 modelSelection: %v", gotParams)
+		}
+		if _, has := gotParams["modelProvider"]; has {
+			t.Errorf("params 不应包含 modelProvider: %v", gotParams)
+		}
+		if string(raw) != `{"turn":{"id":"turn-1"}}` {
+			t.Errorf("result = %s", raw)
+		}
+	})
+
+	t.Run("nil selection keeps old request shape", func(t *testing.T) {
+		srv, call := capturePost(t, `{"ok":true,"result":null}`)
+		if _, err := stubClient(srv).RPCWithModelSelection(ctx, "thread/list", nil, 0, nil); err != nil {
+			t.Fatalf("RPCWithModelSelection(nil): %v", err)
+		}
+		call.requirePost(t, api.PathRPC)
+		if _, has := call.body["modelSelection"]; has {
+			t.Errorf("nil selection 不应发送 modelSelection: %v", call.body)
+		}
+		if params, ok := call.body["params"].(map[string]any); !ok || len(params) != 0 {
+			t.Errorf("params = %v, want {}", call.body["params"])
+		}
+		if _, has := call.body["timeoutMs"]; has {
+			t.Errorf("timeoutMs<=0 时不应发送: %v", call.body)
+		}
+	})
+}
+
+func TestBackendRPCWithModelSelectionForwardsSelection(t *testing.T) {
+	ctx := context.Background()
+	srv, call := capturePost(t, `{"ok":true,"result":{}}`)
+	b := stubClient(srv).Backend()
+	selection := &api.ModelSelection{Provider: "B", Model: "m"}
+	if _, err := b.RPCWithModelSelection(ctx, "turn/start", map[string]any{"threadId": "t1"}, 120000, selection); err != nil {
+		t.Fatalf("Backend.RPCWithModelSelection: %v", err)
+	}
+	call.requirePost(t, api.PathRPC)
+	sel, ok := call.body["modelSelection"].(map[string]any)
+	if !ok || sel["provider"] != "B" || sel["model"] != "m" {
+		t.Errorf("modelSelection = %v, want {provider:B, model:m}", call.body["modelSelection"])
+	}
+	params, ok := call.body["params"].(map[string]any)
+	if !ok || params["threadId"] != "t1" || len(params) != 1 {
+		t.Errorf("params = %v, want {threadId:t1}", call.body["params"])
+	}
+
+	srv2, call2 := capturePost(t, `{"ok":true,"result":{}}`)
+	if _, err := stubClient(srv2).Backend().RPCWithModelSelection(ctx, "thread/list", nil, 0, nil); err != nil {
+		t.Fatalf("Backend.RPCWithModelSelection(nil): %v", err)
+	}
+	if _, has := call2.body["modelSelection"]; has {
+		t.Errorf("nil selection 不应发送 modelSelection: %v", call2.body)
+	}
+}
+
 func TestRespond(t *testing.T) {
 	ctx := context.Background()
 
@@ -791,6 +899,19 @@ func TestMd2xPreview(t *testing.T) {
 		}
 		if e.Status != 404 || e.Code != "not_found" || e.Message != "文件不存在" {
 			t.Errorf("err = %+v", e)
+		}
+	})
+
+	t.Run("non-html response is an error", func(t *testing.T) {
+		srv := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		})
+		_, err := stubClient(srv).Md2xPreview(ctx, "/repo", "README.md", "dark")
+		var e *Error
+		if !errors.As(err, &e) || e.Code != "bad_response" {
+			t.Fatalf("err = %v, want bad_response *Error", err)
 		}
 	})
 }

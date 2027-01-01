@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,11 +20,20 @@ import (
 
 	"github.com/yujinping/cdx/internal/appserver"
 	"github.com/yujinping/cdx/internal/kernel"
+	mg "github.com/yujinping/cdx/internal/modelgw"
 )
 
 const fakeCodex = `#!/usr/bin/env python3
 import json, sys, os
 marker = os.environ.get("FAKE_MARKER", "/tmp/fake-marker")
+model_provider_mode = os.environ.get("FAKE_MODEL_PROVIDERS", "")
+model_provider = os.environ.get("FAKE_MODEL_PROVIDER", "fake-provider")
+model_name = os.environ.get("FAKE_MODEL", "m1")
+fail_model_provider = os.environ.get("FAKE_FAIL_MODEL_PROVIDER", "")
+rpc_log = os.environ.get("FAKE_RPC_LOG", "")
+turn_not_found = os.environ.get("FAKE_TURN_NOT_FOUND", "")
+def model_entry(value, label, hidden=False, is_default=False):
+    return {"id": value, "model": value, "displayName": label, "description": "d", "hidden": hidden, "isDefault": is_default, "defaultReasoningEffort": "high", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n"); sys.stdout.flush()
 for line in sys.stdin:
@@ -39,13 +49,31 @@ for line in sys.stdin:
     method = msg["method"]
     if method == "initialize":
         send({"id": rid, "result": {"userAgent": "fake-codex/1", "codexHome": "/tmp/fake-home", "platformFamily": "unix", "platformOs": "macos"}})
+    elif method == "modelProvider/list":
+        if model_provider_mode == "legacy":
+            send({"id": rid, "error": {"code": -32601, "message": "unknown method " + method}})
+        elif model_provider_mode == "multi":
+            send({"id": rid, "result": {"data": [
+                {"id": "A", "name": "Provider A"},
+                {"id": "B", "name": "Provider B"}
+            ], "defaultProviderId": "A"}})
+        else:
+            send({"id": rid, "result": {"data": [
+                {"id": "fake-provider", "name": "Fake Provider"}
+            ], "defaultProviderId": "fake-provider"}})
     elif method == "model/list":
-        send({"id": rid, "result": {"data": [
-            {"id": "m1", "model": "m1", "displayName": "Fake One", "description": "d", "hidden": False, "isDefault": True, "defaultReasoningEffort": "high", "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
-            {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True}
-        ]}})
+        params = msg.get("params") or {}
+        requested_provider = params.get("modelProvider", "")
+        if requested_provider and requested_provider == fail_model_provider:
+            send({"id": rid, "error": {"code": -32603, "message": "model/list failed for " + requested_provider}})
+        elif model_provider_mode == "multi" and requested_provider == "A":
+            send({"id": rid, "result": {"data": [model_entry("shared", "Shared"), model_entry("only-a", "Only A")]}})
+        elif model_provider_mode == "multi" and requested_provider == "B":
+            send({"id": rid, "result": {"data": [model_entry("shared", "Shared"), model_entry("only-b", "Only B")]}})
+        else:
+            send({"id": rid, "result": {"data": [model_entry("m1", "Fake One", is_default=True), model_entry("m2", "Hidden", hidden=True)]}})
     elif method == "config/read":
-        send({"id": rid, "result": {"config": {"model": "m1", "model_provider": "fake-provider", "model_providers": {"fake-provider": {"env_key": "FAKE_PROVIDER_KEY"}}}, "layers": [{"name": {"type": "user", "file": os.environ.get("FAKE_CONFIG_FILE", "/tmp/fake-config.toml")}, "version": "cfg-v1"}], "origins": {}}})
+        send({"id": rid, "result": {"config": {"model": model_name, "model_provider": model_provider, "model_providers": {model_provider: {"env_key": "FAKE_PROVIDER_KEY"}}}, "layers": [{"name": {"type": "user", "file": os.environ.get("FAKE_CONFIG_FILE", "/tmp/fake-config.toml")}, "version": "cfg-v1"}], "origins": {}}})
     elif method == "config/batchWrite":
         open(os.environ.get("FAKE_BATCH", "/tmp/fake-batch.json"), "w").write(json.dumps(msg.get("params")))
         send({"id": rid, "result": {"filePath": os.environ.get("FAKE_CONFIG_FILE", "/tmp/fake-config.toml"), "status": "ok", "version": "cfg-v2"}})
@@ -56,13 +84,32 @@ for line in sys.stdin:
     elif method == "thread/list":
         send({"id": rid, "result": {"data": [{"id": "t1", "name": "测试会话", "preview": "hi", "cwd": "/tmp", "updatedAt": 1, "createdAt": 1, "status": {"type": "idle"}}], "nextCursor": None}})
     elif method == "thread/start":
+        params = msg.get("params") or {}
+        if rpc_log:
+            with open(rpc_log, "a") as fh:
+                fh.write(json.dumps({"method": "thread/start", "params": params}) + "\n")
         send({"id": rid, "result": {"thread": {"id": "t1", "name": "", "preview": "", "cwd": "/tmp", "status": {"type": "idle"}, "turns": [], "createdAt": 1, "updatedAt": 1}, "model": "m1", "cwd": "/tmp", "approvalPolicy": "never", "sandbox": "danger-full-access"}})
     elif method == "turn/start":
-        send({"id": rid, "result": {"turn": {"id": "turn1", "status": "inProgress", "items": []}}})
-        send({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "turn1", "status": "inProgress"}}})
-        send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "a1", "delta": "收到"}})
-        sys.stdout.flush()
-        send({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "c1", "command": "curl http://example.com", "cwd": "/tmp", "reason": "network"}})
+        params = msg.get("params") or {}
+        if rpc_log:
+            with open(rpc_log, "a") as fh:
+                fh.write(json.dumps({"method": "turn/start", "params": params}) + "\n")
+        if turn_not_found and not os.path.exists(turn_not_found):
+            with open(turn_not_found, "w") as fh:
+                fh.write("1")
+            send({"id": rid, "error": {"code": -32602, "message": "thread not found: " + str(params.get("threadId", ""))}})
+        else:
+            send({"id": rid, "result": {"turn": {"id": "turn1", "status": "inProgress", "items": []}}})
+            send({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "turn1", "status": "inProgress"}}})
+            send({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "a1", "delta": "收到"}})
+            sys.stdout.flush()
+            send({"id": 900, "method": "item/commandExecution/requestApproval", "params": {"threadId": "t1", "turnId": "turn1", "itemId": "c1", "command": "curl http://example.com", "cwd": "/tmp", "reason": "network"}})
+    elif method == "thread/resume":
+        params = msg.get("params") or {}
+        if rpc_log:
+            with open(rpc_log, "a") as fh:
+                fh.write(json.dumps({"method": "thread/resume", "params": params}) + "\n")
+        send({"id": rid, "result": {"thread": {"id": params.get("threadId", "")}, "model": params.get("model", ""), "modelProvider": params.get("modelProvider", "")}})
     elif method == "skills/list":
         cwd = (msg.get("params") or {}).get("cwds", ["/tmp"])[0]
         send({"id": rid, "result": {"data": [{"cwd": cwd, "skills": [
@@ -88,16 +135,25 @@ func fakeBin(t *testing.T) string {
 
 func newServer(t *testing.T) (*Server, *httptest.Server, string) {
 	t.Helper()
+	return newServerWithConfig(t, nil)
+}
+
+func newServerWithConfig(t *testing.T, configure func(*Config)) (*Server, *httptest.Server, string) {
+	t.Helper()
 	bin := fakeBin(t)
 	state := t.TempDir()
 	cwd := t.TempDir()
 	public := os.DirFS(filepath.Join("..", "..", "public"))
 	client := appserver.New(bin, "0.6.0")
-	s := New(Config{
+	cfg := Config{
 		Version: "0.6.0", Token: "tok-123", SessionID: "sess-456",
 		Bind: "127.0.0.1", Port: 5299, CWD: cwd, StateDir: state,
 		Public: public, Client: client,
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	s := New(cfg)
 	ts := httptest.NewServer(s)
 	s.port = portFromURL(ts.URL)
 	t.Cleanup(func() { ts.Close(); client.Close() })
@@ -150,6 +206,23 @@ func decode(t *testing.T, res *http.Response) map[string]any {
 		t.Fatalf("decode: %v", err)
 	}
 	return out
+}
+
+func bootstrapModelEntries(t *testing.T, b map[string]any) []map[string]any {
+	t.Helper()
+	raw, ok := b["models"].([]any)
+	if !ok {
+		t.Fatalf("bootstrap models = %#v, want array", b["models"])
+	}
+	models := make([]map[string]any, 0, len(raw))
+	for i, item := range raw {
+		m, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("bootstrap models[%d] = %#v, want object", i, item)
+		}
+		models = append(models, m)
+	}
+	return models
 }
 
 func TestSecurityAndStatic(t *testing.T) {
@@ -479,6 +552,329 @@ func TestBootstrapAndThreads(t *testing.T) {
 	}
 }
 
+func TestBootstrapCarriesProviderModels(t *testing.T) {
+	t.Setenv("FAKE_MODEL_PROVIDERS", "multi")
+	t.Setenv("FAKE_MODEL_PROVIDER", "A")
+	t.Setenv("FAKE_MODEL", "shared")
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status %d", res.StatusCode)
+	}
+	b := decode(t, res)
+	if b["provider"] != "A" || b["defaultModel"] != "shared" {
+		t.Fatalf("bootstrap provider/defaultModel = %#v/%#v, want A/shared", b["provider"], b["defaultModel"])
+	}
+	models := bootstrapModelEntries(t, b)
+	seen := map[string]string{}
+	sharedProviders := []string{}
+	for _, m := range models {
+		provider, _ := m["provider"].(string)
+		providerLabel, _ := m["providerLabel"].(string)
+		value, _ := m["value"].(string)
+		if provider == "" || providerLabel == "" || value == "" {
+			t.Fatalf("model = %#v, want provider, providerLabel and value", m)
+		}
+		key := provider + "/" + value
+		if _, exists := seen[key]; exists {
+			t.Fatalf("duplicate model pair %s in %#v", key, models)
+		}
+		seen[key] = providerLabel
+		if value == "shared" {
+			sharedProviders = append(sharedProviders, provider)
+		}
+	}
+	want := map[string]string{
+		"A/shared": "Provider A",
+		"A/only-a": "Provider A",
+		"B/shared": "Provider B",
+		"B/only-b": "Provider B",
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("models = %#v, want %#v", models, want)
+	}
+	for key, label := range want {
+		if seen[key] != label {
+			t.Fatalf("model %s providerLabel = %q, want %q (models=%#v)", key, seen[key], label, models)
+		}
+	}
+	if len(sharedProviders) != 2 || sharedProviders[0] == sharedProviders[1] {
+		t.Fatalf("shared providers = %#v, want distinct providers A and B", sharedProviders)
+	}
+}
+
+func TestBootstrapKeepsAvailableProvidersAfterOneFailure(t *testing.T) {
+	t.Setenv("FAKE_MODEL_PROVIDERS", "multi")
+	t.Setenv("FAKE_MODEL_PROVIDER", "A")
+	t.Setenv("FAKE_MODEL", "shared")
+	t.Setenv("FAKE_FAIL_MODEL_PROVIDER", "B")
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status %d", res.StatusCode)
+	}
+	b := decode(t, res)
+	if b["provider"] != "A" || b["defaultModel"] != "shared" {
+		t.Fatalf("bootstrap provider/defaultModel = %#v/%#v, want A/shared", b["provider"], b["defaultModel"])
+	}
+	models := bootstrapModelEntries(t, b)
+	if len(models) != 2 {
+		t.Fatalf("models = %#v, want only A's two models", models)
+	}
+	seen := map[string]bool{}
+	for _, m := range models {
+		provider, _ := m["provider"].(string)
+		providerLabel, _ := m["providerLabel"].(string)
+		value, _ := m["value"].(string)
+		if provider != "A" || providerLabel != "Provider A" {
+			t.Fatalf("model = %#v, must stay attributed to A and never be relabeled as B", m)
+		}
+		key := provider + "/" + value
+		if seen[key] {
+			t.Fatalf("duplicate model pair %s in %#v", key, models)
+		}
+		seen[key] = true
+	}
+	if !seen["A/shared"] || !seen["A/only-a"] {
+		t.Fatalf("models = %#v, want A/shared and A/only-a", models)
+	}
+}
+
+func TestBootstrapUsesLegacyModelList(t *testing.T) {
+	t.Setenv("FAKE_MODEL_PROVIDERS", "legacy")
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status %d", res.StatusCode)
+	}
+	b := decode(t, res)
+	if b["provider"] != "fake-provider" || b["defaultModel"] != "m1" {
+		t.Fatalf("bootstrap provider/defaultModel = %#v/%#v, want fake-provider/m1", b["provider"], b["defaultModel"])
+	}
+	models := bootstrapModelEntries(t, b)
+	if len(models) != 1 {
+		t.Fatalf("models = %#v, want only legacy visible model m1", models)
+	}
+	m := models[0]
+	if m["value"] != "m1" || m["provider"] != "fake-provider" || m["providerLabel"] != "fake-provider" {
+		t.Fatalf("legacy model = %#v, want m1 attributed to fake-provider", m)
+	}
+}
+
+func writeBootstrapConfigFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return path
+}
+
+func bootstrapCatalogJSON(t *testing.T, entries ...map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"models": entries})
+	if err != nil {
+		t.Fatalf("marshal catalog: %v", err)
+	}
+	return string(raw)
+}
+
+func TestBootstrapCarriesConfigProfileSources(t *testing.T) {
+	home := t.TempDir()
+	baseCatalog := writeBootstrapConfigFile(t, home, "base-catalog.json", bootstrapCatalogJSON(t,
+		map[string]any{"slug": "base-a", "display_name": "Base A", "description": "a", "default_reasoning_level": "low", "supported_reasoning_levels": []any{map[string]any{"effort": "low"}}, "visibility": "list"},
+		map[string]any{"slug": "base-b", "display_name": "Base B", "description": "b", "default_reasoning_level": "high", "supported_reasoning_levels": []any{map[string]any{"effort": "high"}}, "visibility": "list"},
+	))
+	wbCatalog := writeBootstrapConfigFile(t, home, "wb-catalog.json", bootstrapCatalogJSON(t,
+		map[string]any{"slug": "wb-a", "display_name": "WorkBuddy A", "description": "wb", "default_reasoning_level": "medium", "supported_reasoning_levels": []any{map[string]any{"effort": "medium"}}, "visibility": "list"},
+	))
+	writeBootstrapConfigFile(t, home, "config.toml", fmt.Sprintf(`model = "base-b"
+model_provider = "bailian"
+model_catalog_json = %q
+model_reasoning_effort = "high"
+
+[model_providers.bailian]
+name = "Bailian"
+base_url = "https://bailian.invalid/v1"
+env_key = "BAILIAN_SECRET_ENV"
+api_key = "sk-base-secret"
+`, baseCatalog))
+	writeBootstrapConfigFile(t, home, "wb2api.config.toml", fmt.Sprintf(`model = "wb-a"
+model_provider = "wb2api"
+model_catalog_json = %q
+model_reasoning_effort = "medium"
+
+[model_providers.wb2api]
+name = "WorkBuddy"
+base_url = "https://wb.invalid/v1"
+env_key = "WB_SECRET_ENV"
+api_key = "sk-wb-secret"
+`, wbCatalog))
+
+	t.Setenv("FAKE_MODEL_PROVIDER", "bailian")
+	t.Setenv("FAKE_MODEL", "base-b")
+	_, ts, _ := newServerWithConfig(t, func(cfg *Config) { cfg.CodexHome = home })
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatalf("read bootstrap: %v", err)
+	}
+	var b map[string]any
+	if err := json.Unmarshal(body, &b); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if b["provider"] != "bailian" || b["defaultModel"] != "base-b" || b["defaultSource"] != "base" {
+		t.Fatalf("bootstrap provider/defaultModel/defaultSource = %#v/%#v/%#v, want bailian/base-b/base", b["provider"], b["defaultModel"], b["defaultSource"])
+	}
+	models := bootstrapModelEntries(t, b)
+	if len(models) != 3 {
+		t.Fatalf("models = %#v, want 2 base + 1 wb2api", models)
+	}
+	want := []struct{ source, value, provider, providerLabel string }{
+		{"base", "base-a", "bailian", "Bailian"},
+		{"base", "base-b", "bailian", "Bailian"},
+		{"wb2api", "wb-a", "wb2api", "WorkBuddy"},
+	}
+	for i, w := range want {
+		m := models[i]
+		if m["source"] != w.source || m["sourceLabel"] != w.source || m["value"] != w.value ||
+			m["provider"] != w.provider || m["providerLabel"] != w.providerLabel {
+			t.Fatalf("models[%d] = %#v, want %+v", i, m, w)
+		}
+		if _, has := m["disabled"]; has {
+			t.Fatalf("models[%d] unexpectedly disabled: %#v", i, m)
+		}
+		if _, has := m["disabledReason"]; has {
+			t.Fatalf("models[%d] unexpectedly has disabledReason: %#v", i, m)
+		}
+	}
+	if models[1]["isDefault"] != true || models[2]["isDefault"] != true {
+		t.Fatalf("source current models should be default: %#v", models)
+	}
+
+	raw := string(body)
+	for _, forbidden := range []string{
+		baseCatalog, wbCatalog, "sk-base-secret", "sk-wb-secret", "BAILIAN_SECRET_ENV", "WB_SECRET_ENV",
+		"model_providers", "base_url", `"layer"`, `"Layer"`,
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("bootstrap response leaked %q: %s", forbidden, raw)
+		}
+	}
+}
+
+type webManagedSource struct{}
+
+func (webManagedSource) Instances() []mg.InstanceInfo {
+	return []mg.InstanceInfo{
+		{ID: "acct", DisplayName: "Managed Account", AdapterName: "qoder"},
+		{ID: "broken", DisplayName: "Broken Account", AdapterName: "qoder"},
+	}
+}
+
+func (webManagedSource) Catalog(context.Context) mg.Catalog {
+	return mg.Catalog{
+		Models: []mg.Model{{
+			Key:         mg.ModelKey{Instance: "acct", Model: "vision"},
+			DisplayName: "Vision", ContextWindow: 128000,
+			Capabilities: mg.ModelCapabilities{
+				Vision: mg.ImageCapability{State: mg.CapabilitySupported},
+				Tools:  mg.ToolSupport{Function: mg.CapabilitySupported, Custom: mg.CapabilityUnknown},
+			},
+		}},
+		Issues: []mg.CatalogIssue{{
+			Instance: "broken",
+			Err:      fmt.Errorf("%w: private-token at https://private.invalid", mg.ErrAuthentication),
+		}},
+	}
+}
+
+func (webManagedSource) Target(instance mg.InstanceID) (mg.ProviderTarget, error) {
+	return mg.ProviderTarget{
+		ProviderID: "cdx_modelgw_" + string(instance),
+		BaseURL:    "http://127.0.0.1:49999/providers/private-route/v1",
+		EnvKey:     "CDX_MODEL_GATEWAY_TOKEN",
+	}, nil
+}
+
+func (webManagedSource) Environment() []string {
+	return []string{"CDX_MODEL_GATEWAY_TOKEN=private-gateway-token"}
+}
+
+func TestBootstrapShowsManagedCapabilitiesWithoutInternalDetails(t *testing.T) {
+	_, ts, _ := newServerWithConfig(t, func(cfg *Config) {
+		cfg.CodexHome = t.TempDir()
+		cfg.ManagedProviders = webManagedSource{}
+	})
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	if res.StatusCode != 200 {
+		t.Fatalf("bootstrap status = %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bootstrap map[string]any
+	if err := json.Unmarshal(body, &bootstrap); err != nil {
+		t.Fatal(err)
+	}
+	var managed []map[string]any
+	for _, model := range bootstrapModelEntries(t, bootstrap) {
+		if strings.HasPrefix(fmt.Sprint(model["source"]), "managed:") {
+			managed = append(managed, model)
+		}
+	}
+	bySource := map[string]map[string]any{}
+	for _, model := range managed {
+		bySource[fmt.Sprint(model["source"])] = model
+	}
+	vision := bySource["managed:acct"]
+	if vision["value"] != "vision" || vision["visionInput"] != "supported" || vision["functionTools"] != "supported" || vision["customTools"] != "unknown" {
+		t.Fatalf("managed vision capabilities = %#v", vision)
+	}
+	if broken := bySource["managed:broken"]; broken["disabled"] != true || broken["disabledReason"] != "账号凭据不可用" {
+		t.Fatalf("managed broken instance = %#v", broken)
+	}
+	raw := string(body)
+	for _, forbidden := range []string{
+		"private-token", "private.invalid", "127.0.0.1:49999", "private-route",
+		"private-gateway-token", "CDX_MODEL_GATEWAY_TOKEN", "Bearer",
+	} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatalf("bootstrap leaked internal detail %q: %s", forbidden, raw)
+		}
+	}
+}
+
+func TestBootstrapWithoutCodexHomeOmitsConfigSources(t *testing.T) {
+	_, ts, _ := newServer(t)
+
+	res := request(t, ts, "GET", "/api/bootstrap", nil, nil)
+	b := decode(t, res)
+	if b["defaultSource"] != "" {
+		t.Fatalf("defaultSource = %#v, want empty for legacy path", b["defaultSource"])
+	}
+	models := bootstrapModelEntries(t, b)
+	if len(models) != 1 {
+		t.Fatalf("models = %#v, want legacy single model", models)
+	}
+	if models[0]["source"] != "" {
+		t.Fatalf("legacy model source = %#v, want empty", models[0]["source"])
+	}
+	if _, has := models[0]["sourceLabel"]; has {
+		t.Fatalf("legacy model should omit sourceLabel: %#v", models[0])
+	}
+}
+
 func TestAppIconEndpoint(t *testing.T) {
 	_, ts, _ := newServer(t)
 
@@ -578,6 +974,324 @@ func TestRPCWhitelistAndApprovals(t *testing.T) {
 	if p := decode(t, res); len(p["pending"].([]any)) != 0 {
 		t.Fatalf("pending after respond = %#v", p["pending"])
 	}
+}
+
+func readRPCLog(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读取 fake app-server 记录失败: %v", err)
+	}
+	calls := []map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("解析 fake app-server 记录失败: %v (%s)", err, line)
+		}
+		calls = append(calls, entry)
+	}
+	return calls
+}
+
+func assertJSONObject(t *testing.T, label string, got, want map[string]any) {
+	t.Helper()
+	gotRaw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("%s: marshal got: %v", label, err)
+	}
+	wantRaw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("%s: marshal want: %v", label, err)
+	}
+	if string(gotRaw) != string(wantRaw) {
+		t.Fatalf("%s = %s, want %s", label, gotRaw, wantRaw)
+	}
+}
+
+func TestRPCSelectionResumesAndRetriesTurn(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "rpc-log.jsonl")
+	notFoundMarker := filepath.Join(t.TempDir(), "thread-not-found")
+	t.Setenv("FAKE_RPC_LOG", logPath)
+	t.Setenv("FAKE_TURN_NOT_FOUND", notFoundMarker)
+	_, ts, _ := newServer(t)
+
+	params := map[string]any{
+		"threadId": "t1",
+		"model":    "m-b",
+		"input":    []any{map[string]any{"type": "text", "text": "hi"}},
+	}
+	res := request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method":         "turn/start",
+		"params":         params,
+		"modelSelection": map[string]any{"provider": "B", "model": "m-b"},
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("turn/start with modelSelection = %#v", r)
+	}
+
+	calls := readRPCLog(t, logPath)
+	if len(calls) != 3 {
+		t.Fatalf("fake app-server calls = %d (%v), want turn/start, thread/resume, turn/start", len(calls), calls)
+	}
+	wantMethods := []string{"turn/start", "thread/resume", "turn/start"}
+	for i, want := range wantMethods {
+		if calls[i]["method"] != want {
+			t.Fatalf("call[%d] method = %v, want %s", i, calls[i]["method"], want)
+		}
+	}
+	resume, ok := calls[1]["params"].(map[string]any)
+	if !ok {
+		t.Fatalf("thread/resume params = %#v", calls[1]["params"])
+	}
+	assertJSONObject(t, "thread/resume params", resume, map[string]any{
+		"threadId":      "t1",
+		"model":         "m-b",
+		"modelProvider": "B",
+	})
+	for i, idx := range []int{0, 2} {
+		turn, ok := calls[idx]["params"].(map[string]any)
+		if !ok {
+			t.Fatalf("turn/start #%d params = %#v", i+1, calls[idx]["params"])
+		}
+		if _, has := turn["modelProvider"]; has {
+			t.Fatalf("turn/start #%d leaked modelProvider: %#v", i+1, turn)
+		}
+		if _, has := turn["modelSelection"]; has {
+			t.Fatalf("turn/start #%d leaked modelSelection: %#v", i+1, turn)
+		}
+		assertJSONObject(t, fmt.Sprintf("turn/start #%d params", i+1), turn, params)
+	}
+}
+
+func TestRPCSelectionRejectedOutsideSupportedMethods(t *testing.T) {
+	_, ts, _ := newServer(t)
+	for _, method := range []string{"thread/list", "turn/steer", "thread/read"} {
+		res := request(t, ts, "POST", "/api/rpc", map[string]any{
+			"method":         method,
+			"params":         map[string]any{"threadId": "t1", "cwd": "/tmp"},
+			"modelSelection": map[string]any{"provider": "B", "model": "m"},
+		}, nil)
+		if res.StatusCode != 400 {
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			t.Fatalf("%s with modelSelection status = %d, want 400 (%s)", method, res.StatusCode, body)
+		}
+		res.Body.Close()
+	}
+
+	// null 等同于没有提供该字段，不改变旧行为。
+	res := request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method":         "thread/list",
+		"params":         map[string]any{},
+		"modelSelection": nil,
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("thread/list with null modelSelection = %#v", r)
+	}
+}
+
+func TestRPCSelectionRejectsIncomplete(t *testing.T) {
+	_, ts, _ := newServer(t)
+	cases := []struct {
+		name string
+		sel  any
+	}{
+		{"missing model", map[string]any{"provider": "B"}},
+		{"missing provider", map[string]any{"model": "m"}},
+		{"empty object", map[string]any{}},
+		{"empty provider", map[string]any{"provider": "", "model": "m"}},
+		{"empty model", map[string]any{"provider": "B", "model": ""}},
+		{"source without model", map[string]any{"source": "base", "provider": "B"}},
+		{"source without provider", map[string]any{"source": "base", "model": "m"}},
+		{"not an object", "B"},
+	}
+	for _, tc := range cases {
+		res := request(t, ts, "POST", "/api/rpc", map[string]any{
+			"method":         "turn/start",
+			"params":         map[string]any{"threadId": "t1"},
+			"modelSelection": tc.sel,
+		}, nil)
+		if res.StatusCode != 400 {
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			t.Fatalf("%s: status = %d, want 400 (%s)", tc.name, res.StatusCode, body)
+		}
+		res.Body.Close()
+	}
+}
+
+func writeWebModelConfigFixture(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	catalogPath := filepath.Join(dir, "wb-catalog.json")
+	catalog, err := json.Marshal(map[string]any{"models": []any{
+		map[string]any{
+			"slug":                       "wb-a",
+			"display_name":               "WorkBuddy A",
+			"description":                "wb a",
+			"default_reasoning_level":    "low",
+			"supported_reasoning_levels": []any{map[string]any{"effort": "low"}},
+		},
+		map[string]any{
+			"slug":                       "wb-b",
+			"display_name":               "WorkBuddy B",
+			"description":                "wb b",
+			"default_reasoning_level":    "medium",
+			"supported_reasoning_levels": []any{map[string]any{"effort": "medium"}},
+		},
+	}})
+	if err != nil {
+		t.Fatalf("marshal catalog: %v", err)
+	}
+	if err := os.WriteFile(catalogPath, catalog, 0o600); err != nil {
+		t.Fatalf("write catalog: %v", err)
+	}
+	profile := fmt.Sprintf(`model = "wb-a"
+model_provider = "wb2api"
+model_catalog_json = %q
+model_reasoning_effort = "medium"
+
+[hooks]
+on_start = "wb-hook"
+
+[mcp_servers.wb]
+command = "wb-mcp"
+
+[model_providers.wb2api]
+name = "WorkBuddy"
+base_url = "https://wb.invalid/v1"
+env_key = "WB_KEY"
+experimental_bearer_token = "wb-secret"
+`, catalogPath)
+	if err := os.WriteFile(filepath.Join(dir, "wb2api.config.toml"), []byte(profile), 0o600); err != nil {
+		t.Fatalf("write profile: %v", err)
+	}
+	return dir, catalogPath
+}
+
+func TestRPCSelectionWithSourceInjectsThreadModelConfig(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "rpc-log.jsonl")
+	t.Setenv("FAKE_RPC_LOG", logPath)
+	codexHome, catalogPath := writeWebModelConfigFixture(t)
+	_, ts, _ := newServerWithConfig(t, func(cfg *Config) { cfg.CodexHome = codexHome })
+	sel := map[string]any{"source": "wb2api", "provider": "wb2api", "model": "wb-b"}
+
+	res := request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method":         "thread/start",
+		"params":         map[string]any{"cwd": "/tmp"},
+		"modelSelection": sel,
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("thread/start with source = %#v", r)
+	}
+	res = request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method":         "thread/resume",
+		"params":         map[string]any{"threadId": "t1", "model": "wb-b", "modelProvider": "wb2api"},
+		"modelSelection": sel,
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("thread/resume with source = %#v", r)
+	}
+
+	calls := readRPCLog(t, logPath)
+	if len(calls) != 2 {
+		t.Fatalf("fake app-server calls = %d (%v), want thread/start, thread/resume", len(calls), calls)
+	}
+	if calls[0]["method"] != "thread/start" || calls[1]["method"] != "thread/resume" {
+		t.Fatalf("methods = %v,%v", calls[0]["method"], calls[1]["method"])
+	}
+	for i, call := range calls {
+		params, ok := call["params"].(map[string]any)
+		if !ok {
+			t.Fatalf("call[%d] params = %#v", i, call["params"])
+		}
+		for _, key := range []string{"source", "modelSelection"} {
+			if _, has := params[key]; has {
+				t.Fatalf("call[%d] leaked %s: %#v", i, key, params)
+			}
+		}
+		if params["model"] != "wb-b" || params["modelProvider"] != "wb2api" {
+			t.Fatalf("call[%d] model/provider = %v/%v, want wb-b/wb2api", i, params["model"], params["modelProvider"])
+		}
+		config, ok := params["config"].(map[string]any)
+		if !ok {
+			t.Fatalf("call[%d] config = %#v", i, params["config"])
+		}
+		if config["model"] != "wb-b" || config["model_provider"] != "wb2api" || config["model_catalog_json"] != catalogPath {
+			t.Fatalf("call[%d] config model keys = %#v", i, config)
+		}
+		if config["model_reasoning_effort"] != "medium" {
+			t.Fatalf("call[%d] config effort = %#v", i, config["model_reasoning_effort"])
+		}
+		providers, ok := config["model_providers"].(map[string]any)
+		if !ok || len(providers) != 1 {
+			t.Fatalf("call[%d] model_providers = %#v", i, config["model_providers"])
+		}
+		provider, ok := providers["wb2api"].(map[string]any)
+		if !ok || provider["base_url"] != "https://wb.invalid/v1" || provider["experimental_bearer_token"] != "wb-secret" {
+			t.Fatalf("call[%d] selected provider = %#v", i, providers["wb2api"])
+		}
+		for _, forbidden := range []string{"hooks", "mcp_servers", "sandbox_mode", "approval_policy"} {
+			if _, has := config[forbidden]; has {
+				t.Fatalf("call[%d] config leaked %s: %#v", i, forbidden, config)
+			}
+		}
+	}
+}
+
+func TestRPCSelectionRejectsUnknownSourceBeforeRPC(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "rpc-log.jsonl")
+	t.Setenv("FAKE_RPC_LOG", logPath)
+	codexHome, _ := writeWebModelConfigFixture(t)
+	_, ts, _ := newServerWithConfig(t, func(cfg *Config) { cfg.CodexHome = codexHome })
+
+	for _, method := range []string{"thread/start", "thread/resume", "turn/start"} {
+		res := request(t, ts, "POST", "/api/rpc", map[string]any{
+			"method":         method,
+			"params":         map[string]any{"threadId": "t1", "cwd": "/tmp"},
+			"modelSelection": map[string]any{"source": "ghost", "provider": "wb2api", "model": "wb-b"},
+		}, nil)
+		body := decode(t, res)
+		if body["ok"] != false {
+			t.Fatalf("%s with unknown source = %#v, want ok:false", method, body)
+		}
+		errObj, _ := body["error"].(map[string]any)
+		msg, _ := errObj["message"].(string)
+		if msg == "" || strings.Contains(msg, "wb-secret") {
+			t.Fatalf("%s unknown source error = %#v", method, body["error"])
+		}
+	}
+	if data, err := os.ReadFile(logPath); err == nil && strings.TrimSpace(string(data)) != "" {
+		t.Fatalf("fake app-server received calls before unknown source failed: %s", data)
+	}
+}
+
+func TestRPCSelectionWithoutSourceKeepsThreadParamsUnchanged(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "rpc-log.jsonl")
+	t.Setenv("FAKE_RPC_LOG", logPath)
+	codexHome, _ := writeWebModelConfigFixture(t)
+	_, ts, _ := newServerWithConfig(t, func(cfg *Config) { cfg.CodexHome = codexHome })
+	params := map[string]any{"cwd": "/tmp", "model": "m", "modelProvider": "B"}
+	res := request(t, ts, "POST", "/api/rpc", map[string]any{
+		"method":         "thread/start",
+		"params":         params,
+		"modelSelection": map[string]any{"provider": "B", "model": "m"},
+	}, nil)
+	if r := decode(t, res); r["ok"] != true {
+		t.Fatalf("thread/start legacy selection = %#v", r)
+	}
+	calls := readRPCLog(t, logPath)
+	if len(calls) != 1 || calls[0]["method"] != "thread/start" {
+		t.Fatalf("calls = %#v", calls)
+	}
+	got, ok := calls[0]["params"].(map[string]any)
+	if !ok {
+		t.Fatalf("params = %#v", calls[0]["params"])
+	}
+	assertJSONObject(t, "legacy thread/start params", got, params)
 }
 
 func TestSSEHello(t *testing.T) {

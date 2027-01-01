@@ -106,6 +106,33 @@ func TestComposerEnterSendsAndPrimaryDotStops(t *testing.T) {
 	}
 }
 
+func TestComposerDefaultInputHasTwoLines(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+
+	checkHeight := func(stage string) {
+		t.Helper()
+		hit, ok := hitByLabel(d.Snapshot(), "消息")
+		if !ok {
+			t.Fatalf("%s: 找不到输入框「消息」", stage)
+		}
+		want := float32(2*23.2 + 14)
+		if hit.Bounds.Height < want {
+			t.Fatalf("%s: input height = %.1f, want at least %.1f for two lines", stage, hit.Bounds.Height, want)
+		}
+	}
+
+	checkHeight("empty")
+	clickHit(t, d, "消息")
+	if err := d.Type("one line"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	checkHeight("one line draft")
+}
+
 // Shift+Enter 换行，Cmd/Ctrl+Enter 发送。
 func TestComposerShiftEnterNewlineAndPrimaryEnterSends(t *testing.T) {
 	m, f := newTestModel(t)
@@ -449,16 +476,11 @@ func TestComposerFullAccessNeedsAckAndUsesDangerPicker(t *testing.T) {
 	if hasTextContaining(snap, "完全权限已开启") || hasHit(snap, "退出完全权限") {
 		t.Fatalf("full-access strip must not render: %v", labelValues(snap))
 	}
-	dangerColor := gfx.Color{}
-	for _, label := range snap.Labels {
-		if label.Value == "完全权限" {
-			dangerColor = label.Color
-			break
-		}
+	hit, ok = hitByLabel(snap, "完全权限")
+	if !ok {
+		t.Fatalf("找不到完全权限触发器: %v", labelValues(snap))
 	}
-	if dangerColor != gfx.RGB24(0xc62828) {
-		t.Fatalf("full-access picker color = %+v, want light danger red", dangerColor)
-	}
+	assertPaintedRGB(t, snap, triggerIconClip(hit), gfx.RGB24(0xc62828))
 
 	clickHit(t, d, "完全权限")
 	if err := d.Paint(); err != nil {
@@ -700,6 +722,10 @@ func TestComposerModelAndEffortPickers(t *testing.T) {
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
 	}
+	clickHit(t, d, "provider 未确认")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
 	clickHit(t, d, "GPT-5 Mini")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
@@ -761,5 +787,617 @@ func TestComposerAutoSendAfterTurnCompletes(t *testing.T) {
 	}
 	if got := f.RPCCount("turn/start"); got != 1 {
 		t.Fatalf("再次绘制不应重发: turn/start calls = %d", got)
+	}
+}
+
+// pairPickerBoot 是 A/B 两个 provider 的目录：shared 同名不合并。
+func pairPickerBoot() *api.Bootstrap {
+	return &api.Bootstrap{Models: []api.Model{
+		{Value: "shared", Label: "Shared", Provider: "A", ProviderLabel: "服务商甲"},
+		{Value: "only-a", Label: "Only A", Provider: "A", ProviderLabel: "服务商甲"},
+		{Value: "shared", Label: "Shared", Provider: "B", ProviderLabel: "服务商乙"},
+		{Value: "only-b", Label: "Only B", Provider: "B", ProviderLabel: "服务商乙"},
+	}}
+}
+
+// switchPickerModel 准备已有历史、provider 确认为 A 的线程，用户显式选了
+// (B, shared)；Fake 按 resume→turn 应答并记录全部 RPC。
+func switchPickerModel(t *testing.T) (*Model, *apptest.Fake) {
+	t.Helper()
+	m, f := newTestModel(t)
+	m.S.Boot = pairPickerBoot()
+	m.S.CurrentID = "t1"
+	m.S.Current = &app.Conversation{ThreadID: "t1", ModelProvider: "A", Turns: []app.Turn{{ID: "turn1"}}}
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Cwd: "/work"}}
+	m.S.WorkDir = "/work"
+	m.S.SetModelChoice(api.ModelSelection{Provider: "B", Model: "shared"})
+	f.RPCFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1"},"model":"old-model","modelProvider":"B"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"u2"}}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	return m, f
+}
+
+func checkedHits(s vapp.Snapshot, label string) int {
+	n := 0
+	for _, h := range s.Hits {
+		if h.Label == label && !h.Container && h.Checked {
+			n++
+		}
+	}
+	return n
+}
+
+func rpcMethods(f *apptest.Fake) []string {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	var out []string
+	for _, c := range f.RPCCalls {
+		out = append(out, c.Method)
+	}
+	return out
+}
+
+// 一级菜单只列 provider，展开后二级菜单列出该 provider 的模型；同名模型
+// 保留两项，只勾当前对，点击模型只改待发送选择，不发任何 RPC。
+func TestModelPickerUsesProviderSubmenusAndCarriesProviderLabels(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.Boot = pairPickerBoot()
+	m.S.Model = "shared"
+	m.S.ModelProvider = "A"
+	d := openDriver(t, m)
+
+	clickHit(t, d, "服务商甲 · Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	for _, want := range []string{"服务商甲", "服务商乙"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("一级菜单缺少 provider %q: %v", want, labelValues(snap))
+		}
+	}
+	for _, hidden := range []string{"Only A", "Only B"} {
+		if hasHit(snap, hidden) {
+			t.Fatalf("一级菜单不应平铺模型 %q: %v", hidden, labelValues(snap))
+		}
+	}
+
+	clickHit(t, d, "服务商甲")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	for _, want := range []string{"Shared", "Only A"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("二级菜单缺少服务商甲的模型 %q: %v", want, labelValues(snap))
+		}
+	}
+	if hasHit(snap, "Only B") {
+		t.Fatalf("服务商甲的二级菜单混入另一个 provider: %v", labelValues(snap))
+	}
+	if n := checkedHits(snap, "Shared"); n != 1 {
+		t.Fatalf("当前对 (A, shared) 勾选数 = %d, want 1", n)
+	}
+
+	clickHit(t, d, "服务商乙")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	for _, want := range []string{"Shared", "Only B"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("二级菜单缺少服务商乙的模型 %q: %v", want, labelValues(snap))
+		}
+	}
+	if hasHit(snap, "Only A") {
+		t.Fatalf("服务商乙的二级菜单混入另一个 provider: %v", labelValues(snap))
+	}
+	if n := checkedHits(snap, "Shared"); n != 0 {
+		t.Fatalf("非当前对 (B, shared) 不应勾选: %d", n)
+	}
+
+	clickHit(t, d, "Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if choice := m.S.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+		t.Fatalf("选择 = %+v, want (\"\", B, shared)", choice)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("点击菜单不应发 RPC: %v", calls)
+	}
+	if hasTextWrapped(d.Snapshot(), "上下文将发送给") {
+		t.Fatal("仅选择模型不应弹确认")
+	}
+	if !hasHit(d.Snapshot(), "服务商乙 · Shared") {
+		t.Fatalf("触发器未显示新选择: %v", labelValues(d.Snapshot()))
+	}
+}
+
+// 键盘同样可以进入 provider 子菜单并选择其中的模型。
+func TestModelPickerUsesKeyboardModelSubmenu(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.Boot = pairPickerBoot()
+	m.S.Model = "shared"
+	m.S.ModelProvider = "A"
+	d := openDriver(t, m)
+
+	clickHit(t, d, "服务商甲 · Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if hasHit(d.Snapshot(), "Only A") {
+		t.Fatalf("一级菜单不应预先展开模型: %v", labelValues(d.Snapshot()))
+	}
+	for _, key := range []gfx.Key{gfx.KeyDown, gfx.KeyRight} {
+		if err := d.Key(key, 0); err != nil {
+			t.Fatalf("press %v: %v", key, err)
+		}
+		if err := d.Paint(); err != nil {
+			t.Fatalf("paint after %v: %v", key, err)
+		}
+	}
+	if !hasHit(d.Snapshot(), "Only A") {
+		t.Fatalf("Right 未展开 provider 子菜单: %v", labelValues(d.Snapshot()))
+	}
+	if err := d.Key(gfx.KeyLeft, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if hasHit(d.Snapshot(), "Only A") {
+		t.Fatalf("Left 未退出 provider 子菜单: %v", labelValues(d.Snapshot()))
+	}
+	for _, key := range []gfx.Key{gfx.KeyRight, gfx.KeyDown, gfx.KeyEnter} {
+		if err := d.Key(key, 0); err != nil {
+			t.Fatalf("press %v: %v", key, err)
+		}
+		if err := d.Paint(); err != nil {
+			t.Fatalf("paint after %v: %v", key, err)
+		}
+	}
+	if choice := m.S.ModelChoice(); choice.Provider != "A" || choice.Model != "only-a" {
+		t.Fatalf("键盘选择 = %+v, want (A, only-a)", choice)
+	}
+	if !hasHit(d.Snapshot(), "服务商甲 · Only A") {
+		t.Fatalf("触发器未显示键盘选择: %v", labelValues(d.Snapshot()))
+	}
+}
+
+// 线程返回、目录已消失的模型对也要出现在菜单里，带 provider 且勾选。
+func TestModelPickerIncludesSessionOnlyPair(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.Boot = pairPickerBoot()
+	f.RPCFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九","model":"retired","modelProvider":"B"}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	if err := m.S.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	d := openDriver(t, m)
+
+	clickHit(t, d, "B · retired")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "服务商乙")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	if n := checkedHits(snap, "retired"); n != 1 {
+		t.Fatalf("会话模型对勾选数 = %d, want 1: %v", n, labelValues(snap))
+	}
+	if !hasTextContaining(snap, "来自该会话") {
+		t.Fatalf("会话模型对缺少来源说明: %v", labelValues(snap))
+	}
+}
+
+// 历史线程 A 显式选 B 后点发送：先确认（零 RPC、草稿保留），取消仍零
+// RPC，确认后按 resume→turn 发送。
+func TestProviderSwitchSendConfirmsBeforeRPC(t *testing.T) {
+	m, f := switchPickerModel(t)
+	d := openDriver(t, m)
+
+	clickHit(t, d, "消息")
+	if err := d.Type("换 provider"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "发送")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	if !hasTextWrapped(snap, "当前会话上下文将发送给服务商乙") {
+		t.Fatalf("首帧缺少确认文案: %v", labelValues(snap))
+	}
+	if !hasTextContaining(snap, "服务商甲") {
+		t.Fatalf("确认框未显示当前 provider: %v", labelValues(snap))
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("确认前不应有 RPC: %v", calls)
+	}
+	if m.S.Draft() != "换 provider" {
+		t.Fatalf("确认前草稿被清: %q", m.S.Draft())
+	}
+
+	clickHit(t, d, "取消")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("取消后不应有 RPC: %v", calls)
+	}
+	if hasTextWrapped(d.Snapshot(), "上下文将发送给") {
+		t.Fatal("取消后确认框仍打开")
+	}
+	if m.S.Draft() != "换 provider" {
+		t.Fatalf("取消后草稿丢失: %q", m.S.Draft())
+	}
+	if choice := m.S.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+		t.Fatalf("取消改了选择: %+v", choice)
+	}
+
+	clickHit(t, d, "发送")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "确认切换")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	methods := rpcMethods(f)
+	if len(methods) != 2 || methods[0] != "thread/resume" || methods[1] != "turn/start" {
+		t.Fatalf("确认后 RPC = %v, want [thread/resume turn/start]", methods)
+	}
+	params, ok := f.RPCCalls[0].Params.(map[string]any)
+	if !ok || params["threadId"] != "t1" || params["model"] != "shared" || params["modelProvider"] != "B" {
+		t.Fatalf("resume params = %+v", f.RPCCalls[0].Params)
+	}
+	if m.S.Draft() != "" || m.draftField.Text() != "" {
+		t.Fatalf("确认后草稿未清: state=%q field=%q", m.S.Draft(), m.draftField.Text())
+	}
+}
+
+// auto-send 遇到同一情况也先弹框；取消保留消息且不再每帧追问。
+func TestProviderSwitchAutoSendAsksFirstAndCancelKeepsMessage(t *testing.T) {
+	m, f := switchPickerModel(t)
+	m.S.AutoSend = &app.QueuedMessage{Text: "自动发送"}
+	d := openDriver(t, m)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !hasTextWrapped(d.Snapshot(), "当前会话上下文将发送给服务商乙") {
+		t.Fatalf("auto-send 未先弹确认: %v", labelValues(d.Snapshot()))
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("确认前不应有 RPC: %v", calls)
+	}
+	if m.S.AutoSend == nil {
+		t.Fatal("确认前 AutoSend 被清")
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("再次绘制不应绕过确认: %v", calls)
+	}
+
+	clickHit(t, d, "取消")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("取消后不应有 RPC: %v", calls)
+	}
+	if hasTextWrapped(d.Snapshot(), "上下文将发送给") {
+		t.Fatal("取消后每帧重新弹框")
+	}
+	if m.S.AutoSend == nil {
+		t.Fatal("取消不应丢掉 AutoSend 消息")
+	}
+}
+
+// auto-send 的确认走 SendConfirmed：优先消费 AutoSend，按 resume→turn。
+func TestProviderSwitchAutoSendConfirmSends(t *testing.T) {
+	m, f := switchPickerModel(t)
+	m.S.AutoSend = &app.QueuedMessage{Text: "自动发送"}
+	d := openDriver(t, m)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "确认切换")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	methods := rpcMethods(f)
+	if len(methods) != 2 || methods[0] != "thread/resume" || methods[1] != "turn/start" {
+		t.Fatalf("确认后 RPC = %v, want [thread/resume turn/start]", methods)
+	}
+	if m.S.AutoSend != nil {
+		t.Fatalf("确认后 AutoSend 未消费: %+v", m.S.AutoSend)
+	}
+}
+
+// 确认时回合仍在运行：提示 ErrTurnRunning，草稿与确认框都保留，稍后可再
+// 确认成功。
+func TestProviderSwitchConfirmWhileRunningAsksAgainLater(t *testing.T) {
+	m, f := switchPickerModel(t)
+	d := openDriver(t, m)
+	clickHit(t, d, "消息")
+	if err := d.Type("稍后再发"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "发送")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	m.S.Current.Running = true
+	clickHit(t, d, "确认切换")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("运行中确认不应有 RPC: %v", calls)
+	}
+	if m.S.Draft() != "稍后再发" {
+		t.Fatalf("运行中确认丢了草稿: %q", m.S.Draft())
+	}
+	if countToastContaining(m, "当前回合仍在运行") == 0 {
+		t.Fatal("缺少 ErrTurnRunning 提示")
+	}
+	if !hasTextWrapped(d.Snapshot(), "上下文将发送给") {
+		t.Fatal("运行中确认后应保留确认框以便稍后再确认")
+	}
+
+	m.S.Current.Running = false
+	clickHit(t, d, "确认切换")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	methods := rpcMethods(f)
+	if len(methods) != 2 || methods[0] != "thread/resume" || methods[1] != "turn/start" {
+		t.Fatalf("再次确认 RPC = %v, want [thread/resume turn/start]", methods)
+	}
+	if m.S.Draft() != "" {
+		t.Fatalf("再次确认后草稿未清: %q", m.S.Draft())
+	}
+}
+
+// sourcePickerBoot 是 base / wb2api 两个来源：provider 显示名都是「百炼」，
+// shared 两边都有只靠来源区分；profile 的 glm-5.3 是不可用的禁用项。
+func sourcePickerBoot() *api.Bootstrap {
+	return &api.Bootstrap{
+		OK: true, CWD: "/work", Provider: "A", DefaultModel: "shared", DefaultSource: "base",
+		Models: []api.Model{
+			{Value: "shared", Label: "Shared", Provider: "A", ProviderLabel: "百炼", Source: "base", SourceLabel: "基础"},
+			{Value: "only-base", Label: "Only Base", Provider: "A", ProviderLabel: "百炼", Source: "base", SourceLabel: "基础"},
+			{Value: "shared", Label: "Shared", Provider: "A", ProviderLabel: "百炼", Source: "wb2api", SourceLabel: "wb2api"},
+			{Value: "glm-5.3", Label: "GLM 5.3", Provider: "A", ProviderLabel: "百炼", Source: "wb2api", SourceLabel: "wb2api",
+				Disabled: true, DisabledReason: "目录不可用"},
+		},
+	}
+}
+
+// 一级菜单按 (source, provider) 分组并用 sourceLabel 消歧；展开后二级菜单
+// 只列该组的模型，当前项按完整三元组勾选，点击只改待发送选择，无 RPC。
+func TestModelPickerGroupsBySourceAndMarksTriple(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.Boot = sourcePickerBoot()
+	m.S.SetModelChoice(api.ModelSelection{Source: "base", Provider: "A", Model: "shared"})
+	d := openDriver(t, m)
+
+	if !hasHit(d.Snapshot(), "百炼 · 基础 · Shared") {
+		t.Fatalf("触发器未显示当前三元组: %v", labelValues(d.Snapshot()))
+	}
+	clickHit(t, d, "百炼 · 基础 · Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	for _, want := range []string{"百炼（基础）", "百炼（wb2api）"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("菜单缺少按来源消歧的分组标签 %q: %v", want, labelValues(snap))
+		}
+	}
+	for _, hidden := range []string{"Only Base", "GLM 5.3"} {
+		if hasHit(snap, hidden) {
+			t.Fatalf("一级菜单不应平铺模型 %q: %v", hidden, labelValues(snap))
+		}
+	}
+
+	clickHit(t, d, "百炼（基础）")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	for _, want := range []string{"Shared", "Only Base"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("基础来源的二级菜单缺少模型 %q: %v", want, labelValues(snap))
+		}
+	}
+	if hasHit(snap, "GLM 5.3") {
+		t.Fatalf("基础来源的二级菜单混入另一个来源: %v", labelValues(snap))
+	}
+	if n := checkedHits(snap, "Shared"); n != 1 {
+		t.Fatalf("当前三元组 (base, A, shared) 勾选数 = %d, want 1", n)
+	}
+
+	clickHit(t, d, "百炼（wb2api）")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap = d.Snapshot()
+	for _, want := range []string{"Shared", "GLM 5.3"} {
+		if !hasHit(snap, want) {
+			t.Fatalf("wb2api 来源的二级菜单缺少模型 %q: %v", want, labelValues(snap))
+		}
+	}
+	if hasHit(snap, "Only Base") {
+		t.Fatalf("wb2api 来源的二级菜单混入另一个来源: %v", labelValues(snap))
+	}
+	if n := checkedHits(snap, "Shared"); n != 0 {
+		t.Fatalf("同名同 provider 的另一来源不应勾选: %d", n)
+	}
+
+	clickHit(t, d, "Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if choice := m.S.ModelChoice(); choice.Source != "wb2api" || choice.Provider != "A" || choice.Model != "shared" {
+		t.Fatalf("选择 = %+v, want (wb2api, A, shared)", choice)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("点击菜单不应发 RPC: %v", calls)
+	}
+	if !hasHit(d.Snapshot(), "百炼 · wb2api · Shared") {
+		t.Fatalf("触发器未显示新三元组: %v", labelValues(d.Snapshot()))
+	}
+}
+
+// 禁用项展示禁用原因且不可提交：点击既不改变选择也不发 RPC。
+func TestModelPickerDisabledItemShowsReasonAndIsNotSelectable(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.Boot = sourcePickerBoot()
+	m.S.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "shared"})
+	d := openDriver(t, m)
+
+	clickHit(t, d, "百炼 · wb2api · Shared")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "百炼（wb2api）")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	hit, ok := hitByLabel(d.Snapshot(), "GLM 5.3")
+	if !ok {
+		t.Fatalf("菜单缺少禁用项: %v", labelValues(d.Snapshot()))
+	}
+	if !hit.Disabled {
+		t.Fatalf("禁用项未标记 Disabled: %+v", hit)
+	}
+	if !strings.Contains(hit.Description, "目录不可用") {
+		t.Fatalf("禁用项未展示原因: %q", hit.Description)
+	}
+	clickHit(t, d, "GLM 5.3")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if choice := m.S.ModelChoice(); choice.Source != "wb2api" || choice.Provider != "A" || choice.Model != "shared" {
+		t.Fatalf("禁用项改了选择: %+v", choice)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("点击禁用项不应发 RPC: %v", calls)
+	}
+}
+
+// 跨来源同 provider 的确认框用来源名消歧；取消零 RPC，确认后 resume 顶层
+// 带完整三元组、成功后才更新已确认来源。
+func TestProviderSwitchCrossSourceShowsSourceAndResumes(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.Boot = sourcePickerBoot()
+	m.S.CurrentID = "t1"
+	m.S.Current = &app.Conversation{ThreadID: "t1", ModelProvider: "A", ModelSource: "base", Turns: []app.Turn{{ID: "turn1"}}}
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Cwd: "/work"}}
+	m.S.WorkDir = "/work"
+	m.S.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "shared"})
+	f.RPCFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"A"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"u2"}}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+	d := openDriver(t, m)
+
+	clickHit(t, d, "消息")
+	if err := d.Type("跨来源"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "发送")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.Snapshot()
+	if !hasTextWrapped(snap, "当前会话上下文将发送给百炼 · wb2api") {
+		t.Fatalf("确认文案缺少来源消歧: %v", labelValues(snap))
+	}
+	if !hasTextContaining(snap, "百炼 · 基础") {
+		t.Fatalf("确认框未显示当前来源: %v", labelValues(snap))
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("确认前不应有 RPC: %v", calls)
+	}
+
+	clickHit(t, d, "取消")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rpcMethods(f); len(calls) != 0 {
+		t.Fatalf("取消后不应有 RPC: %v", calls)
+	}
+
+	clickHit(t, d, "发送")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickHit(t, d, "确认切换")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	methods := rpcMethods(f)
+	if len(methods) != 2 || methods[0] != "thread/resume" || methods[1] != "turn/start" {
+		t.Fatalf("确认后 RPC = %v, want [thread/resume turn/start]", methods)
+	}
+	resume, ok := f.LastRPC("thread/resume")
+	if !ok || resume.ModelSelection == nil || resume.ModelSelection.Source != "wb2api" ||
+		resume.ModelSelection.Provider != "A" || resume.ModelSelection.Model != "shared" {
+		t.Fatalf("resume envelope = %+v", resume.ModelSelection)
+	}
+	if m.S.Current.ModelSource != "wb2api" || m.S.Current.ModelProvider != "A" {
+		t.Fatalf("confirmed thread = (%q, %q), want (wb2api, A)", m.S.Current.ModelSource, m.S.Current.ModelProvider)
+	}
+}
+
+func TestModelMenuDescriptionIncludesPerModelCapabilities(t *testing.T) {
+	model := api.Model{
+		Description: "由 cdx 提供", VisionInput: "unknown", FunctionTools: "supported", CustomTools: "unsupported",
+	}
+	if got, want := modelMenuDescription(model), "由 cdx 提供 · 视觉：未知 · 函数工具：支持 · 自定义工具：不支持"; got != want {
+		t.Fatalf("description = %q, want %q", got, want)
+	}
+	model.Disabled = true
+	model.DisabledReason = "账号已撤销"
+	if got, want := modelMenuDescription(model), "账号已撤销 · 视觉：未知 · 函数工具：支持 · 自定义工具：不支持"; got != want {
+		t.Fatalf("disabled description = %q, want %q", got, want)
 	}
 }

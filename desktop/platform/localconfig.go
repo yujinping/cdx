@@ -44,6 +44,9 @@ type LocalConfig struct {
 	ViewMode            string      `json:"viewMode,omitempty"`       // "tree" | "workspace" | "attention"
 	SessionLimitEnabled bool        `json:"sessionLimitEnabled,omitempty"`
 	SessionLimitCount   int         `json:"sessionLimitCount,omitempty"`
+	// Cwd is the current workspace, like the Web UI's localStorage cwd.
+	Cwd        string          `json:"cwd,omitempty"`
+	WSExpanded map[string]bool `json:"wsExpanded,omitempty"`
 
 	path string
 }

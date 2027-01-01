@@ -3,8 +3,10 @@ package cdxclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/yujinping/cdx/api"
@@ -162,5 +164,39 @@ func TestAdaptEventAndStatus(t *testing.T) {
 	noThread := adaptEvent(Event{Type: "hello"})
 	if noThread.ThreadID != nil {
 		t.Errorf("empty threadId should map to nil, got %q", *noThread.ThreadID)
+	}
+}
+
+func TestBackendMd2xPreview(t *testing.T) {
+	ctx := context.Background()
+	var gotQuery string
+	srv := newStub(t, func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		if r.URL.Query().Get("path") == "gone.md" {
+			jsonReplyString(w, 404, `{"ok":false,"error":{"message":"文件不存在","code":"not_found"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Md2x-Version", "1.8.12")
+		w.Header().Set("X-Md2x-Warnings", "1")
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, "<h1>hi</h1>")
+	})
+	b := stubClient(srv).Backend()
+	p, err := b.Md2xPreview(ctx, "/repo", "README.md", "dark")
+	if err != nil {
+		t.Fatalf("Md2xPreview: %v", err)
+	}
+	if string(p.HTML) != "<h1>hi</h1>" || p.Version != "1.8.12" || p.Warnings != 1 {
+		t.Errorf("preview = %+v", p)
+	}
+	if !strings.Contains(gotQuery, "cwd=%2Frepo") || !strings.Contains(gotQuery, "path=README.md") || !strings.Contains(gotQuery, "theme=dark") {
+		t.Errorf("query = %s", gotQuery)
+	}
+
+	_, err = b.Md2xPreview(ctx, "/repo", "gone.md", "dark")
+	var me *app.Md2xError
+	if !errors.As(err, &me) || me.Code != "not_found" {
+		t.Fatalf("err = %v, want Md2xError not_found", err)
 	}
 }

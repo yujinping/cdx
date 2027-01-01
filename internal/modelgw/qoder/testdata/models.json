@@ -1,0 +1,43 @@
+{
+  "models": [
+    {
+      "modelId": "openai-text",
+      "displayName": "OpenAI Text",
+      "source": "system",
+      "format": "openai",
+      "isVl": false,
+      "isReasoning": false,
+      "maxInputTokens": 128000,
+      "enabled": true
+    },
+    {
+      "modelId": "openai-vision",
+      "displayName": "OpenAI Vision",
+      "source": "system",
+      "format": "openai",
+      "isVl": true,
+      "isReasoning": true,
+      "maxInputTokens": 200000,
+      "enabled": true
+    },
+    {
+      "modelId": "anthropic-text",
+      "displayName": "Anthropic Text",
+      "source": "system",
+      "format": "anthropic",
+      "isVl": false,
+      "isReasoning": false,
+      "maxInputTokens": 100000,
+      "enabled": true
+    },
+    {
+      "modelId": "disabled",
+      "displayName": "Disabled",
+      "format": "openai",
+      "isVl": true,
+      "maxInputTokens": 10000,
+      "enabled": false
+    }
+  ],
+  "defaultModelId": "openai-text"
+}

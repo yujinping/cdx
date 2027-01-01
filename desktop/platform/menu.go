@@ -83,12 +83,19 @@ func Menus(a Actions) []vapp.Menu {
 // (Windows, Linux) report ErrUnsupported, which is not an error for the app:
 // the same commands stay reachable from the page's own shortcuts and buttons.
 func InstallMenu(host MenuHost, a Actions) error {
+	return installMenu(host, a, localizeInstalledSystemMenus)
+}
+
+func installMenu(host MenuHost, a Actions, localize func()) error {
 	if host == nil {
 		return nil
 	}
 	err := host.SetMenuBar(Menus(a))
 	if err != nil && errors.Is(err, vapp.ErrUnsupported) {
 		return nil
+	}
+	if err == nil {
+		localize()
 	}
 	return err
 }

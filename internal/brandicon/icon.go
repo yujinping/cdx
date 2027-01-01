@@ -1,5 +1,6 @@
-// Package brandicon 光栅化 CDX 的应用图标：深色渐变底 + 蒜绿渐变粗 `>_`
-// 提示符（下划线是命令提示符光标）。
+// Package brandicon 光栅化 CDX 的应用图标：PWA 使用深色渐变底 + 蒜绿渐变粗
+// `>_` 提示符；macOS 应用图标使用白底圆角方块 + 居中黑色圆章（下划线是命令
+// 提示符光标）。
 //
 // 图标是纯静态产物，唯一真源就是本文件的几何与配色常量。改完常量后重新出图：
 //
@@ -27,6 +28,10 @@ const (
 const (
 	macOSContent = 824.0 / 1024.0
 	macOSRadius  = 185.4 / 1024.0
+	macOSBorder  = 8.0 / 1024.0
+	macOSCircle  = 286.0 / 1024.0
+	macOSRing    = 262.0 / 1024.0
+	macOSRingW   = 5.0 / 1024.0
 )
 
 var (
@@ -34,6 +39,12 @@ var (
 	bgBot = rgb{0x07, 0x08, 0x0a}
 	fgTop = rgb{0xd2, 0xfc, 0x7c}
 	fgBot = rgb{0x98, 0xe0, 0x34}
+
+	macOSTile    = rgb{0xff, 0xff, 0xff}
+	macOSOutline = rgb{0xd9, 0xdb, 0xde}
+	macOSInk     = rgb{0x11, 0x13, 0x16}
+	macOSRingInk = rgb{0x27, 0x30, 0x2a}
+	macOSLime    = rgb{0xb8, 0xf3, 0x4b}
 )
 
 type rgb struct{ r, g, b float64 }
@@ -54,6 +65,13 @@ var glyph = []segment{
 	{0.205, 0.205, 0.595, 0.420, 0.061},  // `>` 上臂
 	{0.595, 0.420, 0.205, 0.635, 0.061},  // `>` 下臂
 	{0.410, 0.745, 0.700, 0.745, 0.0575}, // 光标 `_`
+}
+
+// macOSGlyph 是白底圆形图标的中心提示符，坐标按 1024 画布归一化。
+var macOSGlyph = []segment{
+	{390.0 / 1024, 356.0 / 1024, 572.0 / 1024, 486.0 / 1024, 46.0 / 1024},
+	{572.0 / 1024, 486.0 / 1024, 390.0 / 1024, 616.0 / 1024, 46.0 / 1024},
+	{598.0 / 1024, 616.0 / 1024, 724.0 / 1024, 616.0 / 1024, 46.0 / 1024},
 }
 
 // Render 画出 size×size 的图标：满幅不透明的底色 + 按 fill 缩放的图形 + 轻微辉光。
@@ -123,39 +141,65 @@ func Encode(w io.Writer, size int, fill float64) error {
 	return png.Encode(w, Render(size, fill))
 }
 
-// RenderMacOS 画 macOS 应用图标：size 画布上居中放一块 824/1024 的内容方块，
-// 圆角 185.4/1024，圆角外 alpha=0。图形以内容方块（而不是整张画布）为基准
-// 按 FillAny 缩放，视觉占比与其它图标一致；不加投影。
+// RenderMacOS 画 macOS 应用图标：size 画布上居中放一块 824/1024 的白色圆角
+// 内容方块，圆角 185.4/1024，圆角外 alpha=0；中心是黑色圆章与青柠 `>_`。
 func RenderMacOS(size int) *image.RGBA {
 	content := int(math.Round(float64(size) * macOSContent))
 	if content < 1 {
 		content = 1
 	}
-	inner := Render(content, FillAny)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	half := float64(content) / 2
 	r := macOSRadius * float64(size)
-	off := (size - content) / 2
+	border := macOSBorder * float64(size)
+	circleR := macOSCircle * float64(size)
+	ringR := macOSRing * float64(size)
+	ringW := macOSRingW * float64(size)
+	glyphDev := make([]segment, len(macOSGlyph))
+	for i, s := range macOSGlyph {
+		glyphDev[i] = segment{
+			s.x0 * float64(size), s.y0 * float64(size),
+			s.x1 * float64(size), s.y1 * float64(size),
+			s.halfW * float64(size),
+		}
+	}
 	for y := 0; y < size; y++ {
-		py := float64(y) + 0.5 - float64(size)/2
+		fy := float64(y) + 0.5
+		py := fy - float64(size)/2
 		for x := 0; x < size; x++ {
-			px := float64(x) + 0.5 - float64(size)/2
+			fx := float64(x) + 0.5
+			px := fx - float64(size)/2
 			// 圆角方块的有符号距离场做 1px 抗锯齿；外部直接透明。
-			cov := clamp(0.5-sdRoundRect(px, py, half, r), 0, 1)
-			if cov <= 0 {
+			tileDist := sdRoundRect(px, py, half, r)
+			tileCov := clamp(0.5-tileDist, 0, 1)
+			if tileCov <= 0 {
 				continue
 			}
-			sx, sy := x-off, y-off
-			if sx < 0 || sy < 0 || sx >= content || sy >= content {
-				continue
+
+			c := macOSTile
+			borderCov := clamp(0.5+tileDist+border, 0, 1)
+			c = c.lerp(macOSOutline, borderCov)
+
+			dist := math.Hypot(px, py)
+			circleCov := clamp(0.5-(dist-circleR), 0, 1)
+			c = c.lerp(macOSInk, circleCov)
+
+			ringCov := clamp(0.5-(math.Abs(dist-ringR)-ringW), 0, 1)
+			c = c.lerp(macOSRingInk, ringCov)
+
+			glyphDist := math.Inf(1)
+			for _, s := range glyphDev {
+				glyphDist = math.Min(glyphDist, segDist(fx, fy, s)-s.halfW)
 			}
-			c := inner.RGBAAt(sx, sy)
+			glyphCov := clamp(0.5-glyphDist, 0, 1)
+			c = c.lerp(macOSLime, glyphCov)
+
 			// image.RGBA 是预乘 alpha：边缘像素的 RGB 也要按覆盖率预乘。
 			img.SetRGBA(x, y, color.RGBA{
-				R: uint8(float64(c.R)*cov + 0.5),
-				G: uint8(float64(c.G)*cov + 0.5),
-				B: uint8(float64(c.B)*cov + 0.5),
-				A: uint8(cov*255 + 0.5),
+				R: uint8(c.r*tileCov + 0.5),
+				G: uint8(c.g*tileCov + 0.5),
+				B: uint8(c.b*tileCov + 0.5),
+				A: uint8(tileCov*255 + 0.5),
 			})
 		}
 	}

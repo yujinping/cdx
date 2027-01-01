@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="760" viewBox="0 0 1500 760">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#111316" flood-opacity="0.14"/>
+    </filter>
+    <g id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185" fill="#FFFFFF" stroke="#D9DBDE" stroke-width="10" filter="url(#shadow)"/>
+    </g>
+    <g id="prompt">
+      <path d="M 390 356 L 572 486 L 390 616" fill="none" stroke="#B8F34B" stroke-width="92" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 598 616 H 724" fill="none" stroke="#B8F34B" stroke-width="92" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <rect width="1500" height="760" fill="#EDEEF0"/>
+  <text x="64" y="78" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="42" font-weight="700" fill="#111316">A · 非黑圆章配色测试</text>
+  <text x="65" y="118" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="20" fill="#5D6269">保留 A 的黑白边界强度，但把黑色圆章换成有品牌感的深色。</text>
+
+  <g transform="translate(55 160)">
+    <rect width="430" height="535" rx="28" fill="#FFFFFF" stroke="#D9DBDE" stroke-width="2"/>
+    <g transform="translate(62 42) scale(0.30)">
+      <use href="#tile"/>
+      <circle cx="512" cy="512" r="286" fill="#174F43"/>
+      <circle cx="512" cy="512" r="262" fill="none" stroke="#2D7563" stroke-width="12"/>
+      <use href="#prompt"/>
+    </g>
+    <g transform="translate(344 54) scale(0.075)"><use href="#tile"/><circle cx="512" cy="512" r="286" fill="#174F43"/><use href="#prompt"/></g>
+    <text x="34" y="448" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="27" font-weight="700" fill="#111316">A1 · 松绿圆章</text>
+    <text x="34" y="484" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" fill="#666B72">和青柠最协调，推荐</text>
+  </g>
+
+  <g transform="translate(535 160)">
+    <rect width="430" height="535" rx="28" fill="#FFFFFF" stroke="#D9DBDE" stroke-width="2"/>
+    <g transform="translate(62 42) scale(0.30)">
+      <use href="#tile"/>
+      <circle cx="512" cy="512" r="286" fill="#24486F"/>
+      <circle cx="512" cy="512" r="262" fill="none" stroke="#3D6D9E" stroke-width="12"/>
+      <use href="#prompt"/>
+    </g>
+    <g transform="translate(344 54) scale(0.075)"><use href="#tile"/><circle cx="512" cy="512" r="286" fill="#24486F"/><use href="#prompt"/></g>
+    <text x="34" y="448" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="27" font-weight="700" fill="#111316">A2 · 靛蓝圆章</text>
+    <text x="34" y="484" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" fill="#666B72">更科技、更偏工具软件</text>
+  </g>
+
+  <g transform="translate(1015 160)">
+    <rect width="430" height="535" rx="28" fill="#FFFFFF" stroke="#D9DBDE" stroke-width="2"/>
+    <g transform="translate(62 42) scale(0.30)">
+      <use href="#tile"/>
+      <circle cx="512" cy="512" r="286" fill="#733D31"/>
+      <circle cx="512" cy="512" r="262" fill="none" stroke="#A26050" stroke-width="12"/>
+      <use href="#prompt"/>
+    </g>
+    <g transform="translate(344 54) scale(0.075)"><use href="#tile"/><circle cx="512" cy="512" r="286" fill="#733D31"/><use href="#prompt"/></g>
+    <text x="34" y="448" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="27" font-weight="700" fill="#111316">A3 · 陶棕圆章</text>
+    <text x="34" y="484" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" fill="#666B72">更暖、更独立，辨识度最高</text>
+  </g>
+
+  <text x="64" y="730" font-family="PingFang SC, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" fill="#6A7077">仅为 spec 配色候选，未修改生产图标。</text>
+</svg>

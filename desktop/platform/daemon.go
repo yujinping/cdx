@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yujinping/cdx/api"
 )
 
 // Deps are the side-effecting dependencies of Run, so tests never touch a
@@ -199,8 +202,8 @@ func readPortToken(stateDir string) (int, string, error) {
 }
 
 // waitHealthy polls GET <origin>/api/health (X-Auth-Token) until 200 OK or the
-// timeout expires.
-func waitHealthy(ctx context.Context, client *http.Client, origin, token string, timeout, poll time.Duration, sleep func(time.Duration)) error {
+// timeout expires, and returns the payload of the answering daemon.
+func waitHealthy(ctx context.Context, client *http.Client, origin, token string, timeout, poll time.Duration, sleep func(time.Duration)) (api.Health, error) {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
@@ -214,19 +217,21 @@ func waitHealthy(ctx context.Context, client *http.Client, origin, token string,
 	var lastErr error
 	for {
 		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
+			return api.Health{}, ctx.Err()
 		}
 		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, origin+"/api/health", nil)
 		if err != nil {
-			return err
+			return api.Health{}, err
 		}
 		req.Header.Set("X-Auth-Token", token)
 		res, err := client.Do(req)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, res.Body)
+			body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
 			_ = res.Body.Close()
 			if res.StatusCode == http.StatusOK {
-				return nil
+				var health api.Health
+				_ = json.Unmarshal(body, &health)
+				return health, nil
 			}
 			lastErr = fmt.Errorf("health 返回 HTTP %d", res.StatusCode)
 		} else {
@@ -236,16 +241,48 @@ func waitHealthy(ctx context.Context, client *http.Client, origin, token string,
 			if lastErr == nil {
 				lastErr = errors.New("health 未响应")
 			}
-			return fmt.Errorf("等待 CDX 服务就绪超时: %w", lastErr)
+			return api.Health{}, fmt.Errorf("等待 CDX 服务就绪超时: %w", lastErr)
 		}
 		sleep(poll)
 	}
 }
 
+// requiredCapabilities 是这个桌面构建依赖的守护进程接口能力。/api/health
+// 没列出它们，说明端口上跑着升级前留下的旧进程：`cdx start` 会直接复用它。
+var requiredCapabilities = []string{api.CapabilityFileSave}
+
+// missingCapabilities returns the required capabilities the daemon lacks.
+func missingCapabilities(have []string) []string {
+	var missing []string
+	for _, want := range requiredCapabilities {
+		found := false
+		for _, got := range have {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
 // runStart executes `cdx start` in dir and folds stderr into the error so the
 // error window can show why it failed.
 func runStart(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath string, env []string, dir string) error {
-	stdout, stderr, err := runCmd(dir, cdxPath, []string{"start"}, env)
+	return runCDXCommand(runCmd, cdxPath, "start", "启动", env, dir)
+}
+
+// runRestart executes `cdx restart`, stopping the running daemon and starting
+// it again from the cdx we resolved (the desktop app's bundled copy).
+func runRestart(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath string, env []string, dir string) error {
+	return runCDXCommand(runCmd, cdxPath, "restart", "重启", env, dir)
+}
+
+func runCDXCommand(runCmd func(dir, name string, args []string, env []string) (stdout, stderr string, err error), cdxPath, action, verb string, env []string, dir string) error {
+	stdout, stderr, err := runCmd(dir, cdxPath, []string{action}, env)
 	if err == nil {
 		return nil
 	}
@@ -254,9 +291,9 @@ func runStart(runCmd func(dir, name string, args []string, env []string) (stdout
 		detail = strings.TrimSpace(stdout)
 	}
 	if detail == "" {
-		return fmt.Errorf("启动 CDX 失败: %w", err)
+		return fmt.Errorf("%s CDX 失败: %w", verb, err)
 	}
-	return fmt.Errorf("启动 CDX 失败: %w\n%s", err, detail)
+	return fmt.Errorf("%s CDX 失败: %w\n%s", verb, err, detail)
 }
 
 // Run resolves the state dir and cdx, ensures the service is up, and returns
@@ -283,15 +320,36 @@ func Run(deps Deps) (Endpoint, error) {
 	if deps.ShellEnv != nil {
 		baseEnv = mergeEnv(baseEnv, deps.ShellEnv())
 	}
-	if err := runStart(deps.RunCmd, cdxPath, cdxEnv(baseEnv, homeDir), homeDir); err != nil {
+	env := cdxEnv(baseEnv, homeDir)
+	if err := runStart(deps.RunCmd, cdxPath, env, homeDir); err != nil {
 		return Endpoint{}, err
 	}
 	port, token, err := readPortToken(stateDir)
 	if err != nil {
 		return Endpoint{}, err
 	}
-	if err := waitHealthy(context.Background(), deps.Client, healthOrigin(port), token, deps.Timeout, deps.Poll, deps.Sleep); err != nil {
+	origin := healthOrigin(port)
+	health, err := waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
+	if err != nil {
 		return Endpoint{}, err
 	}
-	return Endpoint{Base: healthOrigin(port), Token: token, Port: port}, nil
+	if missing := missingCapabilities(health.Capabilities); len(missing) > 0 {
+		// 端口上还是升级前启动的旧守护进程。用刚解析到的 cdx 重启一次，
+		// 让服务端接口与本构建匹配，否则新功能（如文件保存）会静默失效。
+		if err := runRestart(deps.RunCmd, cdxPath, env, homeDir); err != nil {
+			return Endpoint{}, err
+		}
+		if port, token, err = readPortToken(stateDir); err != nil {
+			return Endpoint{}, err
+		}
+		origin = healthOrigin(port)
+		health, err = waitHealthy(context.Background(), deps.Client, origin, token, deps.Timeout, deps.Poll, deps.Sleep)
+		if err != nil {
+			return Endpoint{}, err
+		}
+		if missing = missingCapabilities(health.Capabilities); len(missing) > 0 {
+			return Endpoint{}, fmt.Errorf("CDX 后台服务版本过旧，缺少能力 %s；请手动运行 cdx restart 后重试", strings.Join(missing, "、"))
+		}
+	}
+	return Endpoint{Base: origin, Token: token, Port: port}, nil
 }

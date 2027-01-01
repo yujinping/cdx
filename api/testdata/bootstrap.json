@@ -4,6 +4,7 @@
   "cwd": "$CWD",
   "defaultModel": "m1",
   "defaultOpener": "",
+  "defaultSource": "",
   "home": "$HOME",
   "keyPresent": false,
   "models": [
@@ -15,6 +16,9 @@
       ],
       "isDefault": true,
       "label": "Fake One",
+      "provider": "fake-provider",
+      "providerLabel": "Fake Provider",
+      "source": "",
       "value": "m1"
     }
   ],

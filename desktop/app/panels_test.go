@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -284,6 +285,108 @@ func TestFileViewModeAndDegrade(t *testing.T) {
 	s.SetFileViewMode("bogus")
 	if s.Panel.View.Mode != "preview" {
 		t.Fatalf("invalid mode = %q", s.Panel.View.Mode)
+	}
+}
+
+type codedFileError struct{ code string }
+
+func (e codedFileError) Error() string     { return e.code }
+func (e codedFileError) ErrorCode() string { return e.code }
+
+func TestFileViewDirtySaveConflictAndReload(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.WorkDir = "/work"
+	b.fileFn = func(_ context.Context, _ string, path string) (api.FileViewResponse, error) {
+		return api.FileViewResponse{
+			OK: true, Path: path, Size: 5, Text: "base\n", Revision: "rev-1", Editable: true,
+		}, nil
+	}
+	var saves []string
+	b.saveFileFn = func(_ context.Context, cwd, path, text, revision string) (api.FileViewResponse, error) {
+		saves = append(saves, cwd+"|"+path+"|"+revision+"|"+text)
+		return api.FileViewResponse{
+			OK: true, Path: path, Size: int64(len(text)), Text: text, Revision: "rev-2", Editable: true,
+		}, nil
+	}
+	if err := s.OpenFileTab(context.Background(), "/work/notes.md"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Panel.View.Revision != "rev-1" || !s.Panel.View.Editable {
+		t.Fatalf("loaded view = %+v", s.Panel.View)
+	}
+	s.SetFileViewMode("source")
+	s.SetFileViewDraft("changed\n")
+	if !s.Panel.View.Dirty {
+		t.Fatal("changed draft is not dirty")
+	}
+	s.SetFileViewMode("preview")
+	if s.Panel.View.Mode != "source" {
+		t.Fatalf("dirty source switched to %q", s.Panel.View.Mode)
+	}
+	if err := s.OpenFileTab(context.Background(), "/work/other.go"); !errors.Is(err, ErrUnsavedFileChanges) {
+		t.Fatalf("unsaved switch err = %v", err)
+	}
+	if err := s.LoadFileView(context.Background(), "/work/notes.md"); !errors.Is(err, ErrUnsavedFileChanges) {
+		t.Fatalf("unsaved reload err = %v", err)
+	}
+	if err := s.SaveFileView(context.Background(), "changed\n"); err != nil {
+		t.Fatal(err)
+	}
+	if len(saves) != 1 || saves[0] != "/work|/work/notes.md|rev-1|changed\n" {
+		t.Fatalf("saves = %#v", saves)
+	}
+	if s.Panel.View.Text != "changed\n" || s.Panel.View.Revision != "rev-2" || s.Panel.View.Dirty ||
+		s.Panel.View.Saving || s.Panel.View.SaveError != "" || s.Panel.View.Conflict {
+		t.Fatalf("saved view = %+v", s.Panel.View)
+	}
+	if err := s.SaveFileView(context.Background(), "changed\n"); err != nil || len(saves) != 1 {
+		t.Fatalf("unchanged save err=%v saves=%d", err, len(saves))
+	}
+
+	b.saveFileFn = func(context.Context, string, string, string, string) (api.FileViewResponse, error) {
+		return api.FileViewResponse{}, codedFileError{code: "file_conflict"}
+	}
+	s.SetFileViewDraft("local edit\n")
+	if err := s.SaveFileView(context.Background(), "local edit\n"); err == nil {
+		t.Fatal("conflict save succeeded")
+	}
+	if !s.Panel.View.Dirty || !s.Panel.View.Conflict || s.Panel.View.Text != "changed\n" ||
+		s.Panel.View.SaveError == "" || s.Panel.View.Saving {
+		t.Fatalf("conflict view = %+v", s.Panel.View)
+	}
+	s.DiscardFileViewChanges()
+	if s.Panel.View.Dirty || s.Panel.View.Conflict || s.Panel.View.SaveError != "" {
+		t.Fatalf("discard view = %+v", s.Panel.View)
+	}
+	s.SetFileViewMode("preview")
+	if s.Panel.View.Mode != "preview" {
+		t.Fatalf("clean view mode = %q", s.Panel.View.Mode)
+	}
+}
+
+func TestDirtyFileTabCannotClose(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.WorkDir = "/work"
+	b.fileFn = func(_ context.Context, _ string, path string) (api.FileViewResponse, error) {
+		return api.FileViewResponse{OK: true, Path: path, Text: "base\n", Size: 5, Revision: "r1", Editable: true}, nil
+	}
+	if err := s.OpenFileTab(context.Background(), "/work/notes.md"); err != nil {
+		t.Fatal(err)
+	}
+	id := TabKindView + ":/work/notes.md"
+	s.SetFileViewMode("source")
+	s.SetFileViewDraft("changed\n")
+	if s.ClosePanelTab(id) {
+		t.Fatal("dirty file tab closed")
+	}
+	if s.Panel.TabByID(id) == nil {
+		t.Fatal("dirty file tab disappeared")
+	}
+	s.DiscardFileViewChanges()
+	if !s.ClosePanelTab(id) {
+		t.Fatal("clean file tab did not close")
 	}
 }
 

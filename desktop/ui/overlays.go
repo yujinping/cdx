@@ -16,6 +16,7 @@ func (m *Model) overlaysView() {
 	m.diagModal()
 	m.sidebarOverlays()
 	m.imagePreviewView()
+	m.filePromptModal()
 }
 
 // paletteModal is the Cmd+K thread switcher. The query is a real TextField so

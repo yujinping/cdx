@@ -112,6 +112,9 @@ func TestUsageChoicesAndResolvePick(t *testing.T) {
 	if !choices[2].Available || choices[2].Label != "5.0%" || choices[2].MenuLabel != "上下文 5.0%" {
 		t.Fatalf("ctx choice = %+v", choices[2])
 	}
+	if choices[2].Pct < 4.99 || choices[2].Pct > 5.01 {
+		t.Fatalf("ctx choice Pct = %v, want 5.0", choices[2].Pct)
+	}
 	if got := ResolveStatPick("cache", choices); got != "cache" {
 		t.Fatalf("saved available = %q", got)
 	}

@@ -349,6 +349,33 @@ func ParentWorkspacePath(roots []WorkspaceTreeNode, path string) *string {
 	return &found
 }
 
+// WorkspaceAncestors returns the parent chain of path in a built forest,
+// nearest ancestor first. A root or an unknown path has no ancestors.
+func WorkspaceAncestors(roots []WorkspaceTreeNode, path string) []string {
+	var walk func([]WorkspaceTreeNode, []string) ([]string, bool)
+	walk = func(nodes []WorkspaceTreeNode, parents []string) ([]string, bool) {
+		for i := range nodes {
+			node := &nodes[i]
+			if node.Path == path {
+				out := make([]string, len(parents))
+				for j := range parents {
+					out[len(parents)-1-j] = parents[j]
+				}
+				return out, true
+			}
+			childParents := make([]string, len(parents)+1)
+			copy(childParents, parents)
+			childParents[len(parents)] = node.Path
+			if found, ok := walk(node.Children, childParents); ok {
+				return found, true
+			}
+		}
+		return nil, false
+	}
+	found, _ := walk(roots, nil)
+	return found
+}
+
 // WorkspaceName is the basename shown by the sidebar and workspace picker.
 func WorkspaceName(path string) string {
 	raw := strings.ReplaceAll(path, `\`, "/")

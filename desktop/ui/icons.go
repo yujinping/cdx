@@ -61,6 +61,41 @@ var Brain = gfx.Icon{
 	},
 }
 
+// cache is a compiled vector icon.
+var Cache = gfx.Icon{
+	ViewBox: 16.0,
+	Stroke:  1.3,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(10.0, 4.4),
+		gfx.CubicTo(10.8837, 4.4, 11.6, 5.11634, 11.6, 6.0),
+		gfx.LineTo(11.6, 10.0),
+		gfx.CubicTo(11.6, 10.8837, 10.8837, 11.6, 10.0, 11.6),
+		gfx.LineTo(6.0, 11.6),
+		gfx.CubicTo(5.11634, 11.6, 4.4, 10.8837, 4.4, 10.0),
+		gfx.LineTo(4.4, 6.0),
+		gfx.CubicTo(4.4, 5.11634, 5.11634, 4.4, 6.0, 4.4),
+		gfx.ClosePath(),
+		gfx.MoveTo(6.4, 2.2),
+		gfx.LineTo(6.4, 4.4),
+		gfx.MoveTo(9.6, 2.2),
+		gfx.LineTo(9.6, 4.4),
+		gfx.MoveTo(6.4, 11.6),
+		gfx.LineTo(6.4, 13.8),
+		gfx.MoveTo(9.6, 11.6),
+		gfx.LineTo(9.6, 13.8),
+		gfx.MoveTo(2.2, 6.4),
+		gfx.LineTo(4.4, 6.4),
+		gfx.MoveTo(2.2, 9.6),
+		gfx.LineTo(4.4, 9.6),
+		gfx.MoveTo(11.6, 6.4),
+		gfx.LineTo(13.8, 6.4),
+		gfx.MoveTo(11.6, 9.6),
+		gfx.LineTo(13.8, 9.6),
+	},
+}
+
 // check is a compiled vector icon.
 var Check = gfx.Icon{
 	ViewBox: 24.0,
@@ -1270,6 +1305,30 @@ var Terminal = gfx.Icon{
 	},
 }
 
+// tokens is a compiled vector icon.
+var Tokens = gfx.Icon{
+	ViewBox: 16.0,
+	Stroke:  1.3,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(13.2, 3.8),
+		gfx.CubicTo(13.2, 4.9598, 10.8719, 5.9, 8.0, 5.9),
+		gfx.CubicTo(5.12812, 5.9, 2.8, 4.9598, 2.8, 3.8),
+		gfx.CubicTo(2.8, 2.6402, 5.12812, 1.7, 8.0, 1.7),
+		gfx.CubicTo(10.8719, 1.7, 13.2, 2.6402, 13.2, 3.8),
+		gfx.ClosePath(),
+		gfx.MoveTo(2.8, 3.8),
+		gfx.LineTo(2.8, 12.2),
+		gfx.CubicTo(2.8, 13.4, 5.1, 14.3, 8.0, 14.3),
+		gfx.CubicTo(10.9, 14.3, 13.2, 13.4, 13.2, 12.2),
+		gfx.LineTo(13.2, 3.8),
+		gfx.MoveTo(2.8, 8.0),
+		gfx.CubicTo(2.8, 9.2, 5.1, 10.1, 8.0, 10.1),
+		gfx.CubicTo(10.9, 10.1, 13.2, 9.2, 13.2, 8.0),
+	},
+}
+
 // trash-2 is a compiled vector icon.
 var Trash2 = gfx.Icon{
 	ViewBox: 24.0,
@@ -1340,6 +1399,34 @@ var Upload = gfx.Icon{
 		gfx.LineTo(5.0, 21.0),
 		gfx.CubicTo(3.89543, 21.0, 3.0, 20.1046, 3.0, 19.0),
 		gfx.LineTo(3.0, 15.0),
+	},
+}
+
+// workspace is a compiled vector icon.
+var Workspace = gfx.Icon{
+	ViewBox: 24.0,
+	Stroke:  2.0,
+	Cap:     gfx.CapRound,
+	Join:    gfx.JoinRound,
+	Commands: []gfx.PathCommand{
+		gfx.MoveTo(21.0, 8.0),
+		gfx.CubicTo(20.9993, 7.2862, 20.6182, 6.6269, 20.0, 6.27),
+		gfx.LineTo(13.0, 2.27),
+		gfx.CubicTo(12.3812, 1.91273, 11.6188, 1.91273, 11.0, 2.27),
+		gfx.LineTo(4.0, 6.27),
+		gfx.CubicTo(3.38183, 6.6269, 3.00073, 7.2862, 3.0, 8.0),
+		gfx.LineTo(3.0, 16.0),
+		gfx.CubicTo(3.00073, 16.7138, 3.38183, 17.3731, 4.0, 17.73),
+		gfx.LineTo(11.0, 21.73),
+		gfx.CubicTo(11.6188, 22.0873, 12.3812, 22.0873, 13.0, 21.73),
+		gfx.LineTo(20.0, 17.73),
+		gfx.CubicTo(20.6182, 17.3731, 20.9993, 16.7138, 21.0, 16.0),
+		gfx.ClosePath(),
+		gfx.MoveTo(3.3, 7.0),
+		gfx.LineTo(12.0, 12.0),
+		gfx.LineTo(20.7, 7.0),
+		gfx.MoveTo(12.0, 22.0),
+		gfx.LineTo(12.0, 12.0),
 	},
 }
 

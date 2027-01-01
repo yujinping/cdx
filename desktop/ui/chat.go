@@ -89,10 +89,10 @@ func (m *Model) chatView() {
 	t := vui.PageTheme()
 	m.syncChatCaches()
 
-	// #messages: 22px above, 20px + 54px turn-rail gutter on both sides (the
-	// content column stays centred in the pane, the rail overlays the right
-	// gutter), 8px below.
-	vui.Column().Grow(1).FillHeight().PadSides(22, chatRailInset, 8, chatRailInset).Children(func() {
+	// #messages uses three width bands. The rail overlays the right gutter and
+	// disappears below 900px, where the stream switches to symmetric padding.
+	layout := m.chatLayout()
+	vui.Column().Grow(1).FillHeight().PadSides(layout.padTop, layout.padSide, layout.padBottom, layout.padSide).Children(func() {
 		cur := m.S.Current
 		if cur == nil || len(cur.Turns) == 0 {
 			if cur != nil && cur.LoadError != "" {
@@ -117,10 +117,11 @@ func (m *Model) chatView() {
 		rows = m.syncScroll(cur, rows)
 		m.chat.rows = rows
 
-		rail := m.turnRail(cur)
 		vui.Stack().FillWidth().Grow(1).Children(func() {
 			m.listView(rows)
-			m.railView(rail)
+			if layout.showRail {
+				m.railView(m.turnRail(cur))
+			}
 		})
 
 		if cur.Running && !rowsRunning(rows) {
@@ -200,10 +201,13 @@ func (m *Model) listView(rows []chatRow) {
 				return
 			}
 			r := rows[row.Index]
-			el := row.Element.FillWidth().MaxWidth(contentMax).Self(vui.Center).PadBottom(18)
-			if r.kind == rowItem && camel(r.item.Type) == "userMessage" {
-				el = el.PadTop(20)
+			var prev *chatRow
+			if row.Index > 0 {
+				prev = &rows[row.Index-1]
 			}
+			el := row.Element.FillWidth().MaxWidth(contentMax).Self(vui.Center).
+				PadTop(conversationRowTopGap(prev, r, row.Index)).
+				PadBottom(conversationRowBottomGap(r))
 			if row.Index == m.chat.highlight {
 				hl := vui.PageTheme().Primary
 				hl.Alpha = 0.18
@@ -213,10 +217,6 @@ func (m *Model) listView(rows []chatRow) {
 		}).Grow(1).Follow(true).PadRight(scrollbarGutter).AlwaysScrollbars()
 	})
 }
-
-// contentMax is the Web UI's --content-max: the widest the conversation
-// column, the composer and the approval cards grow.
-const contentMax = float32(1040)
 
 // highlightHitLabel is the hit label of the row a search jump landed on.
 const highlightHitLabel = "定位高亮"
@@ -683,7 +683,7 @@ func (m *Model) syncChatCaches() {
 	}
 	if m.chat.themeKey != theme || m.chat.hlEditor == nil {
 		m.chat.themeKey = theme
-		p := syntax.PaletteFor(m.theme)
+		p := syntax.PaletteFor(m.Dark())
 		m.chat.hlEditor = syntax.New(p)
 		m.chat.hlMarkdown = mdHighlight(p)
 		m.chat.mdLook = mdLookFor(m.theme, p)

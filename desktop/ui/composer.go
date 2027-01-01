@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"github.com/vivaui/viva/text"
 	vui "github.com/vivaui/viva/ui"
 
+	"github.com/yujinping/cdx/api"
 	"github.com/yujinping/cdx/desktop/app"
 )
 
@@ -29,6 +32,12 @@ type composerState struct {
 	// Full-access needs an explicit acknowledgement before it takes effect.
 	riskOpen bool
 	riskAck  bool
+
+	// switchReq is the pending provider-switch confirmation both send entry
+	// points share; autoSendDeclined is the auto-send message the user
+	// cancelled, kept so the next frame does not ask again.
+	switchReq        *app.ProviderSwitchRequired
+	autoSendDeclined *app.QueuedMessage
 
 	// The composer is the drop target for images dragged from the system.
 	drop vui.FileDropState
@@ -79,6 +88,7 @@ func (m *Model) composerView() {
 		})
 	})
 	m.composerRiskModal()
+	m.composerSwitchModal()
 }
 
 // composerHintView is the empty stats line under the card (#composer-wrap
@@ -200,9 +210,10 @@ func (m *Model) runAutoSend() {
 	if m.S == nil || m.S.AutoSend == nil {
 		return
 	}
-	if err := m.S.SendAuto(m.Context()); err != nil {
-		m.toast(err.Error())
+	if m.composer.switchReq != nil || m.S.AutoSend == m.composer.autoSendDeclined {
+		return
 	}
+	m.dispatchSend(m.S.SendAuto)
 	m.resetDraft()
 }
 
@@ -216,7 +227,7 @@ func (m *Model) resetDraft() {
 // submitComposer sends what the text field holds. /cost is an affordance of
 // the composer rather than a message: it opens 设置 → 优化.
 func (m *Model) submitComposer() {
-	if m.S == nil {
+	if m.S == nil || m.composer.switchReq != nil {
 		return
 	}
 	m.syncDraft()
@@ -227,11 +238,74 @@ func (m *Model) submitComposer() {
 		m.openSettingsTab(settingsTabOptimize)
 		return
 	}
-	if err := m.S.Send(m.Context()); err != nil {
-		m.toast(err.Error())
-	}
+	m.dispatchSend(m.S.Send)
 	m.S.CloseCompletion()
 	m.resetDraft()
+}
+
+// dispatchSend is the single pre-send fork for both entry points: a
+// ProviderSwitchRequired opens the confirmation modal instead of sending or
+// toasting; only the modal's 确认切换 calls SendConfirmed.
+func (m *Model) dispatchSend(send func(context.Context) error) {
+	err := send(m.Context())
+	var req *app.ProviderSwitchRequired
+	if errors.As(err, &req) {
+		m.composer.switchReq = req
+		return
+	}
+	if err != nil {
+		m.toast(err.Error())
+	}
+}
+
+// cancelProviderSwitch closes the confirmation without touching the thread,
+// the selection or the draft; a pending auto-send stays queued but is not
+// re-asked every frame.
+func (m *Model) cancelProviderSwitch() {
+	if m.S != nil && m.S.AutoSend != nil {
+		m.composer.autoSendDeclined = m.S.AutoSend
+	}
+	m.composer.switchReq = nil
+}
+
+// composerSwitchModal confirms the provider switch: it names the current and
+// target providers and spells out that the whole session context goes to the
+// target. A running turn keeps the modal open to confirm again later.
+func (m *Model) composerSwitchModal() {
+	req := m.composer.switchReq
+	if req == nil {
+		return
+	}
+	open := true
+	vui.Modal(&open, "切换 provider", vui.ModalSpec{Width: 460}, func() {
+		vui.Column().FillWidth().Gap(8).Children(func() {
+			current := firstNonEmpty(req.CurrentLabel, m.S.ProviderDisplayName(req.Current))
+			target := firstNonEmpty(req.TargetLabel, m.S.ProviderDisplayName(req.Target))
+			vui.Text("当前 provider：" + current).Small().Muted()
+			vui.Text("目标 provider：" + target).Small().Muted()
+			vui.Wrap("当前会话上下文将发送给 " + target + "，不能只发送新消息。")
+		})
+	}, func() {
+		if vui.Button("取消").Small().Clicked() {
+			m.cancelProviderSwitch()
+		}
+		if vui.Button("确认切换").Small().Primary().Clicked() {
+			err := m.S.SendConfirmed(m.Context())
+			if errors.Is(err, app.ErrTurnRunning) {
+				m.toast(err.Error())
+				return
+			}
+			if err != nil {
+				m.toast(err.Error())
+			}
+			m.composer.switchReq = nil
+			m.composer.autoSendDeclined = nil
+			m.resetDraft()
+		}
+	})
+	if !open && m.composer.switchReq == req {
+		m.cancelProviderSwitch()
+	}
 }
 
 // composerKey handles the keys a completion popup takes, and Enter to send.
@@ -409,13 +483,13 @@ func (m *Model) workspacePicker() {
 	name := filepath.Base(cwd)
 	if !canPick {
 		vui.Row().Items(vui.Center).Gap(4).PadX(4).Children(func() {
-			vui.Icon(Folder)
+			vui.Icon(Workspace).Width(14).Height(14).Color(t.MutedForeground)
 			vui.Text(name).FontSize(12).Color(t.MutedForeground)
 		})
 		return
 	}
 	ctx := m.Context()
-	btn := pickerButton(name, Folder)
+	btn := pickerButton(name, Workspace)
 	if btn.Clicked() {
 		m.composer.workspaceMenu = !m.composer.workspaceMenu
 	}
@@ -427,6 +501,7 @@ func (m *Model) workspacePicker() {
 			}
 			if item.Clicked() {
 				m.S.SelectWorkspace(ctx, choice.Value)
+				m.expandWorkspace(choice.Value)
 			}
 		}
 	})
@@ -483,35 +558,95 @@ func (m *Model) branchPicker() {
 	})
 }
 
-// modelPicker picks the model the next turn runs on.
+// modelPicker picks the (source, provider, model) triple the next turn runs
+// on. The first menu lists (source, provider) groups, with the source name
+// when provider display names collide. Each submenu lists only that group's
+// model names; its option metadata still carries the source, provider, and
+// model so the same model under two sources stays two items, and only the
+// current triple is checked.
+// Disabled items show their reason and cannot be chosen. Clicking only changes
+// the pending selection; no RPC is sent.
 func (m *Model) modelPicker() {
-	label := "(跟随 config)"
-	if mo := m.S.ModelOption(); mo != nil && mo.Label != "" {
-		label = mo.Label
+	groups := m.S.ModelMenu()
+	label := selectedModelLabel(groups)
+	if label == "" {
+		label = "(跟随 config)"
 	}
 	btn := pickerButton(label, gfx.Icon{})
 	if btn.Clicked() {
 		m.composer.modelMenu = !m.composer.modelMenu
 	}
 	vui.Menu(btn, &m.composer.modelMenu, func(menu *vui.MenuItems) {
-		if m.S.Boot == nil {
-			return
-		}
-		for i := range m.S.Boot.Models {
-			mo := m.S.Boot.Models[i]
-			name := mo.Label
-			if name == "" {
-				name = mo.Value
+		for gi, group := range groups {
+			if gi > 0 {
+				menu.Separator()
 			}
-			item := menu.Item(name).Checked(mo.Value == m.S.Model)
-			if mo.Description != "" {
-				item = item.Description(mo.Description)
-			}
-			if item.Clicked() {
-				m.S.SetModel(mo.Value)
-			}
+			menu.Sub(group.Label, func(submenu *vui.MenuItems) {
+				for _, opt := range group.Options {
+					item := submenu.Item(firstNonEmpty(opt.Model.Label, opt.Model.Value)).
+						Checked(opt.Selected).
+						Disabled(opt.Model.Disabled)
+					if desc := modelMenuDescription(opt.Model); desc != "" {
+						item = item.Description(desc)
+					}
+					if opt.Model.Disabled {
+						continue
+					}
+					if item.Clicked() {
+						m.S.SetModelChoice(api.ModelSelection{
+							Source:   opt.Model.Source,
+							Provider: opt.Model.Provider,
+							Model:    opt.Model.Value,
+						})
+					}
+				}
+			})
 		}
 	})
+}
+
+// selectedModelLabel is the picker trigger: the selected leaf's full label
+// (including the source tag when the provider display name collides).
+func selectedModelLabel(groups []app.ModelMenuGroup) string {
+	for _, group := range groups {
+		for _, opt := range group.Options {
+			if opt.Selected {
+				return opt.Label
+			}
+		}
+	}
+	return ""
+}
+
+// modelMenuDescription is a leaf's second line: a disabled item always shows
+// why it cannot be picked, an enabled one carries its catalog description.
+func modelMenuDescription(mo api.Model) string {
+	base := mo.Description
+	if mo.Disabled {
+		base = firstNonEmpty(mo.DisabledReason, mo.Description)
+	}
+	labels := map[string]string{"supported": "支持", "unknown": "未知", "unsupported": "不支持"}
+	capability := func(value string) string {
+		if value == "" {
+			return ""
+		}
+		if label := labels[value]; label != "" {
+			return label
+		}
+		return value
+	}
+	parts := []string{}
+	if base != "" {
+		parts = append(parts, base)
+	}
+	for _, item := range []struct{ prefix, value string }{
+		{"视觉", mo.VisionInput}, {"函数工具", mo.FunctionTools}, {"自定义工具", mo.CustomTools},
+	} {
+		if item.value != "" {
+			parts = append(parts, item.prefix+"："+capability(item.value))
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 // effortOptions is the model's allowed effort list, defaulting to the four
@@ -565,6 +700,20 @@ func (m *Model) effortPicker() {
 
 // permissionPicker picks one of the three permission presets. 完全权限 opens a
 // confirmation first; it only takes effect after the acknowledgement is ticked.
+// The trigger is the Web UI's narrow-screen icon-only shield; each preset gets
+// its own glyph in the menu (仅可查看 / 工作区内修改 / 完全权限).
+func permissionPresetIcon(value string) gfx.Icon {
+	switch value {
+	case "read-only":
+		return Eye
+	case "workspace-write":
+		return Pencil
+	case "full-access":
+		return TriangleAlert
+	}
+	return Shield
+}
+
 func (m *Model) permissionPicker() {
 	value := m.S.Permission
 	if value == "" {
@@ -580,14 +729,18 @@ func (m *Model) permissionPicker() {
 			fg = gfx.RGB24(0xff9e9e)
 		}
 	}
-	btn := pickerButtonColored(preset.Label, Shield, fg)
+	btn := m.pickerIconButton(preset.Label, Shield, fg).Tooltip("权限：" + preset.Label)
 	if btn.Clicked() {
 		m.composer.permMenu = !m.composer.permMenu
 	}
 	vui.Menu(btn, &m.composer.permMenu, func(menu *vui.MenuItems) {
+		permissionMenuSurface(menu)
 		for i := range app.PermissionPresets {
 			p := app.PermissionPresets[i]
-			item := menu.Item(p.Label).Checked(p.Value == preset.Value)
+			item := menu.Item(p.Label).Icon(permissionPresetIcon(p.Value)).Checked(p.Value == preset.Value)
+			if p.Danger {
+				item = item.Destructive()
+			}
 			if p.Desc != "" {
 				item = item.Description(p.Desc)
 			}
@@ -665,7 +818,8 @@ func (m *Model) usageCapsuleView() {
 	u := &m.S.Usage
 	if cur := usageChoiceIndex(u); cur >= 0 {
 		choice := u.Choices[cur]
-		btn := pickerButton(choice.Label, gfx.Icon{})
+		t := vui.PageTheme()
+		btn := pickerButton(choice.Label, usageChoiceIcon(choice, t.MutedForeground))
 		if choice.Tip != "" {
 			btn = btn.Tooltip(choice.Tip)
 		}
@@ -675,7 +829,7 @@ func (m *Model) usageCapsuleView() {
 		vui.Menu(btn, &m.composer.usageMenu, func(menu *vui.MenuItems) {
 			for i := range u.Choices {
 				c := u.Choices[i]
-				item := menu.Item(c.MenuLabel).Checked(c.Value == u.Pick).Disabled(!c.Available)
+				item := menu.Item(c.MenuLabel).Icon(usageChoiceIcon(c, t.PopoverForeground)).Checked(c.Value == u.Pick).Disabled(!c.Available)
 				if c.Tip != "" {
 					item = item.Description(c.Tip)
 				}
@@ -700,13 +854,22 @@ func usageChoiceIndex(u *app.UsageState) int {
 
 // ---------------------------------------------------------------- input
 
+const (
+	composerInputLineHeight  = float32(23.2)
+	composerInputPaddingY    = float32(14)
+	composerInputDefaultRows = 2
+	composerInputHeight      = composerInputDefaultRows*composerInputLineHeight + composerInputPaddingY
+)
+
 func (m *Model) composerInputView() {
 	t := vui.PageTheme()
-	// #input: 37px for one 23.2px row (4 + 23.2 + 10). The control's minimum
-	// height is its own, so it is not held at the theme's 64px textarea.
+	// #input: two 23.2px rows plus the Web 4px top and 10px bottom padding. The
+	// control's minimum height is its own, so it is not held at the theme's
+	// 64px textarea.
 	area := vui.TextArea(&m.draftField, "消息", "给 AI 派个活…（/ 或 $ 技能，@ 文件）").
-		Height(37).MinHeight(37).FontSize(14.5).LineHeight(23.2).FillWidth().EnterRouting(true).
-		Border(0, t.Card).Background(t.Card)
+		Height(composerInputHeight).MinHeight(composerInputHeight).FontSize(14.5).
+		LineHeight(composerInputLineHeight).FillWidth().EnterRouting(true).
+		Border(0, t.CardElevated).Background(t.CardElevated)
 	area.OnKey(m.composerKey)
 	area.OnPaste(m.composerPaste)
 	area.DropFiles(&m.composer.drop)

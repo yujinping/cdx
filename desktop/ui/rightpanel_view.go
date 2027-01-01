@@ -15,8 +15,24 @@ import (
 	"github.com/vivaui/viva/ui/textview"
 
 	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/ui/mdfile"
 	"github.com/yujinping/cdx/desktop/ui/syntax"
 )
+
+const (
+	// Web .fp-row has an 8px inset. Viva reserves 24px before branch content
+	// for its disclosure control, so leaf rows reserve the same column before
+	// their icon instead of starting at the row edge.
+	fileTreeRowInset       float32 = 8
+	fileTreeDisclosureSlot float32 = 24
+)
+
+func fileTreeLeafSpacerWidth(gap float32) float32 {
+	if gap < 0 || gap >= fileTreeDisclosureSlot {
+		return fileTreeDisclosureSlot
+	}
+	return fileTreeDisclosureSlot - gap
+}
 
 // shortPath abbreviates the user's home directory to ~, mirroring Web.
 func shortPath(p string) string {
@@ -54,7 +70,7 @@ func (m *Model) syncPanelCaches() {
 	}
 	if m.panel.themeKey != theme || m.panel.hlEditor == nil {
 		m.panel.themeKey = theme
-		m.panel.hlEditor = syntax.New(syntax.PaletteFor(m.theme))
+		m.panel.hlEditor = syntax.New(syntax.PaletteFor(m.Dark()))
 	}
 }
 
@@ -134,11 +150,7 @@ func (m *Model) rowMenu(r panelTreeRow) func(*vui.MenuItems) {
 			m.copyPanelText(r.Path, "已复制绝对路径")
 		}
 		if !r.Dir {
-			if menu.Item("打开文件").Clicked() {
-				if err := m.B.Open(m.Context(), app.OpenRequest{Path: r.Path}); err != nil {
-					m.toast("打开文件失败：" + err.Error())
-				}
-			}
+			m.fileOpenerMenu(menu, r.Path)
 		}
 		if menu.Item("在文件管理器显示").Clicked() {
 			if err := m.B.Reveal(m.Context(), r.Path); err != nil {
@@ -216,6 +228,7 @@ func (m *Model) fileTreeView() {
 				ink = m.textDim() // .fp-row[data-type="dir"]
 				vui.Icon(FolderIconForName(r.Name, r.Expanded)).Color(ink)
 			} else {
+				vui.Spacer().Width(fileTreeLeafSpacerWidth(t.Metrics.GapItem)).Grow(0).Shrink(0)
 				vui.Icon(FileIconFor(r.Name)).Color(ink)
 			}
 			name := vui.Text(r.Name).FontSize(13).Color(ink).Ellipsis().Grow(1).LabelFor(tree.RowID(i))
@@ -223,7 +236,7 @@ func (m *Model) fileTreeView() {
 			if r.Loading {
 				vui.Text("加载中…").Small().Muted()
 			}
-		}).Label("文件树").Grow(1).PadRight(scrollbarGutter).AlwaysScrollbars()
+		}).Label("文件树").Grow(1).PadLeft(fileTreeRowInset).PadRight(scrollbarGutter).AlwaysScrollbars()
 
 		if idx, ok := tree.Toggled(); ok && idx >= 0 && idx < len(rows) {
 			r := rows[idx]
@@ -373,6 +386,17 @@ func (m *Model) changesView() {
 }
 
 func (m *Model) openPanelPath(path string) {
+	if path == m.S.Panel.View.Path && m.sourceBufferDirty() {
+		return // already showing this file: do not reload over a draft
+	}
+	if path != m.S.Panel.View.Path && m.sourceBufferDirty() {
+		m.askFilePrompt(filePromptOpen, path, "", "")
+		return
+	}
+	m.openPanelPathNow(path)
+}
+
+func (m *Model) openPanelPathNow(path string) {
 	if isImagePath(path) {
 		m.S.Panel.OpenFile(path)
 		m.S.Panel.View = app.FileViewState{Path: path}
@@ -386,6 +410,21 @@ func (m *Model) openPanelPath(path string) {
 // openFile opens (or reuses) a file preview tab and shows it in the
 // conversation column.
 func (m *Model) openFile(path string) {
+	if path == m.S.Panel.View.Path && m.sourceBufferDirty() {
+		return // already showing this file: do not reload over a draft
+	}
+	if path != m.S.Panel.View.Path && m.sourceBufferDirty() {
+		m.askFilePrompt(filePromptOpen, path, "", "")
+		return
+	}
+	m.openFileNow(path)
+}
+
+func (m *Model) openFileNow(path string) {
+	if isImagePath(path) {
+		m.openPanelPathNow(path)
+		return
+	}
 	// The tab is opened before its preview loads, so the conversation column
 	// switches to it even when the read fails: the error belongs in the tab.
 	m.mainTab = app.TabKindView + ":" + path
@@ -431,6 +470,7 @@ func (m *Model) loadPanelImage(path string) {
 
 func (m *Model) filePreviewView() {
 	t := vui.PageTheme()
+	colors := m.filePreviewColors()
 	tab := m.S.Panel.TabByID(m.mainTab)
 	if tab == nil {
 		tab = m.S.Panel.ActiveTab()
@@ -439,8 +479,14 @@ func (m *Model) filePreviewView() {
 		return
 	}
 	v := &m.S.Panel.View
-	isMd := strings.EqualFold(filepath.Ext(v.Path), ".md") || strings.EqualFold(filepath.Ext(v.Path), ".markdown")
-	vui.Column().FillWidth().FillHeight().Background(t.Background).Children(func() {
+	if m.panel.mdPath != "" && m.panel.mdPath != v.Path {
+		m.resetMarkdownImages()
+	}
+	isMd := isMarkdownFilePath(v.Path)
+	if m.fileViewIsSource(v) {
+		m.prepareSourceEditor(v)
+	}
+	vui.Column().FillWidth().FillHeight().Background(colors.panel).Children(func() {
 		// .diff-head: 13px 16px, gap 10, .diff-title 13px semibold mono, .diff-sub
 		// 11.5px --muted-2 that wraps under it.
 		vui.Row().FillWidth().PadSides(13, 16, 13, 16).Items(vui.Center).Gap(10).Children(func() {
@@ -469,9 +515,9 @@ func (m *Model) filePreviewView() {
 				}
 				if vui.Button(label).Ghost().Small().FontSize(13).Color(m.muted2()).Tooltip("切换预览/源码").Clicked() {
 					if mode == "preview" {
-						m.S.SetFileViewMode("source")
+						m.requestFileViewMode("source")
 					} else {
-						m.S.SetFileViewMode("preview")
+						m.requestFileViewMode("preview")
 					}
 				}
 			}
@@ -479,9 +525,49 @@ func (m *Model) filePreviewView() {
 			// the tree rows carry (添加到会话, 复制路径, 打开, 在文件管理器显示).
 			treeRow := panelTreeRow{Path: v.Path}
 			actions := iconButton("文件操作", FileActions)
+			if actions.Clicked() {
+				m.panel.fileMenu = !m.panel.fileMenu
+			}
 			vui.Menu(actions, &m.panel.fileMenu, m.rowMenu(treeRow))
 		})
 		vui.Row().FillWidth().Height(1).Background(t.Border)
+
+		if m.fileViewIsSource(v) && m.sourceFileEditable(v) {
+			vui.Row().FillWidth().PadSides(13, 16, 6, 16).Items(vui.Center).Gap(6).Children(func() {
+				if v.Dirty {
+					vui.Text("未保存").Small().Color(t.Warning).Grow(1)
+				} else {
+					vui.Row().Grow(1)
+				}
+				label := "保存"
+				if v.Saving {
+					label = "保存中…"
+				}
+				if vui.Button(label).Small().Ghost().Disabled(!v.Dirty || v.Saving).Clicked() {
+					_, _ = m.saveSourceEditor()
+				}
+				if v.Dirty {
+					if vui.Button("放弃…").Small().Ghost().Color(m.muted2()).Clicked() {
+						m.askFilePrompt(filePromptDiscard, "", "", "")
+					}
+				}
+			})
+		}
+		if m.fileViewIsSource(v) && v.Degraded {
+			vui.Row().FillWidth().PadSides(13, 16, 6, 16).Children(func() {
+				vui.Text("文件过大，只读").Small().Color(m.muted2())
+			})
+		}
+		if v.SaveError != "" {
+			vui.Row().FillWidth().PadSides(13, 16, 6, 16).Items(vui.Center).Gap(8).Children(func() {
+				vui.Text(v.SaveError).Small().Color(t.Danger).Grow(1)
+				if v.Conflict {
+					if vui.Button("重新载入…").Small().Ghost().Clicked() {
+						m.fileReloadConfirm = true
+					}
+				}
+			})
+		}
 
 		if v.Error != "" {
 			vui.Column().FillWidth().Grow(1).Pad(14).Gap(6).Children(func() {
@@ -509,17 +595,24 @@ func (m *Model) filePreviewView() {
 			})
 			return
 		}
+		if isMd && (v.Mode == "" || v.Mode == "preview") {
+			// The md2x document owns its padding and reading column; the
+			// WebView boundary equals the Web UI's .fp-view-body.
+			m.markdownPreviewView(v)
+			return
+		}
 		vui.Column().FillWidth().Grow(1).PadSides(14, 16, 20, 16).Children(func() {
-			if isMd && (v.Mode == "" || v.Mode == "preview") {
-				m.markdownFileView(v)
-				return
+			if !m.sourceEditorView(v) {
+				m.sourceFileView(v)
 			}
-			m.sourceFileView(v)
 		})
 	})
 }
 
-func (m *Model) markdownFileView(v *app.FileViewState) {
+// markdownFallbackView is the Viva Markdown preview used when the system
+// WebView or md2x is unavailable; it must never be mistaken for the md2x
+// success path.
+func (m *Model) markdownFallbackView(v *app.FileViewState) {
 	st := &m.panel.md
 	width := m.mainColumnWidth() - 40
 	if width < 240 {
@@ -530,9 +623,20 @@ func (m *Model) markdownFileView(v *app.FileViewState) {
 		m.panel.mdText = v.Text
 		m.panel.mdDark = m.Dark()
 		m.panel.mdWidth = width
-		st.Style = markdown.Style{Size: 14, LineHeight: 20, Highlight: mdHighlight(syntax.PaletteFor(m.theme))}
-		st.Look = mdLookFor(m.theme, syntax.PaletteFor(m.theme))
-		st.Source = v.Text
+		p := syntax.PaletteFor(m.Dark())
+		st.Style = markdown.Style{Size: 14, LineHeight: 20, Highlight: mdHighlight(p), Image: m.markdownImage}
+		st.Look = mdLookFor(m.theme, p)
+		roots := m.markdownImageRoots()
+		st.Source = mdfile.Convert(v.Text, func(source string) (string, bool) {
+			image, ok := resolveMarkdownImageSource(v.Path, roots, source)
+			if !ok {
+				return "", false
+			}
+			if image.Remote {
+				return image.Key, true
+			}
+			return image.LocalPath, true
+		})
 		st.Relayout()
 	}
 	h := st.Measure(vui.Canvas(), width)
@@ -565,7 +669,7 @@ func (m *Model) markdownFileView(v *app.FileViewState) {
 // highlighting, text selection and a context menu. Large files degrade to a
 // scrollable plain text view without building a line-number column.
 func (m *Model) sourceFileView(v *app.FileViewState) {
-	t := vui.PageTheme()
+	colors := m.filePreviewColors()
 	m.syncPanelCaches()
 	if m.panel.tvPath != v.Path || m.panel.tvText != v.Text || m.panel.tvDegraded != v.Degraded {
 		m.panel.tvPath = v.Path
@@ -573,26 +677,22 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 		m.panel.tvDegraded = v.Degraded
 		m.panel.tvRev++
 		raw := strings.Split(strings.ReplaceAll(v.Text, "\r\n", "\n"), "\n")
-		if v.Degraded {
-			m.panel.tvPrefix = 0
-			m.panel.tvLines = raw
-		} else {
-			width := len(strconv.Itoa(len(raw)))
-			m.panel.tvPrefix = width + 2
-			lines := make([]string, len(raw))
-			for i, line := range raw {
-				lines[i] = fmt.Sprintf("%*d  %s", width, i+1, line)
-			}
-			m.panel.tvLines = lines
+		width := len(strconv.Itoa(len(raw)))
+		m.panel.tvPrefix = width + 2
+		lines := make([]string, len(raw))
+		for i, line := range raw {
+			lines[i] = fmt.Sprintf("%*d  %s", width, i+1, line)
 		}
+		m.panel.tvLines = lines
 	}
 	lines := m.panel.tvLines
-	font := gfx.TextStyle{Size: 12, Mono: true, Color: t.Foreground}
+	font := gfx.TextStyle{Size: 12, Mono: true, Color: colors.text}
 	if v.Degraded {
 		m.panel.tv.Declare(textview.Spec{
 			Label:      "文件预览",
 			Source:     textview.Strings(lines),
 			Font:       font,
+			Selection:  colors.selection,
 			LineHeight: 18,
 			PadX:       8,
 			PadY:       6,
@@ -600,7 +700,7 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 			Wrap:       true,
 			Revision:   m.panel.tvRev,
 			Menu: func(menu *vui.MenuItems) {
-				sel := m.panel.tv.Text()
+				sel := stripLineNumbers(m.panel.tv.Text(), m.panel.tvPrefix)
 				if menu.Item("复制").Disabled(sel == "").Clicked() {
 					m.copyPanelText(sel, "已复制")
 				}
@@ -624,7 +724,7 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 		Label:      "文件预览",
 		Source:     textview.Strings(lines),
 		Font:       font,
-		Selection:  t.Primary,
+		Selection:  colors.selection,
 		LineHeight: 18,
 		PadX:       8,
 		PadY:       6,
@@ -633,7 +733,7 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 		Spans: func(n int, line string, dst []textview.Span) []textview.Span {
 			dst = dst[:0]
 			if prefix > 0 && len(line) >= prefix {
-				dst = append(dst, textview.Span{From: 0, To: prefix, Color: t.MutedForeground})
+				dst = append(dst, textview.Span{From: 0, To: prefix, Color: colors.lineNumber})
 			}
 			if len(line) <= prefix || hl == nil {
 				return dst
@@ -666,7 +766,7 @@ func (m *Model) sourceFileView(v *app.FileViewState) {
 	// aligned and lets textview own selection across the whole file.
 	vui.Scroll().FillWidth().Grow(1).Children(func() {
 		m.panel.tv.Declare(spec).FillWidth()
-	}).PadRight(scrollbarGutter).AlwaysScrollbars()
+	}).Background(colors.code).PadRight(scrollbarGutter).AlwaysScrollbars()
 }
 
 func stripLineNumbers(text string, prefix int) string {

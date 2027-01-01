@@ -3,6 +3,8 @@ package app
 import (
 	"reflect"
 	"testing"
+
+	"github.com/yujinping/cdx/api"
 )
 
 func treeTestGroup(path string, threads int, extra func(*WorkspaceGroup)) WorkspaceGroup {
@@ -110,5 +112,39 @@ func TestWorkspaceTreeHasNoSyntheticNodesForOnePath(t *testing.T) {
 	}
 	if roots[0].Synthetic {
 		t.Fatal("a single real workspace must not become synthetic")
+	}
+}
+
+func TestWorkspaceTreeAncestors(t *testing.T) {
+	roots := BuildWorkspaceTree([]WorkspaceGroup{
+		treeTestGroup("/a", 1, nil),
+		treeTestGroup("/a/b/c", 1, nil),
+		treeTestGroup("/a/b/d", 1, nil),
+	})
+	if got, want := WorkspaceAncestors(roots, "/a/b/c"), []string{"/a/b", "/a"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ancestors = %v, want %v", got, want)
+	}
+	if got := WorkspaceAncestors(roots, "/a"); len(got) != 0 {
+		t.Fatalf("root ancestors = %v, want none", got)
+	}
+	if got := WorkspaceAncestors(roots, "/not/in/tree"); len(got) != 0 {
+		t.Fatalf("unknown ancestors = %v, want none", got)
+	}
+}
+
+// The boot home directory is not a workspace unless it is the current cwd or
+// saved: with cwd inside a saved workspace the home directory stays synthetic
+// and gets compressed away, leaving the same forest as the Web UI.
+func TestWorkspaceTreeCompressesBootHomeWhenCwdElsewhere(t *testing.T) {
+	s, _ := testState()
+	s.Workspaces = []api.WorkspaceView{
+		{Path: "/Users/edy/workspace/yujinping.top/cdx", Exists: true},
+		{Path: "/Users/edy/workspace/nanguang-projects/single-vue", Exists: true},
+	}
+	s.WorkDir = "/Users/edy/workspace/yujinping.top/cdx"
+	s.Threads = []ThreadRow{{ID: "t1", Cwd: "/Users/edy/orca/projects/Home", UpdatedAt: 1}}
+	roots := BuildWorkspaceTree(s.WorkspaceGroups())
+	if got, want := treePaths(roots), []string{"/Users/edy/workspace", "/Users/edy/orca/projects/Home"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("roots = %v, want %v", got, want)
 	}
 }

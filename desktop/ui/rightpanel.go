@@ -235,10 +235,10 @@ type panelState struct {
 
 	// The source editor and the diff are rebuilt when what they show changes
 	// (content, file, side, theme); the highlight palette follows the theme.
-	source  *codeeditor.Editor
-	srcPath string
-	srcText string
-	srcDark bool
+	source      *codeeditor.Editor
+	srcPath     string
+	srcRevision string
+	srcEOL      string
 
 	diff       *codeeditor.Diff
 	diffData   *api.GitDiffResponse
@@ -254,6 +254,8 @@ type panelState struct {
 	mdText     string
 	mdDark     bool
 	mdWidth    float32
+	mdImages   markdownImageCache
+	mdImageGen uint64
 	tv         textview.View
 	tvPath     string
 	tvText     string

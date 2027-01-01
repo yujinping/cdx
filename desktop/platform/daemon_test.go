@@ -165,20 +165,23 @@ func TestWaitHealthy(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
 	}))
 	defer srv.Close()
 
-	err := waitHealthy(context.Background(), srv.Client(), srv.URL, "tok", time.Second, time.Millisecond, func(time.Duration) {})
+	health, err := waitHealthy(context.Background(), srv.Client(), srv.URL, "tok", time.Second, time.Millisecond, func(time.Duration) {})
 	if err != nil {
 		t.Fatalf("waitHealthy should succeed on 3rd try: %v", err)
+	}
+	if len(health.Capabilities) != 1 || health.Capabilities[0] != "file.save" {
+		t.Fatalf("health capabilities = %v, want file.save", health.Capabilities)
 	}
 
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer bad.Close()
-	err = waitHealthy(context.Background(), bad.Client(), bad.URL, "tok", 20*time.Millisecond, time.Millisecond, func(time.Duration) {})
+	_, err = waitHealthy(context.Background(), bad.Client(), bad.URL, "tok", 20*time.Millisecond, time.Millisecond, func(time.Duration) {})
 	if err == nil {
 		t.Fatal("waitHealthy should fail after timeout")
 	}
@@ -220,7 +223,7 @@ func TestRunSuccess(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
@@ -303,6 +306,110 @@ func TestRunStartFailureSkipsHealth(t *testing.T) {
 	}
 }
 
+// 升级后留下的旧守护进程没有新接口：`cdx start` 会直接复用它，所以 Run
+// 要认出 /api/health 缺能力，并用解析到的 cdx 重启一次再连。
+func TestRunRestartsDaemonMissingCapabilities(t *testing.T) {
+	state := t.TempDir()
+	var restarted atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if restarted.Load() {
+			_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(state, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return nil },
+		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			if len(args) == 1 && args[0] == "restart" {
+				restarted.Store(true)
+			}
+			return "", "", nil
+		},
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
+	}
+
+	ep, err := Run(deps)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if strings.Join(calls, ",") != "start,restart" {
+		t.Fatalf("cdx calls = %v, want start then restart", calls)
+	}
+	if want := srv.URL + "/?token=tok123"; ep.URL() != want {
+		t.Fatalf("endpoint url = %q, want %q", ep.URL(), want)
+	}
+}
+
+// 重启后仍缺能力就不能无限重启：报错让用户手动处理。
+func TestRunFailsWhenRestartedDaemonStillLacksCapabilities(t *testing.T) {
+	state := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" || r.Header.Get("X-Auth-Token") != "tok123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	if err := os.WriteFile(filepath.Join(state, "cdx.port"), []byte(u.Port()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "token"), []byte("tok123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	deps := Deps{
+		Getenv:   mapGetenv(map[string]string{"CDX_STATE_DIR": state}),
+		Home:     func() (string, error) { return "/Users/me", nil },
+		ExeDir:   "/exe",
+		IsExec:   func(string) bool { return false },
+		LookPath: func(string) (string, error) { return "/usr/local/bin/cdx", nil },
+		Environ:  func() []string { return nil },
+		RunCmd: func(dir, name string, args []string, env []string) (string, string, error) {
+			calls = append(calls, strings.Join(args, " "))
+			return "", "", nil
+		},
+		Client:  srv.Client(),
+		Sleep:   func(time.Duration) {},
+		Timeout: time.Second,
+		Poll:    time.Millisecond,
+	}
+
+	_, err := Run(deps)
+	if err == nil || !strings.Contains(err.Error(), "cdx restart") {
+		t.Fatalf("run error = %v, want an actionable cdx restart hint", err)
+	}
+	if strings.Join(calls, ",") != "start,restart" {
+		t.Fatalf("cdx calls = %v, want exactly one restart", calls)
+	}
+}
+
 // TestRunMergesShellEnv: the login shell environment is merged over the App's
 // (launchd's minimal) environment before cdx start, so the daemon inherits the
 // API keys a terminal would have.
@@ -313,7 +420,7 @@ func TestRunMergesShellEnv(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
@@ -380,7 +487,7 @@ func TestRunShellEnvFallback(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"capabilities":["file.save"]}`))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)

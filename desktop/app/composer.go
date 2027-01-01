@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -557,6 +558,69 @@ func (s *State) UploadAndAttach(ctx context.Context, name string, data []byte) (
 
 // ------------------------------------------------------------- send / queue
 
+// ProviderSwitchRequired is returned by Send/SendAuto when the open thread
+// has history and the explicit model choice targets a different (or
+// unconfirmed) provider. Nothing is sent, queued or cleared; the UI asks the
+// user and only SendConfirmed performs the resume→turn.
+type ProviderSwitchRequired struct {
+	// Current and Target are the full (source, provider) triples: a source
+	// change under the same provider still needs confirmation.
+	Current api.ModelSelection
+	Target  api.ModelSelection
+	// CurrentLabel and TargetLabel are the Web UI's providerDisplayName values
+	// (disambiguated with " · sourceLabel" when display names collide).
+	CurrentLabel string
+	TargetLabel  string
+}
+
+func (e *ProviderSwitchRequired) Error() string {
+	target := firstNonEmpty(e.TargetLabel, e.Target.Provider)
+	return "切换模型服务方需要确认：当前会话上下文将发送给 " + target + "，不能只发送新消息。"
+}
+
+// ErrTurnRunning is returned by SendConfirmed when a turn is still running:
+// the confirmation must not resume or start a turn mid-flight. Nothing is
+// cleared; the UI asks again after the turn ends.
+const ErrTurnRunning sentinelError = "当前回合仍在运行，请等本轮结束后再确认切换"
+
+// modelSwitchTarget reports the explicit target triple when the open thread's
+// confirmed source or provider differs from the choice. A source change under
+// the same provider still resumes; an empty source or provider on a legacy
+// thread is unverified, so an explicit choice must resume. Same source and
+// provider only changes the model and never resumes.
+func (s *State) modelSwitchTarget() (api.ModelSelection, bool) {
+	if s.CurrentID == "" || !s.modelExplicit || s.Current == nil {
+		return api.ModelSelection{}, false
+	}
+	choice := s.ModelChoice()
+	if choice.Provider == "" || choice.Model == "" {
+		return api.ModelSelection{}, false
+	}
+	if s.Current.ModelSource == choice.Source && s.Current.ModelProvider == choice.Provider {
+		return api.ModelSelection{}, false
+	}
+	return choice, true
+}
+
+// providerSwitchRequired gates sends on threads with history; an empty thread
+// switches via resume without a confirmation round trip.
+func (s *State) providerSwitchRequired() *ProviderSwitchRequired {
+	target, ok := s.modelSwitchTarget()
+	if !ok {
+		return nil
+	}
+	if len(s.Current.Turns) == 0 && !s.Current.HasEarlier {
+		return nil
+	}
+	current := api.ModelSelection{Source: s.Current.ModelSource, Provider: s.Current.ModelProvider}
+	return &ProviderSwitchRequired{
+		Current:      current,
+		Target:       target,
+		CurrentLabel: s.ProviderDisplayName(current),
+		TargetLabel:  s.ProviderDisplayName(target),
+	}
+}
+
 // Send submits the composer: slash commands first, then skill mentions, then
 // queue-or-start depending on whether a turn is running.
 func (s *State) Send(ctx context.Context) error {
@@ -573,6 +637,9 @@ func (s *State) Send(ctx context.Context) error {
 			return err
 		}
 	}
+	if req := s.providerSwitchRequired(); req != nil {
+		return req
+	}
 	var used []api.Skill
 	if strings.ContainsAny(text, "$/") {
 		if skills, err := s.EnsureSkills(ctx); err == nil {
@@ -585,6 +652,35 @@ func (s *State) Send(ctx context.Context) error {
 		s.SetDraftImages(nil)
 		s.Toast("已加入队列，本轮结束后自动发送")
 		return nil
+	}
+	s.SetDraft("")
+	s.SetDraftImages(nil)
+	return s.startTurn(ctx, QueuedMessage{Text: text, Images: images, Skills: used})
+}
+
+// SendConfirmed runs the send the user confirmed after ProviderSwitchRequired:
+// it resumes the thread onto the target provider (verifying the backend's
+// answer) and only then starts the turn. A pending auto-send message wins
+// over the composer draft, mirroring the two send entry points.
+func (s *State) SendConfirmed(ctx context.Context) error {
+	if s.Current != nil && s.Current.Running {
+		return ErrTurnRunning
+	}
+	if s.AutoSend != nil {
+		msg := *s.AutoSend
+		s.AutoSend = nil
+		return s.startTurn(ctx, msg)
+	}
+	text := strings.TrimSpace(s.Draft())
+	images := s.DraftImages()
+	if text == "" && len(images) == 0 {
+		return nil
+	}
+	var used []api.Skill
+	if strings.ContainsAny(text, "$/") {
+		if skills, err := s.EnsureSkills(ctx); err == nil {
+			text, used = ResolveSkillMentions(text, skills)
+		}
 	}
 	s.SetDraft("")
 	s.SetDraftImages(nil)
@@ -633,20 +729,27 @@ func (s *State) HandleSlash(ctx context.Context, text string) (bool, error) {
 			s.Toast("当前模型：" + label)
 			return true, nil
 		}
-		var found *api.Model
-		lower := strings.ToLower(arg)
-		for i := range s.models() {
-			m := s.models()[i]
-			if m.Value == arg || strings.Contains(strings.ToLower(m.Label), lower) {
-				found = &m
-				break
+		var hits []api.Model
+		for _, m := range s.models() {
+			if modelQueryMatch(m, arg) {
+				hits = append(hits, m)
 			}
 		}
-		if found == nil {
+		if len(hits) == 0 {
 			s.Toast("没找到模型：" + arg)
 			return true, nil
 		}
-		s.SetModel(found.Value)
+		if len(hits) > 1 {
+			names := make([]string, 0, len(hits))
+			for _, m := range hits {
+				provider := s.ProviderDisplayName(api.ModelSelection{Source: m.Source, Provider: m.Provider})
+				names = append(names, provider+" · "+firstNonEmpty(m.Label, m.Value))
+			}
+			s.Toast("匹配到多个模型，请带上 provider：" + strings.Join(names, "、"))
+			return true, nil
+		}
+		found := hits[0]
+		s.SetModelChoice(api.ModelSelection{Source: found.Source, Provider: found.Provider, Model: found.Value})
 		s.Toast("下一条消息使用 " + firstNonEmpty(found.Label, found.Value))
 		return true, nil
 	case "/status":
@@ -694,7 +797,8 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 	conv.Awaiting = false
 	conv.TurnStartedAt = s.now()
 
-	if s.CurrentID == "" {
+	created := s.CurrentID == ""
+	if created {
 		params := map[string]any{
 			"cwd":            cwd,
 			"approvalPolicy": perm.Approval,
@@ -703,7 +807,11 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 		if s.Model != "" {
 			params["model"] = s.Model
 		}
-		raw, err := s.Backend.RPC(ctx, "thread/start", params, 0)
+		if s.ModelProvider != "" {
+			params["modelProvider"] = s.ModelProvider
+		}
+		selection := s.selectionForRPC()
+		raw, err := s.Backend.RPCWithModelSelection(ctx, "thread/start", params, 0, selection)
 		if err != nil {
 			return s.failTurn(msg, "启动会话失败："+err.Error(), err)
 		}
@@ -719,6 +827,17 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 		}
 		s.CurrentID = row.ID
 		conv.ThreadID = row.ID
+		var meta struct {
+			ModelProvider string `json:"modelProvider"`
+		}
+		_ = json.Unmarshal(res.Thread, &meta)
+		confirmed := firstNonEmpty(meta.ModelProvider, s.ModelProvider)
+		conv.ModelProvider = confirmed
+		if selection != nil && confirmed == selection.Provider {
+			conv.ModelSource = selection.Source
+		} else {
+			conv.ModelSource = ""
+		}
 		conv.Title = firstNonEmpty(row.Name, TitleFromQuestion(msg.Text), "新对话")
 		conv.Cwd = firstNonEmpty(row.Cwd, cwd)
 		row.Name = conv.Title
@@ -740,6 +859,26 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 	if conv.Cwd == "" {
 		conv.Cwd = cwd
 	}
+	if target, ok := s.modelSwitchTarget(); ok && !created {
+		raw, err := s.Backend.RPCWithModelSelection(ctx, "thread/resume", map[string]any{
+			"threadId":      s.CurrentID,
+			"model":         target.Model,
+			"modelProvider": target.Provider,
+		}, 0, &target)
+		if err != nil {
+			return s.failTurn(msg, "恢复会话失败："+err.Error(), err)
+		}
+		var res struct {
+			ModelProvider string `json:"modelProvider"`
+		}
+		_ = json.Unmarshal(raw, &res)
+		if res.ModelProvider != target.Provider {
+			err := fmt.Errorf("thread/resume 未确认目标 provider：请求 %q，响应 %q", target.Provider, res.ModelProvider)
+			return s.failTurn(msg, err.Error(), err)
+		}
+		conv.ModelProvider = target.Provider
+		conv.ModelSource = target.Source
+	}
 	turnParams := map[string]any{
 		"threadId":       s.CurrentID,
 		"input":          BuildInput(msg.Text, msg.Images, msg.Skills),
@@ -753,12 +892,7 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 	if s.Effort != "" {
 		turnParams["effort"] = s.Effort
 	}
-	raw, err := s.Backend.RPC(ctx, "turn/start", turnParams, 0)
-	if err != nil && s.CurrentID != "" && strings.Contains(strings.ToLower(err.Error()), "thread not found") {
-		if _, rerr := s.Backend.RPC(ctx, "thread/resume", map[string]any{"threadId": s.CurrentID}, 0); rerr == nil {
-			raw, err = s.Backend.RPC(ctx, "turn/start", turnParams, 0)
-		}
-	}
+	raw, err := s.Backend.RPCWithModelSelection(ctx, "turn/start", turnParams, 0, s.selectionForRPC())
 	if err != nil {
 		return s.failTurn(msg, err.Error(), err)
 	}
@@ -776,6 +910,17 @@ func (s *State) startTurn(ctx context.Context, msg QueuedMessage) error {
 	}
 	s.Banner = nil
 	return nil
+}
+
+// selectionForRPC builds the top-level modelSelection envelope for
+// thread/start, thread/resume and turn/start: the full triple when both
+// provider and model are known, nil for a legacy protocol without a provider
+// (the desktop must never invent an endpoint).
+func (s *State) selectionForRPC() *api.ModelSelection {
+	if s.ModelProvider == "" || s.Model == "" {
+		return nil
+	}
+	return &api.ModelSelection{Source: s.ModelSource, Provider: s.ModelProvider, Model: s.Model}
 }
 
 // failTurn restores the failed message into the composer and raises a banner
@@ -841,6 +986,9 @@ func (s *State) SendAuto(ctx context.Context) error {
 	if s.AutoSend == nil {
 		return nil
 	}
+	if req := s.providerSwitchRequired(); req != nil {
+		return req
+	}
 	msg := *s.AutoSend
 	s.AutoSend = nil
 	return s.startTurn(ctx, msg)
@@ -904,6 +1052,34 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// modelQueryMatch reports whether every word of the query hits the provider
+// ID/label or the model ID/label (case-insensitive substring), mirroring the
+// Web UI's CdxModelPair.matches.
+func modelQueryMatch(m api.Model, query string) bool {
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 {
+		return false
+	}
+	fields := []string{
+		strings.ToLower(m.Value), strings.ToLower(m.Label),
+		strings.ToLower(m.Provider), strings.ToLower(m.ProviderLabel),
+		strings.ToLower(m.Source), strings.ToLower(m.SourceLabel),
+	}
+	for _, word := range words {
+		hit := false
+		for _, f := range fields {
+			if f != "" && strings.Contains(f, word) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+	return true
 }
 
 func truncateRunes(s string, max int) string {

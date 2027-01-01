@@ -3,6 +3,7 @@ package cdxclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/yujinping/cdx/api"
@@ -142,6 +143,10 @@ func (b *backend) File(ctx context.Context, cwd, path string) (api.FileViewRespo
 	return b.c.File(ctx, cwd, path)
 }
 
+func (b *backend) SaveFile(ctx context.Context, cwd, path, text, revision string) (api.FileViewResponse, error) {
+	return b.c.SaveFile(ctx, cwd, path, text, revision)
+}
+
 func (b *backend) Skills(ctx context.Context, cwd string) (api.SkillsResponse, error) {
 	return b.c.Skills(ctx, cwd)
 }
@@ -156,6 +161,10 @@ func (b *backend) Diag(ctx context.Context) (api.DiagResponse, error) { return b
 
 func (b *backend) RPC(ctx context.Context, method string, params any, timeoutMs int) (json.RawMessage, error) {
 	return b.c.RPC(ctx, method, params, timeoutMs)
+}
+
+func (b *backend) RPCWithModelSelection(ctx context.Context, method string, params any, timeoutMs int, selection *api.ModelSelection) (json.RawMessage, error) {
+	return b.c.RPCWithModelSelection(ctx, method, params, timeoutMs, selection)
 }
 
 func (b *backend) Respond(ctx context.Context, id json.RawMessage, result any, rpcErr any) error {
@@ -173,14 +182,29 @@ func (b *backend) Image(ctx context.Context, path string) ([]byte, error) {
 	return data, err
 }
 
-func (b *backend) Open(ctx context.Context, req app.OpenRequest) error {
-	if req.Kind != "" {
-		// Opening an opener preference: {kind, id} → /api/openers/default.
-		_, err := b.c.OpenersDefault(ctx, req.Kind, req.ID)
-		return err
+func (b *backend) RemoteImage(ctx context.Context, rawURL string) (app.RemoteImage, error) {
+	return b.c.RemoteImage(ctx, rawURL)
+}
+
+func (b *backend) Md2xPreview(ctx context.Context, cwd, path, theme string) (app.Md2xPreview, error) {
+	preview, err := b.c.Md2xPreview(ctx, cwd, path, theme)
+	if err != nil {
+		var ce *Error
+		if errors.As(err, &ce) {
+			return app.Md2xPreview{}, &app.Md2xError{Code: ce.Code, Message: ce.Message}
+		}
+		return app.Md2xPreview{}, err
 	}
-	_, err := b.c.Open(ctx, OpenRequest{Path: req.Path, Line: req.Line})
+	return app.Md2xPreview{HTML: preview.HTML, Version: preview.Version, Warnings: preview.Warnings}, nil
+}
+
+func (b *backend) Open(ctx context.Context, req app.OpenRequest) error {
+	_, err := b.c.Open(ctx, OpenRequest{Path: req.Path, Line: req.Line, App: req.App})
 	return err
+}
+
+func (b *backend) SetOpenPreference(ctx context.Context, kind, id string) (api.OpenPreferences, error) {
+	return b.c.OpenersDefault(ctx, kind, id)
 }
 
 func (b *backend) Reveal(ctx context.Context, path string) error {

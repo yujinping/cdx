@@ -65,6 +65,9 @@ type callResult struct {
 type Client struct {
 	Bin     string
 	Version string
+	// ExtraEnv is appended to the child environment. It is used for process-local
+	// credentials that must reach Codex without being written to configuration.
+	ExtraEnv []string
 
 	// Sink receives every event that should be forwarded over SSE.
 	Sink func(any)
@@ -253,7 +256,7 @@ func (c *Client) spawn() error {
 	}()
 
 	cmd := exec.Command(c.Bin, "app-server")
-	cmd.Env = Environment()
+	cmd.Env = append(Environment(), c.ExtraEnv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -711,6 +714,19 @@ func Environment() []string {
 		}
 	}
 	return withEnv(env, overrides)
+}
+
+// CodexHome returns the Codex home directory used for config discovery and
+// app-server sessions: $CODEX_HOME when set, otherwise <home>/.codex.
+func CodexHome() string {
+	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".codex")
 }
 
 func withEnv(env []string, overrides map[string]string) []string {

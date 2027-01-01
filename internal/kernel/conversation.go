@@ -3,7 +3,6 @@ package kernel
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/yujinping/cdx/internal/appserver"
@@ -17,28 +16,9 @@ func (k *Kernel) CallAppServer(ctx context.Context, method string, params any, t
 	return k.cfg.Client.Call(ctx, method, params, timeout)
 }
 
-// RPC calls the app-server. 兜底处理 app-server 重启后的 turn/start：
-// 新进程还没把旧会话加载进内存时，先 thread/resume 再重试一次。
+// RPC calls the app-server. 等价于不带模型选择调用 RPCWithModelSelection。
 func (k *Kernel) RPC(ctx context.Context, method string, params json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
-	if k.cfg.Client == nil {
-		return nil, codedErr("unavailable", "app-server 不可用")
-	}
-	raw, err := k.cfg.Client.Call(ctx, method, params, timeout)
-	if err == nil || method != "turn/start" || !strings.Contains(err.Error(), "thread not found") {
-		return raw, err
-	}
-	var p map[string]any
-	if json.Unmarshal(params, &p) != nil {
-		return raw, err
-	}
-	threadID := str(p["threadId"])
-	if threadID == "" {
-		return raw, err
-	}
-	if _, rerr := k.cfg.Client.Call(ctx, "thread/resume", map[string]any{"threadId": threadID}, 30*time.Second); rerr != nil {
-		return raw, err
-	}
-	return k.cfg.Client.Call(ctx, method, params, timeout)
+	return k.RPCWithModelSelection(ctx, method, params, timeout, nil)
 }
 
 // Respond forwards an approval/input response to the app-server and records

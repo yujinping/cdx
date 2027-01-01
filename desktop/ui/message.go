@@ -11,7 +11,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	vui "github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/codeeditor"
-	"github.com/vivaui/viva/ui/markdown"
 	"github.com/vivaui/viva/ui/textview"
 
 	"github.com/yujinping/cdx/desktop/app"
@@ -29,14 +28,6 @@ const (
 // It stays a variable so message-view tests can substitute a recording hook.
 var chatImagePreview = func(m *Model, title string, data []byte) error {
 	return m.openImagePreview(title, data)
-}
-
-// mdEntry is one markdown document's control, kept across paints so the
-// parser and layout caches survive (and streaming updates re-parse in place).
-type mdEntry struct {
-	state *markdown.State
-	theme string
-	src   string
 }
 
 // diffEntry is one file diff's control and the raw diff it was built from.
@@ -92,7 +83,7 @@ func (m *Model) userMessageView(it app.Item, turnID string, t *vui.Theme, rowBox
 	text := firstNonEmpty(it.UserText, it.Text)
 	vui.Column().FillWidth().Gap(5).Children(func() {
 		vui.Row().Gap(6).Items(vui.Center).Children(func() {
-			vui.Text("YOU").FontSize(11).Color(m.muted2())
+			vui.Text("YOU").FontSize(11).LineHeight(17.05).Color(m.muted2())
 			edit := m.rowActionButton("编辑", "回到这条消息之前并重新发送", rowBox)
 			if edit.Clicked() {
 				turn := turnID
@@ -102,7 +93,7 @@ func (m *Model) userMessageView(it app.Item, turnID string, t *vui.Theme, rowBox
 		vui.Column().FillWidth().PadSides(10, 14, 10, 14).Gap(6).Background(t.CardElevated).
 			Border(1, t.Border).Radius(12).Children(func() {
 			if strings.TrimSpace(text) != "" {
-				vui.Paragraph(text, 0)
+				vui.Paragraph(text, 0).FontSize(conversationBodySize).LineHeight(conversationBodyLineHeight)
 			}
 			for _, img := range it.Images {
 				m.attachmentRow(img)
@@ -156,7 +147,7 @@ func (m *Model) agentMessageView(it app.Item, t *vui.Theme, rowBox vui.Box) {
 	th := splitThink(text)
 	vui.Column().FillWidth().Gap(5).Children(func() {
 		vui.Row().Gap(6).Items(vui.Center).Children(func() {
-			vui.Text("AI").FontSize(11).Color(m.muted2())
+			vui.Text("AI").FontSize(11).LineHeight(17.05).Color(m.muted2())
 			if m.rowActionButton("复制", "复制这条消息", rowBox).Clicked() {
 				m.copyText(text, "已复制消息")
 			}
@@ -170,7 +161,7 @@ func (m *Model) agentMessageView(it app.Item, t *vui.Theme, rowBox vui.Box) {
 				key += ":answer"
 			}
 			vui.Column().FillWidth().Pad(2).Children(func() {
-				m.markdownView(key, "回答", th.Answer)
+				m.markdownView(key, "回答", th.Answer, m.chatContentWidth()-4)
 			})
 		}
 	})
@@ -184,25 +175,29 @@ func (m *Model) thinkBlockView(it app.Item, th thinkParts, t *vui.Theme) {
 	if it.Streaming {
 		label = "思考中…"
 	}
-	vui.Column().FillWidth().Gap(4).Pad(8).Background(t.Muted).Radius(6).Children(func() {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text("✦ " + label).Small().Bold()
+	vui.Column().FillWidth().Background(t.Card).Border(1, m.borderSoft()).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("✦ " + label).FontSize(12).Bold()
 			vui.Badge(strconv.Itoa(thinkChars(th.Thinking)) + " 字")
-			if vui.Button(foldLabel("思考", open)).Small().Ghost().Clicked() {
+			if vui.Button(foldLabel("思考", open)).Small().Ghost().FontSize(10.5).Clicked() {
 				m.chat.open[key] = !open
 			}
 		})
 		if open {
+			vui.Divider().Color(m.borderSoft())
 			if strings.TrimSpace(th.Thinking) != "" {
 				if it.Streaming {
-					vui.Paragraph(th.Thinking, 0).Mono()
+					vui.Paragraph(th.Thinking, 0).Mono().FontSize(12.5).LineHeight(19.375).
+						FillWidth().PadSides(7, 11, 9, 11).Muted()
 				} else {
-					m.markdownView(key+":body", "思考", th.Thinking)
+					vui.Column().FillWidth().PadSides(7, 11, 9, 11).Children(func() {
+						m.markdownView(key+":body", "思考", th.Thinking, m.chatContentWidth()-22)
+					})
 				}
 			}
 		} else if it.Streaming {
 			if p := thinkPreview(th.Thinking, 90); p != "" {
-				vui.Text(p).Small().Muted().Ellipsis()
+				vui.Text(p).FontSize(12).Muted().Ellipsis().FillWidth().PadSides(0, 11, 7, 11)
 			}
 		}
 	})
@@ -224,25 +219,28 @@ func (m *Model) reasoningView(it app.Item, t *vui.Theme) {
 		label = "思考中…"
 	}
 	chars := runeCountNoSpace(summary) + runeCountNoSpace(content)
-	vui.Column().FillWidth().Gap(4).Children(func() {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text("✦ " + label + " · " + strconv.Itoa(chars) + " 字").Small().Bold()
-			if vui.Button(foldLabel("思考", open)).Small().Ghost().Clicked() {
+	vui.Column().FillWidth().Background(t.Card).Border(1, m.borderSoft()).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("✦ " + label + " · " + strconv.Itoa(chars) + " 字").FontSize(12).Bold()
+			if vui.Button(foldLabel("思考", open)).Small().Ghost().FontSize(10.5).Clicked() {
 				m.chat.open[key] = !open
 			}
 		})
 		if open {
-			if summary != "" {
-				vui.Text("摘要").Small().Muted()
-				m.markdownView(key+":summary", "思考摘要", summary)
-			}
-			if content != "" {
-				vui.Text("原始思维链").Small().Muted()
-				m.markdownView(key+":content", "原始思维链", content)
-			}
+			vui.Divider().Color(m.borderSoft())
+			vui.Column().FillWidth().Gap(4).PadSides(7, 11, 9, 11).Children(func() {
+				if summary != "" {
+					vui.Text("摘要").FontSize(11).Mono().Muted()
+					m.markdownView(key+":summary", "思考摘要", summary, m.chatContentWidth()-22)
+				}
+				if content != "" {
+					vui.Text("原始思维链").FontSize(11).Mono().Muted()
+					m.markdownView(key+":content", "原始思维链", content, m.chatContentWidth()-22)
+				}
+			})
 		} else if live {
 			if p := lastLine(firstNonEmpty(content, summary)); p != "" {
-				vui.Text(shorten(p, 90)).Small().Muted().Ellipsis()
+				vui.Text(shorten(p, 90)).FontSize(12).Muted().Ellipsis().FillWidth().PadSides(0, 11, 7, 11)
 			}
 		}
 	})
@@ -265,34 +263,36 @@ func (m *Model) commandView(it app.Item, t *vui.Theme) {
 	key := "cmd:" + it.ID
 	open := m.foldOpen(key, running || st == "inProgress")
 
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Row().Gap(6).Children(func() {
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
 			vui.Badge(pill)
-			vui.Text(intent).Bold()
-			vui.Text(oneLine(cmd)).Small().Muted().Ellipsis().Grow(1)
-			vui.Text(stats).Small().Muted()
-			if vui.Button("复制").Small().Ghost().Tooltip("复制命令和输出").Clicked() {
+			vui.Text(intent).Bold().FontSize(12)
+			vui.Text(oneLine(cmd)).FontSize(11.5).Mono().Muted().Ellipsis().Grow(1)
+			vui.Text(stats).FontSize(11).Muted()
+			if vui.Button("复制").Small().Ghost().FontSize(10.5).Tooltip("复制命令和输出").Clicked() {
 				m.copyText(joinCopy(cmd, it.AggregatedOutput), "已复制")
 			}
-			if vui.Button(foldLabel("输出", open)).Small().Ghost().Clicked() {
+			if vui.Button(foldLabel("输出", open)).Small().Ghost().FontSize(10.5).Clicked() {
 				m.chat.open[key] = !open
 			}
 		})
 		if !open {
 			return
 		}
+		vui.Divider().Color(m.borderSoft())
 		if it.Cwd != "" && it.Cwd != m.S.CurrentCwd() {
-			vui.Text(it.Cwd).Small().Muted().Ellipsis()
+			vui.Text(it.Cwd).FontSize(11).Mono().Muted().Ellipsis().FillWidth().PadSides(5, 12, 5, 12)
 		}
 		if cmd != "" {
-			vui.Paragraph(cmd, 0).Mono().FontSize(12)
+			vui.Paragraph("$ "+cmd, 0).Mono().FontSize(12.5).LineHeight(18.75).
+				FillWidth().PadSides(9, 12, 9, 12).Background(m.codeBg())
 		}
 		if lines == 0 {
 			empty := "没有输出"
 			if running {
 				empty = "运行中…"
 			}
-			vui.Text(empty).Small().Muted()
+			vui.Text(empty).FontSize(11.5).Mono().Muted().FillWidth().PadSides(10, 12, 10, 12)
 			return
 		}
 		// While a command runs the Web shows only the last 300 lines.
@@ -304,7 +304,9 @@ func (m *Model) commandView(it app.Item, t *vui.Theme) {
 				lines = 300
 			}
 		}
-		m.commandOutputView(key, text, lines)
+		vui.Column().FillWidth().Background(m.codeBg()).Children(func() {
+			m.commandOutputView(key, text, lines)
+		})
 	})
 }
 
@@ -358,7 +360,13 @@ func commandOutput(it app.Item) (shown string, lines, omitted int) {
 }
 
 // commandOutputView declares the read-only output text of a command card.
-func (m *Model) commandOutputView(key, text string, lines int) {
+func (m *Model) commandOutputView(key, text string, _ int) {
+	m.codeTextView(key, "输出:"+key, text, 12, 18, 12, 10, 360, vui.PageTheme().Foreground, true)
+}
+
+// codeTextView declares a scroll-capped fixed-pitch text body. The entry keeps
+// its view across paints so streaming updates preserve the scroll state.
+func (m *Model) codeTextView(key, label, text string, size, line, padX, padY, maxHeight float32, color gfx.Color, follow bool) {
 	e := m.chat.outputs[key]
 	if e == nil {
 		e = &outputEntry{view: &textview.View{}}
@@ -368,24 +376,21 @@ func (m *Model) commandOutputView(key, text string, lines int) {
 		e.text = text
 		e.rev++
 	}
-	h := float32(lines)*18 + 16
-	if h < 44 {
-		h = 44
-	}
-	scroll := h > 220
-	if h > 220 {
-		h = 220
-	}
 	rows := strings.Split(text, "\n")
+	h := float32(len(rows))*line + padY*2
+	scroll := h > maxHeight
+	if scroll {
+		h = maxHeight
+	}
 	e.view.Declare(textview.Spec{
-		Label:      "输出:" + key,
+		Label:      label,
 		Source:     textview.Strings(rows),
-		Font:       gfx.TextStyle{Size: 12, Mono: true, Color: vui.PageTheme().Foreground},
-		LineHeight: 18,
-		PadX:       6,
-		PadY:       4,
+		Font:       gfx.TextStyle{Size: size, Mono: true, Color: color},
+		LineHeight: line,
+		PadX:       padX,
+		PadY:       padY,
 		Scroll:     scroll,
-		Follow:     true,
+		Follow:     follow,
 		Wrap:       true,
 		Revision:   e.rev,
 	}).FillWidth().Height(h)
@@ -406,15 +411,17 @@ func (m *Model) fileChangeView(it app.Item, t *vui.Theme) {
 		pill = "已写入"
 	}
 	changes := it.Changes
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Row().Gap(6).Children(func() {
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
 			vui.Badge(pill)
-			vui.Text(fmt.Sprintf("%d 个文件改动", len(changes))).Grow(1)
+			vui.Text(fmt.Sprintf("%d 个文件改动", len(changes))).FontSize(12).Grow(1)
 		})
 		if len(changes) == 0 {
-			vui.Text("没有拿到改动内容").Small().Muted()
+			vui.Divider().Color(m.borderSoft())
+			vui.Text("没有拿到改动内容").FontSize(12).Muted().FillWidth().PadSides(8, 12, 8, 12)
 			return
 		}
+		vui.Divider().Color(m.borderSoft())
 		for i, ch := range changes {
 			key := strconv.Itoa(i)
 			if it.ID != "" {
@@ -422,20 +429,26 @@ func (m *Model) fileChangeView(it app.Item, t *vui.Theme) {
 			}
 			open := m.foldOpen("change:"+key, len(changes) <= 2)
 			ch := ch
-			vui.Column().FillWidth().Gap(4).Children(func() {
-				vui.Row().Gap(6).Children(func() {
+			if i > 0 {
+				vui.Divider().Color(m.borderSoft())
+			}
+			vui.Column().FillWidth().Children(func() {
+				vui.Row().FillWidth().Gap(8).PadSides(7, 12, 7, 12).Children(func() {
 					kind := ch.Kind
 					if kind == "" {
 						kind = "update"
 					}
 					vui.Badge(kind)
-					vui.Text(ch.Path).Small().Grow(1).Ellipsis()
-					if vui.Button(foldLabel("改动", open)).Small().Ghost().Clicked() {
+					vui.Text(ch.Path).FontSize(12).Mono().Grow(1).Ellipsis()
+					if vui.Button(foldLabel("改动", open)).Small().Ghost().FontSize(10.5).Clicked() {
 						m.chat.open["change:"+key] = !open
 					}
 				})
 				if open {
-					m.diffView(key, ch)
+					vui.Divider().Color(m.borderSoft())
+					vui.Column().FillWidth().Background(m.codeBg()).Children(func() {
+						m.diffView(key, ch)
+					})
 				}
 			})
 		}
@@ -459,14 +472,15 @@ func (m *Model) diffView(key string, ch app.FileChange) {
 		Language:  syntax.LanguageForPath(ch.Path),
 		Highlight: m.chat.hlEditor,
 		ReadOnly:  true,
+		FontSize:  11.5,
 	}
 	rows := len(e.result.Rows)
-	h := float32(rows)*18 + 28
+	h := float32(rows)*17.25 + 16
 	if h < 64 {
 		h = 64
 	}
-	if h > 360 {
-		h = 360
+	if h > 300 {
+		h = 300
 	}
 	codeeditor.DiffView("改动:"+key, e.view).FillWidth().Height(h)
 }
@@ -478,9 +492,14 @@ func (m *Model) planView(it app.Item, t *vui.Theme) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Text("计划").Bold()
-		m.markdownView("plan:"+it.ID, "计划", text)
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("计划").Bold().FontSize(12)
+		})
+		vui.Divider().Color(m.borderSoft())
+		vui.Column().FillWidth().PadSides(8, 12, 10, 12).Children(func() {
+			m.markdownView("plan:"+it.ID, "计划", text, m.chatContentWidth()-24)
+		})
 	})
 }
 
@@ -508,22 +527,23 @@ func (m *Model) toolView(it app.Item, t *vui.Theme) {
 		}
 	}
 	brief := shorten(oneLine(body), 80)
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Row().Gap(6).Children(func() {
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
 			vui.Badge(pill)
-			vui.Text(name).Grow(1).Ellipsis()
-			vui.Text(brief).Small().Muted().Ellipsis()
-			if vui.Button("复制").Small().Ghost().Tooltip("复制工具结果").Clicked() {
+			vui.Text(name).FontSize(12).Grow(1).Ellipsis()
+			vui.Text(brief).FontSize(11.5).Muted().Ellipsis()
+			if vui.Button("复制").Small().Ghost().FontSize(10.5).Tooltip("复制工具结果").Clicked() {
 				m.copyText(body, "已复制")
 			}
 			if canFold {
-				if vui.Button(foldLabel("工具", open)).Small().Ghost().Clicked() {
+				if vui.Button(foldLabel("工具", open)).Small().Ghost().FontSize(10.5).Clicked() {
 					m.chat.open[key] = !open
 				}
 			}
 		})
 		if open {
-			vui.Paragraph(clipRunes(body, 6000), 0).Mono().FontSize(12)
+			vui.Divider().Color(m.borderSoft())
+			m.codeTextView("tool:"+it.ID, "工具:"+it.ID, clipRunes(body, 6000), 11.5, 17.25, 12, 8, 200, vui.PageTheme().MutedForeground, false)
 		}
 	})
 }
@@ -536,20 +556,23 @@ func (m *Model) webSearchView(it app.Item, t *vui.Theme) {
 	key := "search:" + it.ID
 	canFold := m.collapseProcess()
 	open := !canFold || m.foldOpen(key, false)
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Row().Gap(6).Children(func() {
-			vui.Text("联网搜索：" + it.Query).Grow(1).Ellipsis()
-			vui.Text(fmt.Sprintf("%d 条结果", len(results))).Small().Muted()
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Row().FillWidth().Gap(8).PadSides(8, 12, 8, 12).Children(func() {
+			vui.Text("联网搜索：" + it.Query).FontSize(12).Grow(1).Ellipsis()
+			vui.Text(fmt.Sprintf("%d 条结果", len(results))).FontSize(11.5).Muted()
 			if canFold {
-				if vui.Button(foldLabel("结果", open)).Small().Ghost().Clicked() {
+				if vui.Button(foldLabel("结果", open)).Small().Ghost().FontSize(10.5).Clicked() {
 					m.chat.open[key] = !open
 				}
 			}
 		})
 		if open {
-			for _, r := range results {
-				vui.Paragraph("· "+r, 0).Small()
-			}
+			vui.Divider().Color(m.borderSoft())
+			vui.Column().FillWidth().Gap(4).PadSides(8, 12, 8, 12).Children(func() {
+				for _, r := range results {
+					vui.Paragraph("· "+r, 0).FontSize(12)
+				}
+			})
 		}
 	})
 }
@@ -561,7 +584,7 @@ func (m *Model) imageViewItem(it app.Item, t *vui.Theme) {
 	if path == "" && len(it.Images) > 0 {
 		path = it.Images[0]
 	}
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
+	vui.Column().FillWidth().PadSides(8, 12, 8, 12).Gap(6).Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
 		if path == "" {
 			vui.Text("图片").Bold()
 			vui.Text("图片路径缺失").Small().Muted()
@@ -585,10 +608,11 @@ func (m *Model) imageViewItem(it app.Item, t *vui.Theme) {
 
 func (m *Model) systemErrorView(it app.Item, t *vui.Theme) {
 	msg := firstNonEmpty(it.Message, it.Text)
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Danger).Radius(8).Children(func() {
-		vui.Text("出错了").Bold().Color(t.Danger)
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Danger).Radius(10).Clip().Children(func() {
+		vui.Text("出错了").Bold().FontSize(12).Color(t.Danger).FillWidth().PadSides(8, 12, 8, 12)
 		if strings.TrimSpace(msg) != "" {
-			vui.Paragraph(msg, 0)
+			vui.Divider().Color(t.Danger)
+			vui.Paragraph(msg, 0).FontSize(12).FillWidth().PadSides(8, 12, 8, 12)
 		}
 	})
 }
@@ -621,10 +645,12 @@ func (m *Model) genericView(it app.Item, t *vui.Theme) {
 		label = "事件"
 	}
 	body := firstNonEmpty(it.Text, it.Message, strings.Join(it.Content, "\n"))
-	vui.Column().FillWidth().Pad(10).Gap(6).Background(t.Card).Border(1, t.Border).Radius(8).Children(func() {
-		vui.Text(label).Bold()
+	vui.Column().FillWidth().Background(t.Card).Border(1, t.Border).Radius(10).Clip().Children(func() {
+		vui.Text(label).Bold().FontSize(12).FillWidth().PadSides(8, 12, 8, 12)
 		if strings.TrimSpace(body) != "" {
-			vui.Paragraph(clipRunes(body, 1500), 0).Mono().FontSize(12)
+			vui.Divider().Color(m.borderSoft())
+			vui.Paragraph(clipRunes(body, 1500), 0).Mono().FontSize(11.5).LineHeight(17.25).
+				FillWidth().PadSides(8, 12, 8, 12).Muted()
 		}
 	})
 }
@@ -859,76 +885,6 @@ func itemFailed(it app.Item) bool {
 	return false
 }
 
-// ---------------------------------------------------------------- markdown
-
-// markdownView renders markdown text with a control kept across paints, sized
-// to the conversation column.
-func (m *Model) markdownView(key, label, text string) {
-	e := m.chat.md[key]
-	if e == nil {
-		e = &mdEntry{state: &markdown.State{}}
-		m.chat.md[key] = e
-	}
-	st := e.state
-	if e.theme != m.chat.themeKey {
-		st.Style = markdown.Style{Size: 14, LineHeight: 20, Highlight: m.chat.hlMarkdown}
-		st.Look = m.chat.mdLook
-		st.Relayout()
-		e.theme = m.chat.themeKey
-	}
-	src := linkifyText(text)
-	if st.Source != src {
-		st.Source = src
-		st.Relayout()
-	}
-	st.Pointer = func(ev gfx.PointerEvent) gfx.EventResult {
-		if ev.Kind != gfx.PointerDown || ev.Button != gfx.PointerButtonPrimary {
-			return gfx.EventResult{}
-		}
-		if i, ok := st.LinkIndex(ev.Target); ok {
-			if dest := st.Link(i); dest != "" {
-				m.openLink(dest)
-				return gfx.EventResult{Handled: true}
-			}
-		}
-		// The markdown renderer only makes http(s) links clickable, so a bare
-		// path:line is matched against the rendered text at the click offset.
-		if off, ok := st.OffsetAt(gfx.Point{X: ev.X, Y: ev.Y}); ok {
-			if ref := fileRefAt(st.PlainText(), off); ref != "" {
-				m.openLink(ref)
-				return gfx.EventResult{Handled: true}
-			}
-		}
-		return gfx.EventResult{}
-	}
-	width := m.chatContentWidth()
-	h := st.Measure(vui.Canvas(), width)
-	if h < 20 {
-		h = 20
-	}
-	markdown.View(label, st).FillWidth().Height(h)
-}
-
-// chatContentWidth estimates the column markdown lays out in, subtracting the
-// sidebar, the right panel, the rail and padding. It errs narrow: a markdown
-// box shorter than its content clips, one taller only carries spare room.
-func (m *Model) chatContentWidth() float32 {
-	w := vui.PageBounds().Width
-	side := m.sideWidth()
-	if m.S.Local != nil && m.S.Local.SidebarCollapsed {
-		side = 44
-	}
-	w -= side + 8
-	if m.S.Panel.Open {
-		w -= 8 + m.rightWidth()
-	}
-	w -= 16*2 + 8*2 + 28 + 24
-	if w < 120 {
-		w = 120
-	}
-	return w
-}
-
 // mdLookFor maps the syntax palette onto a markdown code look.
 func mdLookFor(theme gfx.Theme, p syntax.Palette) components.MarkdownLook {
 	look := components.MarkdownLookFor(theme)
@@ -938,6 +894,7 @@ func mdLookFor(theme gfx.Theme, p syntax.Palette) components.MarkdownLook {
 	look.Code[components.CodeKeyword] = p.Keyword
 	look.Code[components.CodeFunction] = p.Function
 	look.Code[components.CodeVariable] = p.Type
+	look.Code[components.CodeKey] = p.Property
 	look.Code[components.CodeAdded] = theme.Success
 	look.Code[components.CodeRemoved] = theme.Danger
 	return look
@@ -965,12 +922,14 @@ func mdCodeClass(p syntax.Palette, c gfx.Color) components.MarkdownCodeClass {
 		return components.CodeString
 	case p.Comment:
 		return components.CodeComment
-	case p.Number:
+	case p.Number, p.Atom:
 		return components.CodeNumber
 	case p.Function:
 		return components.CodeFunction
 	case p.Type:
 		return components.CodeVariable
+	case p.Property:
+		return components.CodeKey
 	}
 	return 0
 }

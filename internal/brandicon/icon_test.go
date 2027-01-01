@@ -3,6 +3,7 @@ package brandicon
 import (
 	"bytes"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"testing"
@@ -118,7 +119,7 @@ func TestEncodePNG(t *testing.T) {
 }
 
 // TestRenderMacOS 保证 macOS 应用图标符合 Big Sur+ 规范：1024 画布、内容
-// 824×824 居中、圆角外透明，且图形还在（不能只剩一块纯色圆角方块）。
+// 824×824 居中、圆角外透明。
 func TestRenderMacOS(t *testing.T) {
 	const size = 1024
 	img := RenderMacOS(size)
@@ -145,10 +146,9 @@ func TestRenderMacOS(t *testing.T) {
 	}
 	// 不透明区域包围盒 = 824×824（±2px）且居中。
 	minX, minY, maxX, maxY := size, size, -1, -1
-	bright := 0
 	for y := 0; y < size; y++ {
 		for x := 0; x < size; x++ {
-			r, g, b, a := img.At(x, y).RGBA()
+			_, _, _, a := img.At(x, y).RGBA()
 			if a >= 0x8000 {
 				if x < minX {
 					minX = x
@@ -163,9 +163,6 @@ func TestRenderMacOS(t *testing.T) {
 					maxY = y
 				}
 			}
-			if a == 0xffff && r>>8 > 150 && g>>8 > 170 && b>>8 < 150 {
-				bright++
-			}
 		}
 	}
 	w, h := maxX-minX+1, maxY-minY+1
@@ -175,7 +172,23 @@ func TestRenderMacOS(t *testing.T) {
 	if abs(minX-(size-w)/2) > 1 || abs(minY-(size-h)/2) > 1 {
 		t.Fatalf("content box (%d,%d)-(%d,%d) not centered", minX, minY, maxX, maxY)
 	}
-	if bright < 2000 {
-		t.Fatalf("glyph missing: only %d bright pixels", bright)
+}
+
+func TestRenderMacOSUsesSelectedWhiteCircleIcon(t *testing.T) {
+	img := RenderMacOS(1024)
+	for _, tc := range []struct {
+		name string
+		x, y int
+		want color.RGBA
+	}{
+		{"white tile", 512, 150, color.RGBA{0xff, 0xff, 0xff, 0xff}},
+		{"tile border", 512, 104, color.RGBA{0xd9, 0xdb, 0xde, 0xff}},
+		{"ink circle", 512, 300, color.RGBA{0x11, 0x13, 0x16, 0xff}},
+		{"inner ring", 250, 512, color.RGBA{0x27, 0x30, 0x2a, 0xff}},
+		{"lime prompt", 661, 616, color.RGBA{0xb8, 0xf3, 0x4b, 0xff}},
+	} {
+		if got := img.RGBAAt(tc.x, tc.y); got != tc.want {
+			t.Errorf("%s pixel (%d,%d) = %v, want %v", tc.name, tc.x, tc.y, got, tc.want)
+		}
 	}
 }

@@ -100,7 +100,14 @@ func (m *Model) OpenThread(id string) {
 		return
 	}
 	ctx := m.Context()
-	m.S.OpenThreadAsync(ctx, id, func(fn func()) { m.post(ctx, fn) })
+	m.S.OpenThreadAsync(ctx, id, func(fn func()) {
+		m.post(ctx, func() {
+			fn()
+			if m.S.CurrentID == id {
+				m.expandOpenedThread()
+			}
+		})
+	})
 }
 
 // ShowAbout reports the desktop version and the daemon's in a toast.

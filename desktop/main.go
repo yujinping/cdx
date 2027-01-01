@@ -143,6 +143,7 @@ func run(waker *platform.Waker) error {
 	cfg := vapp.Config{
 		Title: "CDX", Width: 1200, Height: 800, MinWidth: 640, MinHeight: 480,
 		Delivery:      delivery,
+		Web:           m.WebHost(),
 		OnFrameChange: frame,
 		OnCloseRequest: func(allow func()) {
 			_ = local.Save()

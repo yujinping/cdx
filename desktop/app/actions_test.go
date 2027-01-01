@@ -757,7 +757,7 @@ func TestLoadBootstrap(t *testing.T) {
 	if err := s.LoadBootstrap(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s.Version != "v9.9.9" || s.WorkDir != "/boot" || s.Model != "m1" || s.Boot == nil {
+	if s.Version != "v9.9.9" || s.WorkDir != "/w" || s.Model != "m1" || s.Boot == nil {
 		t.Fatalf("bootstrap state = %+v", s)
 	}
 	if len(s.Workspaces) != 1 || len(s.Hidden) != 1 || string(s.RateLimits) != `{"x":1}` {

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yujinping/cdx/api"
 )
 
 func turnsDesc(ids ...string) []json.RawMessage {
@@ -469,4 +471,206 @@ func TestSystemNotesAndCounters(t *testing.T) {
 		t.Fatalf("items = %+v", s.Current.Turns[0].Items)
 	}
 	s.Now = func() time.Time { return time.Unix(100, 0) }
+}
+
+// 加载线程时，响应里的模型对覆盖窗口上的选择，并清除显式标记：
+// 同 provider 的下一条消息直接 turn/start，不再触发恢复。
+func TestModelChoiceFromThreadResponse(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = pairCatalog()
+	s.SetModelChoice(api.ModelSelection{Provider: "A", Model: "shared"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九"},"model":"shared","modelProvider":"B"}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	if choice := s.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+		t.Fatalf("choice after open = %+v, want (\"\", B, shared)", choice)
+	}
+	if s.Current.ModelProvider != "B" {
+		t.Fatalf("thread provider = %q, want B", s.Current.ModelProvider)
+	}
+	if len(s.models()) != 4 {
+		t.Fatalf("catalog pair must not duplicate a session option: %+v", s.models())
+	}
+	s.SetDraft("继续")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.rpcCount("thread/resume") != 1 {
+		t.Fatalf("same-provider send resumed again: %d resumes", b.rpcCount("thread/resume"))
+	}
+	if b.rpcCount("turn/start") != 1 {
+		t.Fatalf("turn/start = %d", b.rpcCount("turn/start"))
+	}
+}
+
+// 线程返回的模型对已从目录消失时仍要保留：选择不变，且有一个不重复的可选
+// 项。provider 只在响应（顶层或 thread 内）里找，不从 State.ModelProvider 填造。
+func TestModelChoiceKeepsVanishedThreadModel(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = pairCatalog()
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九","model":"retired","modelProvider":"B"}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	if choice := s.ModelChoice(); choice.Provider != "B" || choice.Model != "retired" {
+		t.Fatalf("vanished pair = %+v, want (\"\", B, retired)", choice)
+	}
+	opt := s.ModelOption()
+	if opt == nil || opt.Value != "retired" || opt.Provider != "B" {
+		t.Fatalf("session option = %+v", opt)
+	}
+	if len(s.models()) != 5 {
+		t.Fatalf("session option must appear exactly once: %+v", s.models())
+	}
+}
+
+// 旧线程没有 provider：选择里的 provider 留空，不能拿配置基线冒充已确认。
+func TestModelChoiceLegacyThreadKeepsProviderUnconfirmed(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = pairCatalog()
+	s.SetModelChoice(api.ModelSelection{Provider: "A", Model: "shared"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t2","name":"旧"},"model":"m-old"}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t2"); err != nil {
+		t.Fatal(err)
+	}
+	if choice := s.ModelChoice(); choice.Provider != "" || choice.Model != "m-old" {
+		t.Fatalf("legacy pair = %+v, want (\"\", \"\", m-old)", choice)
+	}
+	if s.Current.ModelProvider != "" {
+		t.Fatalf("legacy thread provider fabricated: %q", s.Current.ModelProvider)
+	}
+}
+
+// 线程响应没有来源：provider+model 在目录里恰好命中一个来源时才补来源，
+// 并把已确认来源记到 Conversation.ModelSource。
+func TestThreadDetailSourceUniqueMatchFillsSource(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九"},"model":"only-base","modelProvider":"A"}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	if choice := s.ModelChoice(); choice.Source != "base" || choice.Provider != "A" || choice.Model != "only-base" {
+		t.Fatalf("choice after open = %+v, want (base, A, only-base)", choice)
+	}
+	if s.Current.ModelSource != "base" || s.Current.ModelProvider != "A" {
+		t.Fatalf("confirmed thread = (%q, %q), want (base, A)", s.Current.ModelSource, s.Current.ModelProvider)
+	}
+	if opt := s.ModelOption(); opt == nil || opt.Source != "base" || opt.Value != "only-base" {
+		t.Fatalf("catalog option = %+v", opt)
+	}
+}
+
+// 线程模型的 provider+model 在多个来源出现时保留空来源，绝不猜端点；显式选
+// 任一来源都必须先确认再 resume。
+func TestThreadDetailAmbiguousSourceStaysEmpty(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九"},"model":"shared","modelProvider":"A"}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	choice := s.ModelChoice()
+	if choice.Source != "" || choice.Provider != "A" || choice.Model != "shared" {
+		t.Fatalf("ambiguous choice = %+v, want (\"\", A, shared)", choice)
+	}
+	if s.Current.ModelSource != "" || s.Current.ModelProvider != "A" {
+		t.Fatalf("ambiguous thread source = %q provider = %q, want (\"\", A)", s.Current.ModelSource, s.Current.ModelProvider)
+	}
+
+	// 显式选 base 或 wb2api 都视为切换（来源未确认），但不会自行替用户选一个。
+	target, ok := s.modelSwitchTarget()
+	if ok {
+		t.Fatalf("no explicit choice yet: target = %+v", target)
+	}
+	s.SetModelChoice(api.ModelSelection{Source: "base", Provider: "A", Model: "shared"})
+	target, ok = s.modelSwitchTarget()
+	if !ok || target.Source != "base" || target.Provider != "A" {
+		t.Fatalf("explicit base target = %+v ok=%v", target, ok)
+	}
+	s.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "shared"})
+	target, ok = s.modelSwitchTarget()
+	if !ok || target.Source != "wb2api" || target.Provider != "A" {
+		t.Fatalf("explicit profile target = %+v ok=%v", target, ok)
+	}
+}
+
+// 线程模型不在目录时保留会话兜底项，来源保持空值（不猜端点）。
+func TestThreadDetailVanishedModelKeepsEmptySource(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t9","name":"九","model":"retired","modelProvider":"A"}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.OpenThread(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	if choice := s.ModelChoice(); choice.Source != "" || choice.Provider != "A" || choice.Model != "retired" {
+		t.Fatalf("vanished choice = %+v", choice)
+	}
+	opt := s.ModelOption()
+	if opt == nil || opt.Source != "" || opt.Provider != "A" || opt.Value != "retired" || opt.Description != "来自该会话" {
+		t.Fatalf("session option = %+v", opt)
+	}
+	if len(s.models()) != 5 {
+		t.Fatalf("session option must appear exactly once: %+v", s.models())
+	}
+	if s.Current.ModelSource != "" {
+		t.Fatalf("vanished thread source fabricated: %q", s.Current.ModelSource)
+	}
 }

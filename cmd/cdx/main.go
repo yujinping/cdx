@@ -21,6 +21,8 @@ import (
 
 	cdxweb "github.com/yujinping/cdx"
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/modelgw/configured"
+	modelgwHost "github.com/yujinping/cdx/internal/modelgw/host"
 	"github.com/yujinping/cdx/internal/version"
 	"github.com/yujinping/cdx/internal/web"
 )
@@ -295,17 +297,27 @@ func run() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	modelHost := modelgwHost.NewHost()
+	for _, warning := range configured.Install(modelHost, filepath.Join(p.dir, configured.FileName), os.LookupEnv, nil) {
+		fmt.Fprintln(os.Stderr, "cdx: "+warning.Error())
+	}
+	if err := modelHost.Start(); err != nil {
+		return err
+	}
+	defer modelHost.Close()
 	cfg := web.Config{
-		Version:     version.Version,
-		Token:       token,
-		SessionID:   session,
-		Bind:        firstEnvDefault("127.0.0.1", "CDX_BIND", "CODEX_WEB_HOST"),
-		Port:        portStart(),
-		CWD:         cwd,
-		StateDir:    p.dir,
-		Public:      embeddedPublic(),
-		Client:      appserver.New(bin, version.Version),
-		RequireAuth: envTrue("CDX_REQUIRE_AUTH"),
+		Version:          version.Version,
+		Token:            token,
+		SessionID:        session,
+		Bind:             firstEnvDefault("127.0.0.1", "CDX_BIND", "CODEX_WEB_HOST"),
+		Port:             portStart(),
+		CWD:              cwd,
+		StateDir:         p.dir,
+		Public:           embeddedPublic(),
+		Client:           appserver.New(bin, version.Version),
+		CodexHome:        appserver.CodexHome(),
+		ManagedProviders: modelHost,
+		RequireAuth:      envTrue("CDX_REQUIRE_AUTH"),
 		OnListen: func(port int) {
 			_ = writeFile(p.port, strconv.Itoa(port), 0o644)
 			_ = writeFile(p.exe, selfPath(), 0o644)

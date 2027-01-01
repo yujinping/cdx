@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -512,6 +514,313 @@ func TestSidebarViewMenu(t *testing.T) {
 	clickHit(t, d, "刷新会话")
 	if len(f.ThreadsCalls) <= before {
 		t.Fatal("刷新会话 did not reload the thread list")
+	}
+}
+
+func TestSidebarHeadIconButtonsUseWebGeometry(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+
+	search, okSearch := hitByLabel(d.Snapshot(), "搜索会话")
+	view, okView := hitByLabel(d.Snapshot(), "视图选项")
+	add, okAdd := hitByLabel(d.Snapshot(), "添加目录")
+	if !okSearch || !okView || !okAdd {
+		t.Fatalf("sidebar head actions missing: %v", d.Snapshot().Hits)
+	}
+	for label, hit := range map[string]gfx.Hit{"搜索会话": search, "视图选项": view, "添加目录": add} {
+		if hit.Bounds.Width != 26 || hit.Bounds.Height != 26 {
+			t.Fatalf("%s size = %.1fx%.1f, want 26x26", label, hit.Bounds.Width, hit.Bounds.Height)
+		}
+	}
+	if gap := view.Bounds.X - (search.Bounds.X + search.Bounds.Width); gap != 1 {
+		t.Fatalf("search/view gap = %v, want 1", gap)
+	}
+	if gap := add.Bounds.X - (view.Bounds.X + view.Bounds.Width); gap != 1 {
+		t.Fatalf("view/add gap = %v, want 1", gap)
+	}
+
+	hoverHit(t, d, "视图选项")
+	assertSidebarButtonBand(t, d.Snapshot(), view.Bounds, m.panel2())
+	clickHit(t, d, "视图选项")
+	assertSidebarButtonBand(t, d.Snapshot(), view.Bounds, m.panel2())
+}
+
+func TestSidebarHeadIconsUseWebGeometry(t *testing.T) {
+	heads := []struct {
+		name string
+		icon gfx.Icon
+		old  gfx.Icon
+	}{
+		{"搜索会话", sidebarSearchIcon, Search},
+		{"视图选项", sidebarViewIcon, SlidersHorizontal},
+		{"添加目录", sidebarAddFolderIcon, FolderPlus},
+	}
+	for _, tc := range heads {
+		if tc.icon.ViewBox != 24 || tc.icon.Stroke != 1.7 {
+			t.Fatalf("%s icon viewBox/stroke = %v/%v, want 24/1.7", tc.name, tc.icon.ViewBox, tc.icon.Stroke)
+		}
+		if len(tc.icon.Commands) == 0 || reflect.DeepEqual(tc.icon.Commands, tc.old.Commands) {
+			t.Fatalf("%s still uses the generic Lucide icon geometry", tc.name)
+		}
+	}
+	menus := map[string]gfx.Icon{
+		"工作区": sidebarMenuWorkspaceIcon, "树": sidebarMenuTreeIcon, "关注": sidebarMenuAttentionIcon,
+		"时钟": sidebarMenuClockIcon, "排序": sidebarMenuSortIcon, "归档": sidebarMenuArchiveIcon,
+		"刷新": sidebarMenuRefreshIcon,
+	}
+	for name, icon := range menus {
+		if icon.ViewBox != 16 || icon.Stroke != 1.3 || len(icon.Commands) == 0 {
+			t.Fatalf("menu icon %s = viewBox %v stroke %v commands %d, want 16/1.3", name, icon.ViewBox, icon.Stroke, len(icon.Commands))
+		}
+	}
+	if dot := sidebarMenuAttentionDotIcon; dot.ViewBox != 16 || dot.Stroke != 0 || len(dot.Commands) == 0 {
+		t.Fatalf("关注 centre dot = viewBox %v stroke %v commands %d, want a filled 16px dot", dot.ViewBox, dot.Stroke, len(dot.Commands))
+	}
+}
+
+func assertSidebarButtonBand(t *testing.T, snap vapp.Snapshot, bounds gfx.Rect, fill gfx.Color) {
+	t.Helper()
+	for _, p := range snap.Primitives {
+		if p.Kind != vapp.RectanglePrimitive || !sameFill(p.Color, fill) || p.Radius != 6 {
+			continue
+		}
+		if p.Bounds.Width == bounds.Width && p.Bounds.Height == bounds.Height &&
+			p.Bounds.X == bounds.X && p.Bounds.Y == bounds.Y {
+			return
+		}
+	}
+	t.Fatalf("no 6px-radius panel-2 band at sidebar button %+v: %+v", bounds, snap.Primitives)
+}
+
+func TestSidebarViewMenuUsesWebSurfaceAndItemGeometry(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+	view, ok := hitByLabel(d.Snapshot(), "视图选项")
+	if !ok {
+		t.Fatal("视图选项 hit missing")
+	}
+	add, ok := hitByLabel(d.Snapshot(), "添加目录")
+	if !ok {
+		t.Fatal("添加目录 hit missing")
+	}
+	clickHit(t, d, "视图选项")
+	snap := settleSidebarMenu(t, d)
+
+	panel, ok := sidebarMenuPanel(snap)
+	if !ok {
+		t.Fatalf("216px / 12px-radius view menu panel missing: %+v", snap.Primitives)
+	}
+	if panel.Bounds.Width != 216 {
+		t.Fatalf("view menu width = %v, want 216", panel.Bounds.Width)
+	}
+	if panel.Bounds.Y != view.Bounds.Y+view.Bounds.Height+6 {
+		t.Fatalf("view menu top = %v, want %v (6px below button)", panel.Bounds.Y, view.Bounds.Y+view.Bounds.Height+6)
+	}
+	if right := panel.Bounds.X + panel.Bounds.Width; right != add.Bounds.X+add.Bounds.Width {
+		t.Fatalf("view menu right edge = %v, want heading row right edge %v", right, add.Bounds.X+add.Bounds.Width)
+	}
+	if !sameFill(panel.Color, m.theme.Border) {
+		t.Fatalf("view menu border = %+v, want --border %+v", panel.Color, m.theme.Border)
+	}
+	inner := panel.Bounds.Inset(gfx.All(1))
+	hasFill, hasShadow := false, false
+	for _, p := range snap.Primitives {
+		if p.Kind == vapp.RectanglePrimitive && p.Bounds == inner && sameFill(p.Color, m.panel2()) {
+			hasFill = true
+		}
+		if p.Kind == vapp.ShadowPrimitive && p.Bounds.X <= panel.Bounds.X && p.Bounds.Y <= panel.Bounds.Y &&
+			p.Bounds.X+p.Bounds.Width >= panel.Bounds.X+panel.Bounds.Width &&
+			p.Bounds.Y+p.Bounds.Height >= panel.Bounds.Y+panel.Bounds.Height {
+			hasShadow = true
+		}
+	}
+	if !hasFill || !hasShadow {
+		t.Fatalf("view menu surface fill/shadow = %v/%v, want --panel-2 filled with Web shadow", hasFill, hasShadow)
+	}
+
+	group, ok := labelValue(snap, "显示方式")
+	if !ok || group.FontSize != 10.5 || group.Bounds.X-panel.Bounds.X < 13.9 || group.Bounds.X-panel.Bounds.X > 14.1 {
+		t.Fatalf("menu group label = %+v, want font 10.5 at panel+14", group)
+	}
+	item, ok := labelValue(snap, "按工作区")
+	if !ok || item.FontSize != 13 || item.Bounds.X-panel.Bounds.X < 37.9 || item.Bounds.X-panel.Bounds.X > 38.1 {
+		t.Fatalf("menu item label = %+v, want font 13 at panel+38", item)
+	}
+	check, ok := labelValue(snap, "✓")
+	if !ok || check.FontSize != 12 || check.Bounds.X+check.Bounds.Width < panel.Bounds.X+201 || check.Bounds.X+check.Bounds.Width > panel.Bounds.X+203 {
+		t.Fatalf("menu check = %+v, want a 12px mark ending at panel+202", check)
+	}
+	more, ok := labelValue(snap, "›")
+	if !ok || more.FontSize != 16 || more.Bounds.X+more.Bounds.Width < panel.Bounds.X+201 || more.Bounds.X+more.Bounds.Width > panel.Bounds.X+203 {
+		t.Fatalf("menu more marker = %+v, want a 16px chevron ending at panel+202", more)
+	}
+
+	separator := false
+	for _, p := range snap.Primitives {
+		if p.Kind == vapp.RectanglePrimitive && p.Bounds.Width == 204 && p.Bounds.Height == 1 &&
+			p.Bounds.X == panel.Bounds.X+6 && sameFill(p.Color, m.borderSoft()) {
+			separator = true
+			break
+		}
+	}
+	if !separator {
+		t.Fatalf("view menu separator missing: want a 204x1 --border-soft line at panel+6")
+	}
+
+	hoverHit(t, d, "按工作区")
+	hoverSnap := settleSidebarMenu(t, d)
+	var band *vapp.Primitive
+	for i, p := range hoverSnap.Primitives {
+		if p.Kind == vapp.RectanglePrimitive && p.Radius == 8 && p.Bounds.Width == 204 && p.Bounds.Height == 34 &&
+			sameRGBA(p.Color, m.sidebarMenuItemHover()) {
+			band = &hoverSnap.Primitives[i]
+			break
+		}
+	}
+	if band == nil || band.Bounds.X != panel.Bounds.X+6 {
+		t.Fatalf("hover item band = %+v, want 204x34 radius 8 at panel+6", band)
+	}
+}
+
+// sameRGBA compares two colors including their alpha, for the translucent
+// Web hover fills.
+func sameRGBA(got, want gfx.Color) bool {
+	alpha := got.Alpha - want.Alpha
+	if alpha < 0 {
+		alpha = -alpha
+	}
+	return sameRGB(got, want) && alpha < 0.01
+}
+
+func settleSidebarMenu(t *testing.T, d *vapp.Driver) vapp.Snapshot {
+	t.Helper()
+	if err := d.Advance(300 * time.Millisecond); err != nil {
+		t.Fatalf("settle the sidebar menu: %v", err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatalf("paint after settling: %v", err)
+	}
+	return d.Snapshot()
+}
+
+func sidebarMenuPanel(s vapp.Snapshot) (vapp.Primitive, bool) {
+	for _, p := range s.Primitives {
+		if p.Kind == vapp.RectanglePrimitive && p.Bounds.Width > 150 && p.Bounds.Height > 100 && p.Radius == 12 {
+			return p, true
+		}
+	}
+	return vapp.Primitive{}, false
+}
+
+func labelValue(s vapp.Snapshot, value string) (vapp.Label, bool) {
+	for _, label := range s.Labels {
+		if label.Value == value {
+			return label, true
+		}
+	}
+	return vapp.Label{}, false
+}
+
+func TestSidebarSessionLimitSwitchesTheSameMenuInPlace(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+	clickHit(t, d, "视图选项")
+	panel, ok := sidebarMenuPanel(settleSidebarMenu(t, d))
+	if !ok {
+		t.Fatal("view menu panel missing")
+	}
+	clickHit(t, d, "启用上限")
+	snap := settleSidebarMenu(t, d)
+	if hasHit(snap, "按名称") || hasText(snap, "显示方式") {
+		t.Fatalf("session limit opened a second menu instead of replacing the first: %v", labelValues(snap))
+	}
+	for _, want := range []string{"每个工作区显示数量", "5 条", "10 条", "15 条", "20 条", "关闭上限"} {
+		if !hasHit(snap, want) && !hasText(snap, want) {
+			t.Fatalf("in-place session limit panel missing %q: %v", want, labelValues(snap))
+		}
+	}
+	switched, ok := sidebarMenuPanel(snap)
+	if !ok || switched.Bounds.X != panel.Bounds.X || switched.Bounds.Width != panel.Bounds.Width || switched.Radius != 12 {
+		t.Fatalf("session limit panel changed surface: before=%+v after=%+v", panel, switched)
+	}
+	number, ok := labelValue(snap, "5")
+	if !ok || number.FontSize != 13 {
+		t.Fatalf("session limit number column = %+v, want a 13px number", number)
+	}
+	if center := number.Bounds.X + number.Bounds.Width/2; center < panel.Bounds.X+20.5 || center > panel.Bounds.X+22.5 {
+		t.Fatalf("session limit number centre = %v, want panel+21.5 (a 15px column at panel+14)", center)
+	}
+	countLabel, ok := labelValue(snap, "5 条")
+	if !ok || countLabel.FontSize != 13 || countLabel.Bounds.X-panel.Bounds.X < 36.9 || countLabel.Bounds.X-panel.Bounds.X > 37.1 {
+		t.Fatalf("session limit label = %+v, want font 13 at panel+37", countLabel)
+	}
+	offLabel, ok := labelValue(snap, "关闭上限")
+	if !ok || offLabel.FontSize != 13 || offLabel.Bounds.X-panel.Bounds.X < 37.9 || offLabel.Bounds.X-panel.Bounds.X > 38.1 {
+		t.Fatalf("关闭上限 label = %+v, want font 13 at panel+38", offLabel)
+	}
+	clickHit(t, d, "15 条")
+	if !m.Local.SessionLimitEnabled || m.Local.SessionLimitCount != 15 {
+		t.Fatalf("session limit = %+v", m.Local)
+	}
+	if hasHit(d.Snapshot(), "15 条") {
+		t.Fatal("choosing a session limit did not close the menu")
+	}
+}
+
+func TestSidebarViewMenuFitsNarrowSidebar(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.Local.SidebarWidth = platform.MinSidebarWidth
+	d := openDriver(t, m)
+	add, ok := hitByLabel(d.Snapshot(), "添加目录")
+	if !ok {
+		t.Fatal("添加目录 hit missing")
+	}
+	clickHit(t, d, "视图选项")
+	snap := settleSidebarMenu(t, d)
+	panel, ok := sidebarMenuPanel(snap)
+	if !ok {
+		t.Fatalf("narrow view menu panel missing: %+v", snap.Primitives)
+	}
+	if panel.Bounds.Width != 204 || panel.Bounds.Width > m.sideDisplayWidth()-36 {
+		t.Fatalf("narrow view menu width = %v, want 204 (sidebar %v minus the 8px head inset)", panel.Bounds.Width, m.sideDisplayWidth())
+	}
+	if panel.Bounds.X < 12 {
+		t.Fatalf("narrow view menu left edge = %v, want inside the sidebar gutter", panel.Bounds.X)
+	}
+	if right := panel.Bounds.X + panel.Bounds.Width; right != add.Bounds.X+add.Bounds.Width {
+		t.Fatalf("narrow view menu right edge = %v, want heading row right edge %v", right, add.Bounds.X+add.Bounds.Width)
+	}
+}
+
+func TestSidebarViewMenuEscapeClosesAndRestoresFocus(t *testing.T) {
+	m, _ := newTestModel(t)
+	d := openDriver(t, m)
+	view, ok := hitByLabel(d.Snapshot(), "视图选项")
+	if !ok {
+		t.Fatal("视图选项 hit missing")
+	}
+	clickHit(t, d, "视图选项")
+	settleSidebarMenu(t, d)
+	clickHit(t, d, "启用上限")
+	settleSidebarMenu(t, d)
+	if err := d.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.sidebar.viewMenu || m.sidebar.viewMenuLimit {
+		t.Fatalf("Escape left the view menu open (limit page %v)", m.sidebar.viewMenuLimit)
+	}
+	if got := d.Snapshot().Focused; got != view.ID {
+		t.Fatalf("focus after closing the view menu = %v, want the trigger %v", got, view.ID)
+	}
+
+	// Reopening starts from the main page, not the session-limit page.
+	clickHit(t, d, "视图选项")
+	snap := settleSidebarMenu(t, d)
+	if !hasHit(snap, "按工作区树") || hasHit(snap, "5 条") {
+		t.Fatalf("reopened view menu did not reset to the main page: %v", labelValues(snap))
 	}
 }
 
@@ -1320,5 +1629,134 @@ func TestSidebarAttentionRowHoverCoversRow(t *testing.T) {
 	}
 	if hoverTitle.Color != activeTitle.Color {
 		t.Fatalf("hovered attention title color = %+v, want the foreground ink %+v", hoverTitle.Color, activeTitle.Color)
+	}
+}
+
+// Only an expanded real workspace enables the scroll-to-bottom page load:
+// an expanded synthetic directory whose real children are all folded has no
+// conversations to scroll, like the Web UI's hasExpandedWorkspace.
+func TestSidebarHasExpandedWorkspaceIgnoresSyntheticOnly(t *testing.T) {
+	m, _ := newTestModel(t)
+	m.S.WorkDir = "/work"
+	m.S.Workspaces = []api.WorkspaceView{
+		{Path: "/tree/a", Exists: true},
+		{Path: "/tree/b", Exists: true},
+	}
+	m.S.Threads = []app.ThreadRow{{ID: "t1", Name: "甲会话", Cwd: "/tree/a", UpdatedAt: 1}}
+	m.sidebar.wsExpanded = map[string]bool{
+		"/work": false, "/tree": true, "/tree/a": false, "/tree/b": false,
+	}
+	if m.hasExpandedWorkspace() {
+		t.Fatal("an expanded synthetic directory alone must not count as an expanded workspace")
+	}
+	m.sidebar.wsExpanded["/tree/a"] = true
+	if !m.hasExpandedWorkspace() {
+		t.Fatal("an expanded real workspace must count")
+	}
+}
+
+// Expanding or folding a node is written to the local config and restored when
+// a new model is built from it (the Web UI's ws-expanded map).
+func TestSidebarExpansionPersists(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	local := platform.LoadLocalConfig(cfgPath)
+	f := &apptest.Fake{}
+	s := app.New(f, local)
+	m := New(s, f, new(vapp.Delivery), local)
+	m.S.WorkDir = "/work/a"
+	m.S.Workspaces = []api.WorkspaceView{
+		{Path: "/work/a", Exists: true},
+		{Path: "/work/b", Exists: true},
+	}
+
+	m.toggleWorkspaceExpanded("/work/a") // fold the current workspace
+	m.toggleWorkspaceExpanded("/work/b") // expand the other one
+	if v, ok := local.WSExpanded["/work/a"]; !ok || v {
+		t.Fatalf("Local.WSExpanded[/work/a] = %v (present=%v), want false", v, ok)
+	}
+	if v := local.WSExpanded["/work/b"]; !v {
+		t.Fatal("Local.WSExpanded[/work/b] should be true")
+	}
+
+	reloadedLocal := platform.LoadLocalConfig(cfgPath)
+	s2 := app.New(&apptest.Fake{}, reloadedLocal)
+	s2.WorkDir = "/work/a"
+	m2 := New(s2, &apptest.Fake{}, new(vapp.Delivery), reloadedLocal)
+	if m2.workspaceExpanded("/work/a") {
+		t.Fatal("the folded workspace was not restored from the local config")
+	}
+	if !m2.workspaceExpanded("/work/b") {
+		t.Fatal("the expanded workspace was not restored from the local config")
+	}
+}
+
+// Opening a conversation expands its workspace and every tree ancestor, even
+// when the user had folded them (the Web UI's applyResumeSettings).
+func TestSidebarOpenThreadExpandsCwdAndAncestors(t *testing.T) {
+	m, f := newTestModel(t)
+	m.S.WorkDir = "/work/a/c"
+	m.S.Workspaces = []api.WorkspaceView{
+		{Path: "/work/a/b", Exists: true},
+		{Path: "/work/a/c", Exists: true},
+		// A second branch keeps /work/a as a synthetic node in the tree.
+		{Path: "/work/d/e", Exists: true},
+	}
+	m.S.Threads = []app.ThreadRow{
+		{ID: "t1", Name: "乙会话", Cwd: "/work/a/b", UpdatedAt: 2},
+		{ID: "t2", Name: "丙会话", Cwd: "/work/a/c", UpdatedAt: 1},
+	}
+	// The synthetic /work/a branch and the target workspace start folded.
+	m.sidebar.wsExpanded = map[string]bool{"/work/a": false, "/work/a/b": false}
+	f.RPCFn = func(_ context.Context, method string, _ any, _ int) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1","name":"乙会话","cwd":"/work/a/b"}}`), nil
+		case "thread/turns/list":
+			return json.RawMessage(`{"data":[]}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+
+	m.openSidebarThread("t1")
+	if !m.workspaceExpanded("/work/a/b") {
+		t.Fatal("opening the thread did not expand its workspace")
+	}
+	if !m.workspaceExpanded("/work/a") {
+		t.Fatal("opening the thread did not expand its ancestor")
+	}
+	if v, ok := m.Local.WSExpanded["/work/a"]; !ok || !v {
+		t.Fatalf("ancestor expansion was not persisted: %+v", m.Local.WSExpanded)
+	}
+}
+
+// Boot CWD is the home directory, but the tree follows the chosen workspace:
+// the home directory stays synthetic and is compressed away instead of turning
+// into a real "edy" node at the top of the sidebar.
+func TestSidebarInitialTreeRootsFromCwd(t *testing.T) {
+	f := &apptest.Fake{}
+	local := platform.DefaultLocalConfig()
+	s := app.New(f, local)
+	f.BootstrapFn = func(context.Context) (api.Bootstrap, error) {
+		return api.Bootstrap{
+			OK:  true,
+			CWD: "/Users/edy",
+			Workspaces: api.WorkspacesPayload{Workspaces: []api.WorkspaceView{
+				{Path: "/Users/edy/workspace/yujinping.top/cdx", Exists: true},
+				{Path: "/Users/edy/workspace/yujinping.top/dsh-auth", Exists: true},
+				{Path: "/Users/edy/workspace/nanguang-projects/other", Exists: true},
+			}},
+		}, nil
+	}
+	if err := s.LoadBootstrap(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m := New(s, f, new(vapp.Delivery), local)
+	d := openDriver(t, m)
+	snap := d.Snapshot()
+	if !hasHit(snap, "工作区 yujinping.top") {
+		t.Fatalf("saved workspace subtree missing: %v", labelValues(snap))
+	}
+	if hasHit(snap, "工作区 edy") {
+		t.Fatalf("boot home must stay synthetic and compress away: %v", labelValues(snap))
 	}
 }

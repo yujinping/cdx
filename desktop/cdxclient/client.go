@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -73,6 +74,10 @@ func (e *Error) Error() string {
 		return "cdx 请求失败"
 	}
 }
+
+// ErrorCode exposes the daemon's stable machine-readable error code without
+// coupling the pure app layer to this concrete error type.
+func (e *Error) ErrorCode() string { return e.Code }
 
 // 根模块 api 包（Stage 2 不修改）没有覆盖全部 /api/* 路径，缺的在这里本地声明，
 // 与 internal/web/server.go 的路由一一对应。
@@ -488,14 +493,25 @@ type RPCResponse struct {
 }
 
 // RPC calls POST /api/rpc {method, params, timeoutMs} and returns the
-// app-server result. The allowed methods are listed in internal/web/server.go
-// (rpcAllow). timeoutMs <= 0 lets the daemon decide (120s default).
+// app-server result. It is RPCWithModelSelection with no retry metadata.
 func (c *Client) RPC(ctx context.Context, method string, params any, timeoutMs int) (json.RawMessage, error) {
+	return c.RPCWithModelSelection(ctx, method, params, timeoutMs, nil)
+}
+
+// RPCWithModelSelection calls POST /api/rpc and returns the app-server result.
+// A non-nil selection is sent as the top-level "modelSelection" envelope field
+// the daemon uses only to restore a restarted app-server; params are forwarded
+// untouched. The allowed methods are listed in internal/web/server.go
+// (rpcAllow). timeoutMs <= 0 lets the daemon decide (120s default).
+func (c *Client) RPCWithModelSelection(ctx context.Context, method string, params any, timeoutMs int, selection *api.ModelSelection) (json.RawMessage, error) {
 	body := map[string]any{"method": method}
 	if params == nil {
 		params = map[string]any{}
 	}
 	body["params"] = params
+	if selection != nil {
+		body["modelSelection"] = selection
+	}
 	// 客户端等待时间必须比内核给的 RPC 超时更长，否则一次慢调用会被客户端
 	// 自己的 60s 默认超时先掐断（内核默认 120s、上限 600s）。
 	wait := 130 * time.Second
@@ -669,6 +685,17 @@ func (c *Client) File(ctx context.Context, cwd, path string) (api.FileViewRespon
 	return out, err
 }
 
+// SaveFile calls PUT /api/file with the revision the editor loaded.
+func (c *Client) SaveFile(ctx context.Context, cwd, path, text, revision string) (api.FileViewResponse, error) {
+	payload, err := json.Marshal(api.FileSaveRequest{CWD: cwd, Path: path, Text: text, Revision: revision})
+	if err != nil {
+		return api.FileViewResponse{}, fmt.Errorf("编码请求失败: %w", err)
+	}
+	var out api.FileViewResponse
+	err = c.Do(ctx, http.MethodPut, api.PathFile, bytes.NewReader(payload), "application/json", &out)
+	return out, err
+}
+
 // FileLinkCandidate is one path the UI wants verified as a workspace file.
 type FileLinkCandidate struct {
 	ID   string `json:"id"`
@@ -718,9 +745,17 @@ func (c *Client) Md2xPreview(ctx context.Context, cwd, path, theme string) (Md2x
 	if err != nil {
 		return Md2xPreview{}, err
 	}
+	if ct := res.header.Get("Content-Type"); !isHTMLContentType(ct) {
+		return Md2xPreview{}, &Error{Status: res.status, Code: "bad_response", Message: "md2x 预览返回了非 HTML 响应"}
+	}
 	preview := Md2xPreview{HTML: res.body, Version: res.header.Get("X-Md2x-Version")}
 	fmt.Sscanf(res.header.Get("X-Md2x-Warnings"), "%d", &preview.Warnings)
 	return preview, nil
+}
+
+func isHTMLContentType(value string) bool {
+	mediaType, _, err := mime.ParseMediaType(value)
+	return err == nil && strings.EqualFold(mediaType, "text/html")
 }
 
 // ---------------------------------------------------------------- git

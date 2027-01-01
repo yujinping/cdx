@@ -33,9 +33,37 @@ type GitDiffQuery struct {
 // OpenRequest is the payload of POST /api/open.
 type OpenRequest struct {
 	Path string
-	Kind string
-	ID   string
+	App  string
 	Line int
+}
+
+// RemoteImage is one image downloaded for a Markdown preview. Ext is the
+// decoder extension derived from the response MIME type, not from the URL.
+type RemoteImage struct {
+	Data []byte
+	Ext  string
+}
+
+// Md2xPreview is the rendered HTML of one workspace Markdown file: the same
+// document the Web UI loads into its sandbox iframe.
+type Md2xPreview struct {
+	HTML     []byte
+	Version  string
+	Warnings int
+}
+
+// Md2xError carries the daemon's stable machine-readable md2x error code
+// (md2x_unavailable, timeout, render_failed, too_large, not_found, ...).
+type Md2xError struct {
+	Code    string
+	Message string
+}
+
+func (e *Md2xError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return "md2x preview failed"
 }
 
 // UploadResponse is the response of POST /api/upload.
@@ -79,6 +107,7 @@ type Backend interface {
 	Files(ctx context.Context, cwd, query string) (api.FilesResponse, error)
 	FileSearch(ctx context.Context, cwd, query string) (api.FileSearchResponse, error)
 	File(ctx context.Context, cwd, path string) (api.FileViewResponse, error)
+	SaveFile(ctx context.Context, cwd, path, text, revision string) (api.FileViewResponse, error)
 
 	Skills(ctx context.Context, cwd string) (api.SkillsResponse, error)
 	Cost(ctx context.Context) (api.CostResponse, error)
@@ -86,12 +115,16 @@ type Backend interface {
 	Diag(ctx context.Context) (api.DiagResponse, error)
 
 	RPC(ctx context.Context, method string, params any, timeoutMs int) (json.RawMessage, error)
+	RPCWithModelSelection(ctx context.Context, method string, params any, timeoutMs int, selection *api.ModelSelection) (json.RawMessage, error)
 	Respond(ctx context.Context, id json.RawMessage, result any, rpcErr any) error
 
 	UploadImage(ctx context.Context, name string, data []byte) (UploadResponse, error)
 	Image(ctx context.Context, path string) ([]byte, error)
+	RemoteImage(ctx context.Context, rawURL string) (RemoteImage, error)
+	Md2xPreview(ctx context.Context, cwd, path, theme string) (Md2xPreview, error)
 
 	Open(ctx context.Context, req OpenRequest) error
+	SetOpenPreference(ctx context.Context, kind, id string) (api.OpenPreferences, error)
 	Reveal(ctx context.Context, path string) error
 	OpenTerminal(ctx context.Context, cwd string) error
 

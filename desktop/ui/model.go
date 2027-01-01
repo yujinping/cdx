@@ -58,6 +58,9 @@ type Model struct {
 	installCLI   func() (platform.CLIInstallResult, error)
 	uninstallCLI func() (platform.CLIInstallResult, error)
 
+	// External link opener seam; nil uses the system browser.
+	openURL func(string) error
+
 	// Command palette (Cmd+K).
 	paletteOpen     bool
 	paletteQuery    string
@@ -85,11 +88,22 @@ type Model struct {
 	approvals   approvalState
 	viewer      imageViewer
 
+	// filePrompt guards unsaved source edits before an operation that would
+	// replace the editor buffer. fileReloadConfirm is the destructive reload
+	// confirmation shown after a save conflict.
+	filePrompt        filePromptState
+	fileReloadConfirm bool
+
 	// Per-pane widget state; each pane's file owns its type and its fields.
 	chat     chatState
 	composer composerState
 	panel    panelState
 	sidebar  sidebarState
+
+	// The window's system WebView host and the Markdown preview that reuses
+	// one WebView for the current file (mdpreview.go).
+	webHost vapp.WebHost
+	md      mdPreview
 }
 
 // New builds the page model from the loaded local config. It does no I/O.
@@ -112,6 +126,12 @@ func New(s *app.State, b app.Backend, d *vapp.Delivery, local *platform.LocalCon
 	m.draft = s.Draft()
 	m.draftField.SetText(m.draft)
 	m.draftFor = m.threadKey()
+	if m.Local != nil && len(m.Local.WSExpanded) > 0 {
+		m.sidebar.wsExpanded = make(map[string]bool, len(m.Local.WSExpanded))
+		for path, expanded := range m.Local.WSExpanded {
+			m.sidebar.wsExpanded[path] = expanded
+		}
+	}
 	return m
 }
 
@@ -346,6 +366,11 @@ func (m *Model) shortcuts() {
 	if vui.Shortcut(vui.Primary, "f") {
 		m.toggleSearch()
 	}
+	if vui.Shortcut(vui.Primary, "s") {
+		if tab := m.mainTabActive(); tab != nil && tab.Kind == app.TabKindView && m.fileViewIsSource(&m.S.Panel.View) {
+			_, _ = m.saveSourceEditor()
+		}
+	}
 	if vui.Shortcut(vui.Primary, ".") {
 		_ = m.S.Stop(m.Context())
 	}
@@ -433,7 +458,9 @@ func (m *Model) choosePalette(index int) {
 	}
 	id := m.paletteThreads[index].ID
 	m.paletteOpen = false
-	_ = m.S.OpenThread(m.Context(), id)
+	if err := m.S.OpenThread(m.Context(), id); err == nil {
+		m.expandOpenedThread()
+	}
 }
 
 func (m *Model) choosePaletteSelected() {

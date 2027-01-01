@@ -468,7 +468,11 @@ func (s *State) WorkspaceGroups() []WorkspaceGroup {
 		add(w.Path)
 	}
 	add(s.WorkDir)
-	for _, t := range OrderThreads(s.Threads, "updated") {
+	byUpdated := append([]ThreadRow(nil), s.Threads...)
+	sort.SliceStable(byUpdated, func(i, j int) bool {
+		return byUpdated[i].UpdatedAt > byUpdated[j].UpdatedAt
+	})
+	for _, t := range byUpdated {
 		add(t.Cwd)
 	}
 	groups := make([]WorkspaceGroup, 0, len(paths))
@@ -479,7 +483,6 @@ func (s *State) WorkspaceGroups() []WorkspaceGroup {
 				candidates = append(candidates, t)
 			}
 		}
-		candidates = FilterThreads(candidates, s.SearchQuery)
 		allThreads := OrderThreads(candidates, s.SortMode)
 		visible, _ := WorkspaceSessionWindow(candidates, s.SessionLimitEnabled, s.SessionLimitCount, s.CurrentID)
 		w := byPath[p]

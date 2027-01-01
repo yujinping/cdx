@@ -28,9 +28,58 @@
 
 输入框底部一行可以改：模型、推理强度、权限。**权限从下一条消息开始生效**，模型和推理强度在下一次请求生效。
 
+- **模型来源**：模型选单同时读 `$CODEX_HOME/config.toml`（未设置 `CODEX_HOME` 时是 `~/.codex/config.toml`）和该目录下直属的 `<name>.config.toml` profile。每个来源按自己的 `model_provider`、`model` 以及**显式声明的** `model_catalog_json` 列出模型；两个来源恰好是同一个 provider 时用 profile 名区分，不会把两份目录合并。没写 `model_catalog_json` 的来源只显示配置里写出的那个模型，不按文件名猜
+- **坏目录只禁用对应来源**：`model_catalog_json` 指向的文件不存在、JSON 无效，或 profile 缺少所选 provider 的定义时，只有这一项在菜单里禁用并显示原因（仍保留它当前配置的 `(provider, 模型)` 作为可恢复兜底）；基础来源和其它 profile 照常可选，不会拿别的目录来补
+- **切模型不写配置**：选模型只决定下一条消息用哪个 provider 和模型（新建、恢复 thread 时把该来源的模型层交给 Codex），不会改 `config.toml`、任何 `<name>.config.toml` 或模型目录文件；profile 里的 hooks、MCP、插件、沙箱等其它设置也不会因为换模型被带进来。已有对话切到另一个 provider 或另一个 profile 前会先确认上下文发往哪里，取消则什么都不发送
 - 权限三档：**仅可查看**（只读，不会改文件）、**工作区内修改**（默认，只写当前目录）、**完全权限**（不限制目录和网络）
 - 「完全权限」需要勾选确认；它不会在重启后自动恢复。危险状态只体现在权限下拉里（完全权限项显示为红色），在权限下拉里改选其他档位即可退出，不再有额外的提示条或按钮
 - 下拉框都是自绘的，支持 `↑/↓`、`Enter`、`Esc`
+
+#### 模型网关
+
+cdx 可以在本机托管一个 Responses 模型网关，把 WorkBuddy、Qoder 账号里的模型加入同一个模型菜单。对话、工具执行、审批、上下文和会话仍由 Codex 负责；网关只翻译单次模型请求，不执行工具，也不修改 `~/.codex` 里的配置。网关只监听 `127.0.0.1`，访问凭据由 cdx 每次启动生成。
+
+实例配置保存在 `$CDX_STATE_DIR/modelgw.toml`，默认是 `~/.codex-web/modelgw.toml`，修改后重启 cdx 生效。配置只保存账号引用，不要把 token 或 service-account key 写进去。凭据文件必须只有当前用户可读写（例如 `chmod 600`）。
+
+WorkBuddy 示例：
+
+```toml
+[[instances]]
+id = "work"
+adapter = "workbuddy"
+display_name = "WorkBuddy"
+realm = "cn" # 或 global；也可显式设置 base_url
+credential_file = "wb-auth.json"
+```
+
+`wb-auth.json` 是导入或刷新用的 WorkBuddy 凭据 JSON，路径相对配置目录解析。Qoder 只接模型级推理接口，不启动 Qoder CLI 或 Cloud Agent；service-account key 可以放在仅当前用户可读的文件中，也可以用环境变量传入：
+
+```toml
+[[instances]]
+id = "qoder"
+adapter = "qoder"
+display_name = "Qoder"
+mode = "model"
+credential_env = "QODER_SERVICE_ACCOUNT_KEY"
+```
+
+模型能力按模型单独判断。目录证据和协议样本不足时，能力保持未知或“不支持”，网关会在调用上游前拒绝请求，不会靠模型名猜，也不会删图后发送。Qoder 的 `isVl` 只说明目录声明了视觉能力；图片数量、大小、格式等限制仍须针对具体模型确认并登记：
+
+```toml
+[[instances.models]]
+id = "qwen3-vl-plus"
+vision = "supported"
+max_images = 6
+max_bytes_per_image = 10485760
+max_total_bytes = 31457280
+media_types = ["image/png", "image/jpeg", "image/webp"]
+image_sources = ["data"]
+image_placements = ["message"]
+function_tools = "supported"
+custom_tools = "supported"
+```
+
+`[[instances.models]]` 紧跟在所属的 `[[instances]]` 后面；只对写出的模型 ID 生效。上面的数值是格式示例，不是通用默认值，只有取得该模型与对应 adapter 的协议依据后才能照填。`image_sources` 支持 `data` 和在 adapter 明确支持时透传的 `url`；图片位于工具结果时必须确认对应位置后再加入 `tool_result`。工具能力同样按模型和协议确认；图片与工具会在同一轮一起检查，不支持时不会只发送其中一种。
 
 ### 编辑、文件跳转
 

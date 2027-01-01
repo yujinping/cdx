@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/gfx"
@@ -34,6 +35,14 @@ type sidebarState struct {
 	searchOpen bool
 	searchText string
 	viewMenu   bool
+	// viewMenuLimit shows the session-limit page in place of the main view
+	// menu, as the Web UI does, rather than a Viva side submenu.
+	viewMenuLimit bool
+	// viewButton and addButton are the two heading buttons' last laid-out
+	// rectangles: the view menu hangs 6px under them, right-aligned with the
+	// add button, and Viva only knows a box's rect after its layout.
+	viewButton gfx.Rect
+	addButton  gfx.Rect
 
 	threadMenus map[string]*bool
 	wsMenus     map[string]*bool
@@ -211,19 +220,37 @@ func (m *Model) sidebarHead() {
 	vui.Row().FillWidth().Height(4)
 	vui.Row().FillWidth().Height(26).Items(vui.Center).PadLeft(2).Gap(1).Children(func() {
 		vui.Text("工作区").FontSize(11).Color(m.muted2()).Grow(1)
-		if iconButton("搜索会话", Search).Clicked() {
+		if m.sidebarHeadIconButton("搜索会话", sidebarSearchIcon, m.sidebar.searchOpen).Clicked() {
 			m.toggleSidebarSearch()
 		}
-		btn := iconButton("视图选项", SlidersHorizontal)
-		if btn.Clicked() {
+		viewBtn := m.sidebarHeadIconButton("视图选项", sidebarViewIcon, m.sidebar.viewMenu).
+			Draw(func(d *vui.DrawContext) { m.sidebar.viewButton = d.Rect })
+		if viewBtn.Clicked() {
 			m.sidebar.viewMenu = !m.sidebar.viewMenu
+			m.sidebar.viewMenuLimit = false
 		}
-		vui.Menu(btn, &m.sidebar.viewMenu, m.sidebarViewMenu)
-		if iconButton("添加目录", FolderPlus).Clicked() {
+		addBtn := m.sidebarHeadIconButton("添加目录", sidebarAddFolderIcon, false).
+			Draw(func(d *vui.DrawContext) { m.sidebar.addButton = d.Rect })
+		if addBtn.Clicked() {
 			m.openAddWorkspace()
 		}
 	})
+	m.sidebarViewMenuAt()
 	vui.Row().FillWidth().Height(6)
+}
+
+// sidebarViewMenuAt opens the view menu 6px under the heading buttons with
+// its right edge on the action row's right edge, as .ws-menu's
+// top:calc(100% + 6px); right:0 does. Viva opens a menu 4px under its anchor,
+// so the anchor rect is moved down 2px to land on the Web gap.
+func (m *Model) sidebarViewMenuAt() {
+	if !m.sidebar.viewMenu {
+		m.sidebar.viewMenuLimit = false
+		return
+	}
+	view, add := m.sidebar.viewButton, m.sidebar.addButton
+	anchor := gfx.Rect{X: add.X, Y: view.Y + 2, Width: add.Width, Height: view.Height}
+	vui.MenuAt(&m.sidebar.viewMenu, anchor, m.sidebarViewMenu)
 }
 
 // sidebarViewMenu is the 「视图选项」 menu, mirroring public/sidemenu.js:
@@ -231,14 +258,26 @@ func (m *Model) sidebarHead() {
 // refresh, in that order.
 func (m *Model) sidebarViewMenu(menu *vui.MenuItems) {
 	ctx := m.Context()
+	width := m.sidebarViewMenuWidth()
+	menu.Unpainted().
+		DrawPanel(m.paintSidebarViewMenuPanel).
+		DrawItem(m.paintSidebarViewMenuItem).
+		Align(vui.End)
+	menu.WidthRange(width, width)
+	menu.RowHeight(sidebarMenuItemHeight)
+
+	if m.sidebar.viewMenuLimit {
+		m.sidebarViewMenuLimit(menu)
+		return
+	}
 	menu.Label("显示方式")
-	if menu.Item("按工作区").Checked(m.S.ViewMode == app.ViewModeWorkspace).Clicked() {
+	if menu.Item("按工作区").Chosen(m.S.ViewMode == app.ViewModeWorkspace).Clicked() {
 		m.S.SetViewMode(app.ViewModeWorkspace)
 	}
-	if menu.Item("按工作区树").Checked(m.S.ViewMode == app.ViewModeTree).Clicked() {
+	if menu.Item("按工作区树").Chosen(m.S.ViewMode == app.ViewModeTree).Clicked() {
 		m.S.SetViewMode(app.ViewModeTree)
 	}
-	if menu.Item("关注").Checked(m.S.ViewMode == app.ViewModeAttention).Clicked() {
+	if menu.Item("关注").Chosen(m.S.ViewMode == app.ViewModeAttention).Clicked() {
 		m.S.SetViewMode(app.ViewModeAttention)
 	}
 	menu.Separator()
@@ -247,36 +286,24 @@ func (m *Model) sidebarViewMenu(menu *vui.MenuItems) {
 	if m.S.SessionLimitEnabled {
 		limitLabel = fmt.Sprintf("已启用 · %d 条", m.S.SessionLimitCount)
 	}
-	menu.Sub(limitLabel, func(sub *vui.MenuItems) {
-		if !m.S.SessionLimitEnabled {
-			m.S.SetSessionLimit(true, m.S.SessionLimitCount)
-		}
-		sub.Label("每个工作区显示数量")
-		for _, count := range []int{5, 10, 15, 20} {
-			if sub.Item(fmt.Sprintf("%d 条", count)).Checked(m.S.SessionLimitCount == count).Clicked() {
-				m.S.SetSessionLimit(true, count)
-			}
-		}
-		sub.Separator()
-		if sub.Item("关闭上限").Clicked() {
-			m.S.SetSessionLimit(false, m.S.SessionLimitCount)
-		}
-	})
+	if menu.Item(limitLabel).Toggled() {
+		m.sidebar.viewMenuLimit = true
+	}
 	menu.Separator()
 	menu.Label("排序方式")
-	if menu.Item("最近更新").Checked(m.S.SortMode != "title").Clicked() {
+	if menu.Item("最近更新").Chosen(m.S.SortMode != "title").Clicked() {
 		m.S.SetSortMode("updated")
 	}
-	if menu.Item("按名称").Checked(m.S.SortMode == "title").Clicked() {
+	if menu.Item("按名称").Chosen(m.S.SortMode == "title").Clicked() {
 		m.S.SetSortMode("title")
 	}
 	menu.Separator()
 	menu.Label("筛选会话")
-	if menu.Item("隐藏已归档").Checked(m.S.ArchivedFilter != "only").Clicked() {
+	if menu.Item("隐藏已归档").Chosen(m.S.ArchivedFilter != "only").Clicked() {
 		m.S.SetArchivedFilter("hide")
 		_ = m.S.LoadThreads(ctx, true)
 	}
-	if menu.Item("仅显示已归档").Checked(m.S.ArchivedFilter == "only").Clicked() {
+	if menu.Item("仅显示已归档").Chosen(m.S.ArchivedFilter == "only").Clicked() {
 		m.S.SetArchivedFilter("only")
 		_ = m.S.LoadThreads(ctx, true)
 	}
@@ -284,6 +311,175 @@ func (m *Model) sidebarViewMenu(menu *vui.MenuItems) {
 	if menu.Item("刷新会话").Clicked() {
 		_ = m.S.RefreshThreads(ctx)
 	}
+	if !m.sidebar.viewMenu {
+		m.sidebar.viewMenuLimit = false
+	}
+}
+
+// sidebarViewMenuLimit is the in-place session-limit page: the Web UI swaps
+// the same 216px panel to these rows instead of opening a side submenu.
+func (m *Model) sidebarViewMenuLimit(menu *vui.MenuItems) {
+	menu.Label("每个工作区显示数量")
+	for _, count := range []int{5, 10, 15, 20} {
+		if menu.Item(fmt.Sprintf("%d 条", count)).Chosen(m.S.SessionLimitCount == count).Clicked() {
+			m.S.SetSessionLimit(true, count)
+		}
+	}
+	menu.Separator()
+	if menu.Item("关闭上限").Clicked() {
+		m.S.SetSessionLimit(false, m.S.SessionLimitCount)
+	}
+	if !m.sidebar.viewMenu {
+		m.sidebar.viewMenuLimit = false
+	}
+}
+
+const (
+	// sidebarMenuItemHeight is .ws-menu-item: 13px type on the Web 1.55 line
+	// plus the 7px top and bottom padding.
+	sidebarMenuItemHeight = float32(34)
+	// sidebarMenuRadius is .ws-menu's 12px corner.
+	sidebarMenuRadius = float32(12)
+	// sidebarMenuSurfaceInset is the difference between the Web menu's 6px
+	// surface padding and the 4px Viva reserves: the rows are drawn 2px inside
+	// their Viva row so they land on the Web 6px inset.
+	sidebarMenuSurfaceInset = float32(2)
+)
+
+// sidebarViewMenuWidth is .ws-menu's 216px, capped to the room the sidebar
+// head has (max-width: calc(100% - 8px)) in a narrow window.
+func (m *Model) sidebarViewMenuWidth() float32 {
+	const width = float32(216)
+	if available := m.sideDisplayWidth() - 36; available < width {
+		return max(available, 0)
+	}
+	return width
+}
+
+func (m *Model) paintSidebarViewMenuPanel(canvas *gfx.Canvas, bounds gfx.Rect, theme gfx.Theme) {
+	canvas.Elevate(bounds, sidebarMenuRadius, gfx.ShadowLG)
+	canvas.RoundedBorder(bounds, sidebarMenuRadius, 1, theme.Border, m.panel2())
+}
+
+func (m *Model) paintSidebarViewMenuItem(parts vui.MenuItemParts) {
+	canvas, theme, bounds := parts.Canvas, parts.Theme, parts.Rect
+	if parts.Separator {
+		canvas.Fill(gfx.Rect{
+			X: bounds.X + 6, Y: bounds.Y + (bounds.Height-1)/2,
+			Width: max(bounds.Width-12, 0), Height: 1,
+		}, m.borderSoft())
+		return
+	}
+	if parts.GroupLabel {
+		canvas.Label(parts.Label, gfx.Rect{
+			X: bounds.X + 10, Y: bounds.Y, Width: max(bounds.Width-20, 0), Height: bounds.Height,
+		}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightRegular, Color: m.muted2()})
+		return
+	}
+
+	// .ws-menu-item: 8px column padding inside the panel's 6px padding, with an
+	// 8px gap after the 16px leading icon (or the 15px count column).
+	row := bounds.Inset(gfx.Insets{Left: sidebarMenuSurfaceInset, Right: sidebarMenuSurfaceInset})
+	if parts.Active {
+		canvas.Rounded(row, 8, m.sidebarMenuItemHover())
+	}
+	selected := parts.Checked || parts.Selected
+	textColor := theme.Foreground
+	iconColor := m.muted2()
+	if selected {
+		iconColor = textColor
+	}
+
+	labelX := row.X + 8
+	if count, ok := sidebarSessionCount(parts.Label); ok {
+		number := strconv.Itoa(count)
+		numberWidth := canvas.TextWidth(number, 13)
+		canvas.Label(number, gfx.Rect{
+			X: labelX + (15-numberWidth)/2, Y: row.Y, Width: numberWidth, Height: row.Height,
+		}, gfx.TextStyle{Size: 13, Weight: gfx.WeightRegular, Color: iconColor})
+		labelX += 15 + 8
+	} else if icon := sidebarViewMenuIcon(parts.Label); icon.HasContent() {
+		box := gfx.Rect{X: labelX, Y: row.Y + (row.Height-16)/2, Width: 16, Height: 16}
+		canvas.DrawIcon(icon, box, iconColor)
+		if fill := sidebarViewMenuFillIcon(parts.Label); fill.HasContent() {
+			canvas.DrawIcon(fill, box, iconColor)
+		}
+		labelX += 16 + 8
+	}
+
+	const trailingSpace = float32(20)
+	canvas.LabelEllipsis(parts.Label, gfx.Rect{
+		X: labelX, Y: row.Y, Width: max(row.Right()-8-trailingSpace-labelX, 0), Height: row.Height,
+	}, gfx.TextStyle{Size: 13, Weight: gfx.WeightRegular, Color: textColor})
+
+	trailing := gfx.Rect{X: row.X, Y: row.Y, Width: row.Width - 8, Height: row.Height}
+	rightEdge := trailing.Right()
+	trailingLabel := func(value string, style gfx.TextStyle) {
+		width := canvas.TextWidth(value, style.Size)
+		canvas.Label(value, gfx.Rect{X: rightEdge - width, Y: row.Y, Width: width, Height: row.Height}, style)
+	}
+	switch {
+	case selected:
+		trailingLabel("✓", gfx.TextStyle{Size: 12, Weight: gfx.WeightRegular, Color: textColor})
+	case sidebarViewMenuMore(parts.Label):
+		more := theme.MutedForeground
+		more.Alpha *= 0.55
+		trailingLabel("›", gfx.TextStyle{Size: 16, Weight: gfx.WeightRegular, Color: more})
+	}
+}
+
+func (m *Model) sidebarMenuItemHover() gfx.Color {
+	if m.Dark() {
+		return gfx.RGBA(255, 255, 255, 0.06)
+	}
+	return gfx.RGBA(20, 30, 40, 0.05)
+}
+
+// sidebarSessionCount reports the number of a limit row such as "15 条".
+func sidebarSessionCount(label string) (int, bool) {
+	if !strings.HasSuffix(label, " 条") {
+		return 0, false
+	}
+	count, err := strconv.Atoi(strings.TrimSuffix(label, " 条"))
+	return count, err == nil
+}
+
+// sidebarViewMenuMore marks the rows that show a trailing chevron, as
+// public/sidemenu.js gives .ws-menu-more to the session-limit entry.
+func sidebarViewMenuMore(label string) bool {
+	return label == "启用上限" || strings.HasPrefix(label, "已启用 · ")
+}
+
+func sidebarViewMenuIcon(label string) gfx.Icon {
+	switch label {
+	case "按工作区", "启用上限", "关闭上限":
+		return sidebarMenuWorkspaceIcon
+	case "按工作区树":
+		return sidebarMenuTreeIcon
+	case "关注":
+		return sidebarMenuAttentionIcon
+	case "最近更新":
+		return sidebarMenuClockIcon
+	case "按名称":
+		return sidebarMenuSortIcon
+	case "隐藏已归档", "仅显示已归档":
+		return sidebarMenuArchiveIcon
+	case "刷新会话":
+		return sidebarMenuRefreshIcon
+	}
+	if strings.HasPrefix(label, "已启用 · ") {
+		return sidebarMenuWorkspaceIcon
+	}
+	return gfx.Icon{}
+}
+
+// sidebarViewMenuFillIcon is the filled part of a menu glyph: the Web 关注
+// icon paints its centre dot with fill="currentColor" inside the ring.
+func sidebarViewMenuFillIcon(label string) gfx.Icon {
+	if label == "关注" {
+		return sidebarMenuAttentionDotIcon
+	}
+	return gfx.Icon{}
 }
 
 // sidebarSearchBox is the search field under the header. Escape closes it and
@@ -578,17 +774,58 @@ func (m *Model) workspaceExpanded(path string) bool {
 }
 
 func (m *Model) toggleWorkspaceExpanded(path string) {
-	if m.sidebar.wsExpanded == nil {
-		m.sidebar.wsExpanded = map[string]bool{}
-	}
-	m.sidebar.wsExpanded[path] = !m.workspaceExpanded(path)
+	m.setWorkspaceExpanded(path, !m.workspaceExpanded(path))
 }
 
 func (m *Model) expandWorkspace(path string) {
+	m.setWorkspaceExpanded(path, true)
+}
+
+func (m *Model) setWorkspaceExpanded(path string, expanded bool) {
+	if m.sidebar.wsExpanded == nil {
+		m.sidebar.wsExpanded = map[string]bool{}
+	}
+	m.sidebar.wsExpanded[path] = expanded
+	m.saveWorkspaceExpanded()
+}
+
+// expandWorkspaceAncestors opens path and every ancestor node in the built
+// tree, mirroring the Web UI's state.expanded[path] = true + expandAncestors.
+func (m *Model) expandWorkspaceAncestors(path string) {
+	if path == "" || m.S == nil {
+		return
+	}
 	if m.sidebar.wsExpanded == nil {
 		m.sidebar.wsExpanded = map[string]bool{}
 	}
 	m.sidebar.wsExpanded[path] = true
+	for _, ancestor := range app.WorkspaceAncestors(app.BuildWorkspaceTree(m.S.WorkspaceGroups()), path) {
+		m.sidebar.wsExpanded[ancestor] = true
+	}
+	m.saveWorkspaceExpanded()
+}
+
+// saveWorkspaceExpanded writes the fold state to the local config, like the
+// Web UI's LS.set('ws-expanded', …).
+func (m *Model) saveWorkspaceExpanded() {
+	if m.Local == nil {
+		return
+	}
+	expanded := make(map[string]bool, len(m.sidebar.wsExpanded))
+	for path, v := range m.sidebar.wsExpanded {
+		expanded[path] = v
+	}
+	m.Local.WSExpanded = expanded
+	_ = m.Local.Save()
+}
+
+// expandOpenedThread opens the workspace a just-opened conversation belongs to
+// along with its tree ancestors (the Web UI's applyResumeSettings).
+func (m *Model) expandOpenedThread() {
+	if m.S == nil || m.S.Current == nil {
+		return
+	}
+	m.expandWorkspaceAncestors(m.S.Current.Cwd)
 }
 
 // hasExpandedWorkspace reports whether any workspace shows its conversations
@@ -606,7 +843,10 @@ func (m *Model) hasExpandedWorkspace() bool {
 	var walk func([]app.WorkspaceTreeNode) bool
 	walk = func(list []app.WorkspaceTreeNode) bool {
 		for _, node := range list {
-			if m.workspaceExpanded(node.Path) {
+			if !m.workspaceExpanded(node.Path) {
+				continue
+			}
+			if !node.Synthetic {
 				return true
 			}
 			if walk(node.Children) {
@@ -999,6 +1239,7 @@ func (m *Model) openSidebarThread(id string) {
 	if err := m.S.OpenThread(m.Context(), id); err != nil {
 		return
 	}
+	m.expandOpenedThread()
 	m.syncDraft()
 }
 
@@ -1017,6 +1258,7 @@ func (m *Model) sidebarThreadMenu(menu *vui.MenuItems, th app.ThreadRow) {
 				return
 			}
 			if err := m.S.OpenThread(ctx, newID); err == nil {
+				m.expandOpenedThread()
 				m.syncDraft()
 			}
 		})

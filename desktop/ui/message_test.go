@@ -5,7 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/components"
+
 	"github.com/yujinping/cdx/desktop/app"
+	"github.com/yujinping/cdx/desktop/ui/syntax"
 )
 
 func TestPlanItem(t *testing.T) {
@@ -328,5 +331,29 @@ func TestLinkifySkipsCode(t *testing.T) {
 	}
 	if !strings.Contains(got, "`main.go:12`") {
 		t.Fatalf("inline code must be left alone: %q", got)
+	}
+}
+
+func TestMdCodeClassJSONRoles(t *testing.T) {
+	p := syntax.PaletteFor(true)
+	if got := mdCodeClass(p, p.Property); got != components.CodeKey {
+		t.Fatalf("property class = %v, want CodeKey", got)
+	}
+	if got := mdCodeClass(p, p.Atom); got != components.CodeNumber {
+		t.Fatalf("atom class = %v, want CodeNumber", got)
+	}
+	if got := mdCodeClass(p, p.String); got != components.CodeString {
+		t.Fatalf("string class = %v, want CodeString", got)
+	}
+}
+
+func TestMdLookForUsesPropertyColor(t *testing.T) {
+	p := syntax.PaletteFor(true)
+	look := mdLookFor(webTheme(true), p)
+	if look.Code[components.CodeKey] != p.Property {
+		t.Fatalf("CodeKey color = %v, want %v", look.Code[components.CodeKey], p.Property)
+	}
+	if look.Code[components.CodeNumber] != p.Number {
+		t.Fatalf("CodeNumber color = %v, want %v", look.Code[components.CodeNumber], p.Number)
 	}
 }

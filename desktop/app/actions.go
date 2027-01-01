@@ -456,6 +456,23 @@ func (s *State) RemoveWorkspace(ctx context.Context, path string) error {
 		return err
 	}
 	s.applyWorkspaces(res)
+	if path == s.WorkDir {
+		// The Web UI's removeWorkspace: the next saved workspace, then home.
+		next := ""
+		for _, w := range s.Workspaces {
+			if w.Path != "" && w.Path != path {
+				next = w.Path
+				break
+			}
+		}
+		if next == "" && s.Boot != nil {
+			next = s.Boot.Home
+		}
+		if next == "" {
+			next = "/"
+		}
+		s.setCwd(next)
+	}
 	return nil
 }
 

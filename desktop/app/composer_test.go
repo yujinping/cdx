@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -289,34 +290,458 @@ func TestSendAutoAfterTurnCompleted(t *testing.T) {
 	}
 }
 
-func TestSendThreadNotFoundResumesOnce(t *testing.T) {
+// app-server 重启后的重试完全归内核：桌面只把完整模型对放进 cdx 顶层信封，
+// Codex params 里绝不出现 modelProvider/modelSelection，也不再自己先发
+// threadId-only 的 thread/resume。
+func TestRestartRetrySelectionStaysOutOfParams(t *testing.T) {
 	b := &fakeBackend{}
 	s := newTestState(t, b)
+	s.Boot = pairCatalog()
 	s.CurrentID = "t1"
-	s.Current = &Conversation{ThreadID: "t1"}
-	attempts := 0
+	s.Current = &Conversation{ThreadID: "t1", ModelProvider: "A"}
+	s.SetModelChoice(api.ModelSelection{Provider: "A", Model: "shared"})
 	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
-		switch method {
-		case "turn/start":
-			attempts++
-			if attempts == 1 {
-				return nil, sentinelError("thread not found: t1")
-			}
+		if method == "turn/start" {
 			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
-		case "thread/resume":
-			return json.RawMessage(`{"thread":{"id":"t1"}}`), nil
 		}
-		return json.RawMessage(`{}`), nil
+		return nil, errTest
 	})
 	s.SetDraft("重试")
 	if err := s.Send(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if attempts != 2 || b.rpcCount("thread/resume") != 1 {
-		t.Fatalf("turn/start=%d resume=%d", attempts, b.rpcCount("thread/resume"))
+	if b.rpcCount("thread/resume") != 0 {
+		t.Fatalf("desktop must not resume for restart retry: %d", b.rpcCount("thread/resume"))
+	}
+	call, ok := b.lastRPC("turn/start")
+	if !ok {
+		t.Fatal("turn/start not called")
+	}
+	if call.ModelSelection == nil || call.ModelSelection.Provider != "A" || call.ModelSelection.Model != "shared" {
+		t.Fatalf("envelope selection = %+v", call.ModelSelection)
+	}
+	params, _ := call.Params.(map[string]any)
+	if _, has := params["modelProvider"]; has {
+		t.Fatalf("modelProvider leaked into params: %+v", params)
+	}
+	if _, has := params["modelSelection"]; has {
+		t.Fatalf("modelSelection leaked into params: %+v", params)
 	}
 	if s.Current.TurnID != "turn-2" || s.Banner != nil {
-		t.Fatalf("after resume: turn=%q banner=%+v", s.Current.TurnID, s.Banner)
+		t.Fatalf("after send: turn=%q banner=%+v", s.Current.TurnID, s.Banner)
+	}
+
+	// 内核重试失败（thread not found 原样返回）：桌面不补救，草稿回填。
+	fail := &fakeBackend{}
+	fs := newTestState(t, fail)
+	fs.Boot = pairCatalog()
+	fs.CurrentID = "t1"
+	fs.Current = &Conversation{ThreadID: "t1", ModelProvider: "A"}
+	fs.SetModelChoice(api.ModelSelection{Provider: "A", Model: "shared"})
+	fail.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "turn/start" {
+			return nil, sentinelError("thread not found: t1")
+		}
+		return nil, errTest
+	})
+	fs.SetDraft("失败重试")
+	if err := fs.Send(context.Background()); err == nil {
+		t.Fatal("expected error")
+	}
+	if fail.rpcCount("thread/resume") != 0 {
+		t.Fatalf("desktop resumed after kernel failure: %d", fail.rpcCount("thread/resume"))
+	}
+	if fs.Draft() != "失败重试" || fs.Banner == nil {
+		t.Fatalf("failure state: draft=%q banner=%+v", fs.Draft(), fs.Banner)
+	}
+
+	// 不完整模型对（旧协议）不带信封。
+	lb := &fakeBackend{}
+	ls := newTestState(t, lb)
+	ls.CurrentID = "t1"
+	ls.Current = &Conversation{ThreadID: "t1"}
+	ls.Model = "m1"
+	lb.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		return json.RawMessage(`{"turn":{"id":"turn-l"}}`), nil
+	})
+	ls.SetDraft("旧协议")
+	if err := ls.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if call, ok := lb.lastRPC("turn/start"); !ok || call.ModelSelection != nil {
+		t.Fatalf("legacy envelope = %+v", call.ModelSelection)
+	}
+}
+
+// switchState 准备一个已有历史、provider 已确认为 A 的线程，用户显式选了 B。
+func switchState(t *testing.T) (*State, *fakeBackend) {
+	t.Helper()
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = pairCatalog()
+	s.CurrentID = "t1"
+	s.Current = &Conversation{ThreadID: "t1", ModelProvider: "A", Turns: []Turn{{ID: "turn1"}}}
+	s.Threads = []ThreadRow{{ID: "t1", Cwd: "/work"}}
+	s.WorkDir = "/work"
+	s.SetModelChoice(api.ModelSelection{Provider: "B", Model: "shared"})
+	return s, b
+}
+
+func TestProviderSwitchSendNeedsConfirmation(t *testing.T) {
+	s, b := switchState(t)
+	s.Current.Running = true
+	s.Current.TurnID = "turn-1"
+	s.SetDraft("换 provider")
+	err := s.Send(context.Background())
+	req, ok := err.(*ProviderSwitchRequired)
+	if !ok || req == nil {
+		t.Fatalf("Send error = %v, want *ProviderSwitchRequired", err)
+	}
+	if req.Current.Provider != "A" || req.Target.Provider != "B" {
+		t.Fatalf("req = %+v, want {A B}", req)
+	}
+	if s.Draft() != "换 provider" {
+		t.Fatalf("draft cleared on confirmation: %q", s.Draft())
+	}
+	if len(s.Current.Queue) != 0 {
+		t.Fatalf("message queued before confirmation: %+v", s.Current.Queue)
+	}
+	if s.CurrentID != "t1" || s.Current.ModelProvider != "A" {
+		t.Fatalf("thread changed before confirmation: %q %+v", s.CurrentID, s.Current)
+	}
+	// 取消路径：不调用 SendConfirmed，就没有任何 RPC。
+	if len(b.rpcCalls) != 0 {
+		t.Fatalf("cancel path made RPCs: %+v", b.rpcCalls)
+	}
+}
+
+func TestProviderSwitchConfirmedResumesThenTurns(t *testing.T) {
+	s, b := switchState(t)
+	s.SetDraft("换 provider")
+	if err := s.Send(context.Background()); err == nil {
+		t.Fatal("expected confirmation error")
+	}
+	var methods []string
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		methods = append(methods, method)
+		switch method {
+		case "thread/resume":
+			if len(params) != 3 || params["threadId"] != "t1" || params["model"] != "shared" || params["modelProvider"] != "B" {
+				t.Fatalf("resume params = %+v", params)
+			}
+			return json.RawMessage(`{"thread":{"id":"t1"},"model":"old-model","modelProvider":"B"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "thread/resume,turn/start" {
+		t.Fatalf("methods = %v", methods)
+	}
+	call, _ := b.lastRPC("turn/start")
+	if call.ModelSelection == nil || call.ModelSelection.Provider != "B" || call.ModelSelection.Model != "shared" {
+		t.Fatalf("turn envelope = %+v", call.ModelSelection)
+	}
+	params, _ := call.Params.(map[string]any)
+	if params["model"] != "shared" {
+		t.Fatalf("turn model = %+v", params)
+	}
+	if _, has := params["modelProvider"]; has {
+		t.Fatalf("modelProvider leaked into turn params: %+v", params)
+	}
+	if s.Current.ModelProvider != "B" {
+		t.Fatalf("thread provider after confirm = %q", s.Current.ModelProvider)
+	}
+	if choice := s.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+		t.Fatalf("resume 的旧模型改回了选择: %+v", choice)
+	}
+	if s.Draft() != "" || s.Current.TurnID != "turn-2" {
+		t.Fatalf("after confirm: draft=%q turn=%q", s.Draft(), s.Current.TurnID)
+	}
+}
+
+func TestProviderSwitchLegacyThreadExplicitChoiceConfirms(t *testing.T) {
+	s, b := switchState(t)
+	s.Current.ModelProvider = ""
+	s.SetModelChoice(api.ModelSelection{Provider: "A", Model: "shared"}) // 与配置基线相同，但这是显式选择
+	s.SetDraft("旧线程")
+	err := s.Send(context.Background())
+	req, ok := err.(*ProviderSwitchRequired)
+	if !ok || req.Current.Provider != "" || req.Target.Provider != "A" {
+		t.Fatalf("legacy req = %v (%+v)", err, req)
+	}
+	var methods []string
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		methods = append(methods, method)
+		switch method {
+		case "thread/resume":
+			if params["modelProvider"] != "A" || params["model"] != "shared" || params["threadId"] != "t1" {
+				t.Fatalf("resume params = %+v", params)
+			}
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"A"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "thread/resume,turn/start" {
+		t.Fatalf("methods = %v", methods)
+	}
+	if s.Current.ModelProvider != "A" {
+		t.Fatalf("provider after confirm = %q", s.Current.ModelProvider)
+	}
+}
+
+func TestProviderSwitchResumeMismatchStopsTurn(t *testing.T) {
+	for _, response := range []string{
+		`{"thread":{"id":"t1"},"modelProvider":"A"}`,
+		`{"thread":{"id":"t1"}}`,
+	} {
+		s, b := switchState(t)
+		s.SetDraft("换 provider")
+		if err := s.Send(context.Background()); err == nil {
+			t.Fatal("expected confirmation error")
+		}
+		b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+			if method == "thread/resume" {
+				return json.RawMessage(response), nil
+			}
+			return nil, errTest
+		})
+		if err := s.SendConfirmed(context.Background()); err == nil {
+			t.Fatalf("response %s: expected mismatch error", response)
+		}
+		if b.rpcCount("turn/start") != 0 {
+			t.Fatalf("response %s: turn started despite mismatch", response)
+		}
+		if s.Draft() != "换 provider" {
+			t.Fatalf("response %s: draft lost: %q", response, s.Draft())
+		}
+		if s.Current.ModelProvider != "A" || s.CurrentID != "t1" {
+			t.Fatalf("response %s: thread state overwritten: %q %+v", response, s.CurrentID, s.Current)
+		}
+		if choice := s.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+			t.Fatalf("response %s: user choice overwritten: %+v", response, choice)
+		}
+		if s.Banner == nil {
+			t.Fatalf("response %s: no error banner", response)
+		}
+	}
+}
+
+func TestProviderSwitchSameProviderSkipsResume(t *testing.T) {
+	s, b := switchState(t)
+	s.SetModelChoice(api.ModelSelection{Provider: "A", Model: "only-a"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "turn/start" {
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("同 provider 换模型")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.rpcCount("thread/resume") != 0 {
+		t.Fatalf("same-provider model change resumed: %d", b.rpcCount("thread/resume"))
+	}
+	call, _ := b.lastRPC("turn/start")
+	if call.ModelSelection == nil || call.ModelSelection.Provider != "A" || call.ModelSelection.Model != "only-a" {
+		t.Fatalf("envelope = %+v", call.ModelSelection)
+	}
+}
+
+func TestProviderSwitchNewThreadCarriesProvider(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = pairCatalog()
+	s.WorkDir = "/work"
+	s.SetModelChoice(api.ModelSelection{Provider: "B", Model: "shared"})
+	var startParams map[string]any
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/start":
+			startParams = params
+			return json.RawMessage(`{"thread":{"id":"t-new","cwd":"/work","modelProvider":"B"}}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("新线程")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if startParams["model"] != "shared" || startParams["modelProvider"] != "B" {
+		t.Fatalf("thread/start params = %+v", startParams)
+	}
+	call, _ := b.lastRPC("turn/start")
+	params, _ := call.Params.(map[string]any)
+	if _, has := params["modelProvider"]; has {
+		t.Fatalf("modelProvider leaked into turn params: %+v", params)
+	}
+	if call.ModelSelection == nil || call.ModelSelection.Provider != "B" || call.ModelSelection.Model != "shared" {
+		t.Fatalf("turn envelope = %+v", call.ModelSelection)
+	}
+	if s.Current.ModelProvider != "B" {
+		t.Fatalf("new thread provider = %q", s.Current.ModelProvider)
+	}
+
+	// 响应缺 provider 时按请求值记录（线程按该 provider 创建即视为确认）。
+	fb := &fakeBackend{}
+	fs := newTestState(t, fb)
+	fs.Boot = pairCatalog()
+	fs.WorkDir = "/work"
+	fs.SetModelChoice(api.ModelSelection{Provider: "B", Model: "shared"})
+	fb.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/start":
+			return json.RawMessage(`{"thread":{"id":"t2"}}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+		}
+		return nil, errTest
+	})
+	fs.SetDraft("新线程 2")
+	if err := fs.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fs.Current.ModelProvider != "B" {
+		t.Fatalf("provider fallback = %q, want B", fs.Current.ModelProvider)
+	}
+}
+
+func TestProviderSwitchWithoutHistoryResumesDirectly(t *testing.T) {
+	s, b := switchState(t)
+	s.Current.Turns = nil
+	var methods []string
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		methods = append(methods, method)
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"B"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("空线程")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatalf("empty thread should not need confirmation: %v", err)
+	}
+	if strings.Join(methods, ",") != "thread/resume,turn/start" {
+		t.Fatalf("methods = %v", methods)
+	}
+	if s.Current.ModelProvider != "B" {
+		t.Fatalf("provider after switch = %q", s.Current.ModelProvider)
+	}
+}
+
+func TestProviderSwitchAutoSendKeepsMessageUntilConfirmed(t *testing.T) {
+	s, b := switchState(t)
+	s.AutoSend = &QueuedMessage{Text: "自动发送"}
+	err := s.SendAuto(context.Background())
+	req, ok := err.(*ProviderSwitchRequired)
+	if !ok || req.Target.Provider != "B" {
+		t.Fatalf("SendAuto error = %v, want *ProviderSwitchRequired", err)
+	}
+	if s.AutoSend == nil || s.AutoSend.Text != "自动发送" {
+		t.Fatalf("AutoSend lost before confirmation: %+v", s.AutoSend)
+	}
+	if len(b.rpcCalls) != 0 {
+		t.Fatalf("auto-send made RPCs before confirmation: %+v", b.rpcCalls)
+	}
+	var methods []string
+	var turnInput []map[string]any
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		methods = append(methods, method)
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"B"}`), nil
+		case "turn/start":
+			turnInput, _ = params["input"].([]map[string]any)
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "thread/resume,turn/start" {
+		t.Fatalf("methods = %v", methods)
+	}
+	if s.AutoSend != nil {
+		t.Fatalf("AutoSend not consumed: %+v", s.AutoSend)
+	}
+	if len(turnInput) == 0 || turnInput[0]["text"] != "自动发送" {
+		t.Fatalf("turn input = %+v", turnInput)
+	}
+}
+
+// 确认落地时回合仍在运行：返回可识别的忙碌错误，零 RPC，草稿、队列、
+// 选择、线程 provider 与运行中的 TurnID 全部原样；AutoSend 也不丢。
+func TestProviderSwitchConfirmedWhileRunningIsBusy(t *testing.T) {
+	s, b := switchState(t)
+	s.Current.Running = true
+	s.Current.TurnID = "turn-live"
+	s.Current.Queue = []QueuedMessage{{Text: "排队中"}}
+	s.SetDraft("换 provider")
+	if err := s.Send(context.Background()); err == nil {
+		t.Fatal("expected confirmation error")
+	}
+	err := s.SendConfirmed(context.Background())
+	if !errors.Is(err, ErrTurnRunning) {
+		t.Fatalf("SendConfirmed while running = %v, want ErrTurnRunning", err)
+	}
+	if len(b.rpcCalls) != 0 {
+		t.Fatalf("busy confirm made RPCs: %+v", b.rpcCalls)
+	}
+	if s.Draft() != "换 provider" {
+		t.Fatalf("draft cleared on busy confirm: %q", s.Draft())
+	}
+	if len(s.Current.Queue) != 1 || s.Current.Queue[0].Text != "排队中" {
+		t.Fatalf("queue changed on busy confirm: %+v", s.Current.Queue)
+	}
+	if choice := s.ModelChoice(); choice.Provider != "B" || choice.Model != "shared" {
+		t.Fatalf("choice changed on busy confirm: %+v", choice)
+	}
+	if s.Current.ModelProvider != "A" || s.CurrentID != "t1" {
+		t.Fatalf("thread changed on busy confirm: %q %+v", s.CurrentID, s.Current)
+	}
+	if !s.Current.Running || s.Current.TurnID != "turn-live" {
+		t.Fatalf("live turn overwritten: running=%v turn=%q", s.Current.Running, s.Current.TurnID)
+	}
+
+	// auto-send 路径同样被挡，消息保留；回合结束后可重新确认。
+	s.AutoSend = &QueuedMessage{Text: "自动发送"}
+	if err := s.SendConfirmed(context.Background()); !errors.Is(err, ErrTurnRunning) {
+		t.Fatalf("auto-send busy confirm = %v", err)
+	}
+	if s.AutoSend == nil || s.AutoSend.Text != "自动发送" || len(b.rpcCalls) != 0 {
+		t.Fatalf("AutoSend lost on busy confirm: %+v rpcs=%+v", s.AutoSend, b.rpcCalls)
+	}
+	s.Current.Running = false
+	s.Current.TurnID = ""
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/resume":
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"B"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.AutoSend != nil || s.Current.ModelProvider != "B" || s.Current.TurnID != "turn-2" {
+		t.Fatalf("after turn end: auto=%+v provider=%q turn=%q", s.AutoSend, s.Current.ModelProvider, s.Current.TurnID)
 	}
 }
 
@@ -703,4 +1128,265 @@ func TestSettingsCapsuleDefaults(t *testing.T) {
 		t.Fatalf("default widths = %+v", cfg)
 	}
 	_ = json.RawMessage{}
+}
+
+// sourceSwitchState 准备一个已确认在 (base, A) 的线程，用户显式选了同
+// provider 的 profile 来源 (wb2api, A, shared)：来源不同也算切换。
+func sourceSwitchState(t *testing.T) (*State, *fakeBackend) {
+	t.Helper()
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	s.CurrentID = "t1"
+	s.Current = &Conversation{ThreadID: "t1", ModelProvider: "A", ModelSource: "base", Turns: []Turn{{ID: "turn1"}}}
+	s.Threads = []ThreadRow{{ID: "t1", Cwd: "/work"}}
+	s.WorkDir = "/work"
+	s.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "shared"})
+	return s, b
+}
+
+// 新线程创建把完整三元组放进 thread/start 与 turn/start 的顶层信封，响应
+// 确认 provider 后把来源记入 Conversation.ModelSource。
+func TestModelSwitchNewThreadCarriesSource(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	s.WorkDir = "/work"
+	s.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "glm-5.3"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/start":
+			if _, has := params["source"]; has {
+				t.Fatalf("source leaked into thread/start params: %+v", params)
+			}
+			return json.RawMessage(`{"thread":{"id":"t-new","cwd":"/work","modelProvider":"A"}}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("新线程")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	start, ok := b.lastRPC("thread/start")
+	if !ok {
+		t.Fatal("thread/start not called")
+	}
+	if start.ModelSelection == nil || start.ModelSelection.Source != "wb2api" ||
+		start.ModelSelection.Provider != "A" || start.ModelSelection.Model != "glm-5.3" {
+		t.Fatalf("thread/start envelope = %+v", start.ModelSelection)
+	}
+	turn, _ := b.lastRPC("turn/start")
+	if turn.ModelSelection == nil || turn.ModelSelection.Source != "wb2api" ||
+		turn.ModelSelection.Provider != "A" || turn.ModelSelection.Model != "glm-5.3" {
+		t.Fatalf("turn/start envelope = %+v", turn.ModelSelection)
+	}
+	if s.Current.ModelProvider != "A" || s.Current.ModelSource != "wb2api" {
+		t.Fatalf("confirmed thread = (%q, %q), want (A, wb2api)", s.Current.ModelProvider, s.Current.ModelSource)
+	}
+}
+
+// 响应 provider 与请求不一致时不能把来源记成已确认（也不能伪造运行中的
+// 端点）。
+func TestModelSwitchNewThreadSourceRequiresMatchingProvider(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	s.WorkDir = "/work"
+	s.SetModelChoice(api.ModelSelection{Source: "wb2api", Provider: "A", Model: "glm-5.3"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		switch method {
+		case "thread/start":
+			return json.RawMessage(`{"thread":{"id":"t-new","modelProvider":"B"}}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-1"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("新线程")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.Current.ModelProvider != "B" || s.Current.ModelSource != "" {
+		t.Fatalf("mismatched provider recorded source: (%q, %q)", s.Current.ModelProvider, s.Current.ModelSource)
+	}
+}
+
+// 跨来源同 provider 触发确认；取消无 RPC；确认后 resume 顶层带完整三元组，
+// 成功后才把来源记入线程。
+func TestModelSwitchCrossSourceSameProviderConfirmsAndResumes(t *testing.T) {
+	s, b := sourceSwitchState(t)
+	s.SetDraft("跨来源")
+	err := s.Send(context.Background())
+	req, ok := err.(*ProviderSwitchRequired)
+	if !ok || req == nil {
+		t.Fatalf("Send error = %v, want *ProviderSwitchRequired", err)
+	}
+	if req.Current.Source != "base" || req.Current.Provider != "A" {
+		t.Fatalf("req.Current = %+v, want (base, A)", req.Current)
+	}
+	if req.Target.Source != "wb2api" || req.Target.Provider != "A" || req.Target.Model != "shared" {
+		t.Fatalf("req.Target = %+v, want (wb2api, A, shared)", req.Target)
+	}
+	if req.CurrentLabel != "百炼 · 基础" || req.TargetLabel != "百炼 · wb2api" {
+		t.Fatalf("labels = %q -> %q, want 百炼 · 基础 -> 百炼 · wb2api", req.CurrentLabel, req.TargetLabel)
+	}
+	if len(b.rpcCalls) != 0 {
+		t.Fatalf("confirmation path made RPCs: %+v", b.rpcCalls)
+	}
+	if s.Draft() != "跨来源" {
+		t.Fatalf("draft cleared on confirmation: %q", s.Draft())
+	}
+
+	var methods []string
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		methods = append(methods, method)
+		switch method {
+		case "thread/resume":
+			if len(params) != 3 || params["threadId"] != "t1" || params["model"] != "shared" || params["modelProvider"] != "A" {
+				t.Fatalf("resume params = %+v", params)
+			}
+			return json.RawMessage(`{"thread":{"id":"t1"},"modelProvider":"A"}`), nil
+		case "turn/start":
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(methods, ",") != "thread/resume,turn/start" {
+		t.Fatalf("methods = %v", methods)
+	}
+	resume, _ := b.lastRPC("thread/resume")
+	if resume.ModelSelection == nil || resume.ModelSelection.Source != "wb2api" ||
+		resume.ModelSelection.Provider != "A" || resume.ModelSelection.Model != "shared" {
+		t.Fatalf("resume envelope = %+v", resume.ModelSelection)
+	}
+	turn, _ := b.lastRPC("turn/start")
+	if turn.ModelSelection == nil || turn.ModelSelection.Source != "wb2api" {
+		t.Fatalf("turn envelope = %+v", turn.ModelSelection)
+	}
+	if s.Current.ModelProvider != "A" || s.Current.ModelSource != "wb2api" {
+		t.Fatalf("confirmed thread = (%q, %q), want (A, wb2api)", s.Current.ModelProvider, s.Current.ModelSource)
+	}
+}
+
+// 恢复响应 provider 不同或缺失时不发送 turn，已确认来源保持原值。
+func TestModelSwitchCrossSourceResumeMismatchStopsTurn(t *testing.T) {
+	for _, response := range []string{
+		`{"thread":{"id":"t1"},"modelProvider":"B"}`,
+		`{"thread":{"id":"t1"}}`,
+	} {
+		s, b := sourceSwitchState(t)
+		s.SetDraft("跨来源")
+		if err := s.Send(context.Background()); err == nil {
+			t.Fatal("expected confirmation error")
+		}
+		b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+			if method == "thread/resume" {
+				return json.RawMessage(response), nil
+			}
+			return nil, errTest
+		})
+		if err := s.SendConfirmed(context.Background()); err == nil {
+			t.Fatalf("response %s: expected mismatch error", response)
+		}
+		if b.rpcCount("turn/start") != 0 {
+			t.Fatalf("response %s: turn started despite mismatch", response)
+		}
+		if s.Current.ModelProvider != "A" || s.Current.ModelSource != "base" || s.CurrentID != "t1" {
+			t.Fatalf("response %s: confirmed source overwritten: %+v", response, s.Current)
+		}
+		if s.Draft() != "跨来源" {
+			t.Fatalf("response %s: draft lost: %q", response, s.Draft())
+		}
+		if s.Banner == nil {
+			t.Fatalf("response %s: no error banner", response)
+		}
+	}
+}
+
+// resume RPC 失败：不发 turn，已确认来源不变。
+func TestModelSwitchResumeFailureKeepsConfirmedSource(t *testing.T) {
+	s, b := sourceSwitchState(t)
+	s.SetDraft("跨来源")
+	if err := s.Send(context.Background()); err == nil {
+		t.Fatal("expected confirmation error")
+	}
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		return nil, errTest
+	})
+	if err := s.SendConfirmed(context.Background()); err == nil {
+		t.Fatal("expected resume error")
+	}
+	if b.rpcCount("turn/start") != 0 {
+		t.Fatalf("turn started after resume failure")
+	}
+	if s.Current.ModelProvider != "A" || s.Current.ModelSource != "base" {
+		t.Fatalf("source after failed resume = (%q, %q), want (A, base)", s.Current.ModelProvider, s.Current.ModelSource)
+	}
+}
+
+// 同来源同 provider 只换模型：不确认、不 resume，turn/start 顶层信封仍带来源。
+func TestModelSwitchSameSourceModelOnlySkipsResume(t *testing.T) {
+	s, b := sourceSwitchState(t)
+	s.SetModelChoice(api.ModelSelection{Source: "base", Provider: "A", Model: "only-base"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "turn/start" {
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("同来源换模型")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.rpcCount("thread/resume") != 0 {
+		t.Fatalf("same source/provider model change resumed: %d", b.rpcCount("thread/resume"))
+	}
+	call, _ := b.lastRPC("turn/start")
+	if call.ModelSelection == nil || call.ModelSelection.Source != "base" ||
+		call.ModelSelection.Provider != "A" || call.ModelSelection.Model != "only-base" {
+		t.Fatalf("turn envelope = %+v", call.ModelSelection)
+	}
+	if s.Current.ModelSource != "base" {
+		t.Fatalf("current source = %q, want base", s.Current.ModelSource)
+	}
+}
+
+// 重启重试保留 source：同来源同 provider 的 turn/start 顶层信封仍带来源，
+// Codex params 里不出现 source/modelSelection。
+func TestRestartRetrySelectionKeepsSource(t *testing.T) {
+	b := &fakeBackend{}
+	s := newTestState(t, b)
+	s.Boot = sourceCatalog()
+	s.CurrentID = "t1"
+	s.Current = &Conversation{ThreadID: "t1", ModelProvider: "A", ModelSource: "base"}
+	s.SetModelChoice(api.ModelSelection{Source: "base", Provider: "A", Model: "shared"})
+	b.routeRPC(func(method string, params map[string]any) (json.RawMessage, error) {
+		if method == "turn/start" {
+			return json.RawMessage(`{"turn":{"id":"turn-2"}}`), nil
+		}
+		return nil, errTest
+	})
+	s.SetDraft("重试")
+	if err := s.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if b.rpcCount("thread/resume") != 0 {
+		t.Fatalf("desktop must not resume for restart retry: %d", b.rpcCount("thread/resume"))
+	}
+	call, ok := b.lastRPC("turn/start")
+	if !ok || call.ModelSelection == nil || call.ModelSelection.Source != "base" {
+		t.Fatalf("turn envelope = %+v", call.ModelSelection)
+	}
+	params, _ := call.Params.(map[string]any)
+	if _, has := params["source"]; has {
+		t.Fatalf("source leaked into turn params: %+v", params)
+	}
+	if _, has := params["modelSelection"]; has {
+		t.Fatalf("modelSelection leaked into turn params: %+v", params)
+	}
 }

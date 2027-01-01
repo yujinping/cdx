@@ -20,6 +20,8 @@
 
 - **本地优先**：只监听 `127.0.0.1`，浏览器直连本机服务，不经过第三方 Web 面板；模型请求仍由 Codex app-server 按你的配置发出。
 - **真实 Codex 会话**：共用 `~/.codex`，网页里开的会话可以在终端 `codex resume` 接续，反过来也行。
+- **模型选单跟随 Codex 配置**：同时读取 `config.toml` 与 `<name>.config.toml`（profile）里显式声明的 `model_catalog_json`，按来源列出各自的 provider 与模型；选 profile 里的模型时只把该来源的模型层交给对应 thread，不改写任何配置文件。
+- **可托管本机模型网关**：通过 `$CDX_STATE_DIR/modelgw.toml` 把 WorkBuddy、Qoder 账号中的模型作为普通 Codex provider 使用；文本、视觉和工具能力逐模型确认，工具仍由 Codex 执行。
 - **单二进制**：`start / stop / restart / status` 全在一个 Go 二进制里，前端是纯静态文件，无 npm 构建。
 
 ## 一眼看懂

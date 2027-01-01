@@ -92,6 +92,13 @@ type Conversation struct {
 	TurnID        string
 	TurnStartedAt time.Time
 
+	// ModelProvider is the provider the backend confirmed for this thread;
+	// "" means unconfirmed (legacy thread) and must not be fabricated.
+	ModelProvider string
+	// ModelSource is the config profile source confirmed for this thread;
+	// "" means unconfirmed (ambiguous or legacy thread) and must not be guessed.
+	ModelSource string
+
 	Draft       string
 	DraftImages []string
 	Queue       []QueuedMessage
@@ -236,6 +243,8 @@ func SlimTurns(turns []Turn) []Turn {
 type threadDetail struct {
 	Thread         ThreadRow
 	Model          string
+	ModelProvider  string
+	ModelSource    string
 	ApprovalPolicy string
 	Sandbox        string
 }
@@ -333,14 +342,16 @@ func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 		prevQueue = len(s.Current.Queue)
 	}
 	conv := &Conversation{
-		ThreadID:    id,
-		Title:       ThreadLabel(detail.Thread),
-		Cwd:         detail.Thread.Cwd,
-		Turns:       page.Turns,
-		Cursor:      page.NextCursor,
-		HasEarlier:  page.NextCursor != "",
-		Draft:       s.draftFor(id),
-		DraftImages: append([]string(nil), s.imagesFor(id)...),
+		ThreadID:      id,
+		Title:         ThreadLabel(detail.Thread),
+		Cwd:           detail.Thread.Cwd,
+		Turns:         page.Turns,
+		Cursor:        page.NextCursor,
+		HasEarlier:    page.NextCursor != "",
+		Draft:         s.draftFor(id),
+		DraftImages:   append([]string(nil), s.imagesFor(id)...),
+		ModelProvider: detail.ModelProvider,
+		ModelSource:   s.resolveThreadSource(detail),
 	}
 	// Active turn = last in-progress turn in the loaded window.
 	for i := len(conv.Turns) - 1; i >= 0; i-- {
@@ -373,7 +384,19 @@ func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 
 	// Preserve runtime metadata on the row (or insert it if missing).
 	row := detail.Thread
+	if row.Cwd == "" {
+		if existing := s.ThreadByID(id); existing != nil {
+			row.Cwd = existing.Cwd
+		}
+	}
+	if row.Cwd != "" {
+		// The Web UI's applyResumeSettings → setCwd(thread.cwd).
+		s.setCwd(row.Cwd)
+	}
 	row.Cwd = firstNonEmpty(row.Cwd, s.WorkDir)
+	if conv.Cwd == "" {
+		conv.Cwd = row.Cwd
+	}
 	wasUnread := false
 	if existing := s.ThreadByID(id); existing != nil {
 		wasUnread = existing.Unread
@@ -391,6 +414,7 @@ func (s *State) ApplyOpenThread(seq int, data OpenThreadData) bool {
 		s.AttentionReadQueue = EnqueueAttentionRead(s.AttentionReadQueue, id, s.attentionReadLimit())
 	}
 	s.applyResumePermission(detail)
+	s.applyThreadModel(detail)
 	s.refreshCounts()
 	s.applyUsage(id, data.usage)
 	return true
@@ -429,6 +453,67 @@ func (s *State) applyResumePermission(detail threadDetail) {
 	s.Permission = PresetFromPolicy(detail.Sandbox, detail.ApprovalPolicy)
 }
 
+// resolveThreadSource fills the thread's source only when the response named
+// it or the (provider, model) pair belongs to exactly one catalog source.
+// Ambiguous or unknown pairs keep "" — the desktop must never guess an
+// endpoint.
+func (s *State) resolveThreadSource(detail threadDetail) string {
+	if detail.ModelSource != "" {
+		return detail.ModelSource
+	}
+	return s.sourceForPair(detail.ModelProvider, detail.Model)
+}
+
+// applyThreadModel installs the triple the backend reported for the thread.
+// Loading is not an explicit user choice; a pair missing from the catalog is
+// kept as a single session option instead of being dropped or guessed.
+func (s *State) applyThreadModel(detail threadDetail) {
+	s.modelExplicit = false
+	if detail.Model == "" {
+		s.sessionModel = nil
+		if s.Boot == nil {
+			return
+		}
+		if cur := s.ModelChoice(); cur.Model == "" || !s.catalogHas(cur) {
+			sel := s.defaultModelChoice()
+			s.ModelSource, s.ModelProvider, s.Model = sel.Source, sel.Provider, sel.Model
+		}
+		return
+	}
+	source := s.resolveThreadSource(detail)
+	sel := api.ModelSelection{Source: source, Provider: detail.ModelProvider, Model: detail.Model}
+	s.ModelSource, s.ModelProvider, s.Model = sel.Source, sel.Provider, sel.Model
+	s.sessionModel = nil
+	for _, m := range s.catalogModels() {
+		if modelMatchesSelection(m, sel) {
+			return
+		}
+	}
+	description := "来自该会话"
+	if detail.ModelProvider == "" {
+		description = "来自该会话 · provider 未确认"
+	}
+	s.sessionModel = &api.Model{
+		Source:        source,
+		SourceLabel:   s.sourceLabelOf(source),
+		Value:         detail.Model,
+		Label:         detail.Model,
+		Provider:      detail.ModelProvider,
+		ProviderLabel: detail.ModelProvider,
+		Description:   description,
+	}
+}
+
+// catalogHas reports whether the catalog contains the full triple.
+func (s *State) catalogHas(sel api.ModelSelection) bool {
+	for _, m := range s.catalogModels() {
+		if modelMatchesSelection(m, sel) {
+			return true
+		}
+	}
+	return false
+}
+
 // readThreadDetail calls thread/resume (preferred) and falls back to
 // thread/read for empty threads that have no rollout yet.
 func (s *State) readThreadDetail(ctx context.Context, id string) (threadDetail, error) {
@@ -445,6 +530,8 @@ func (s *State) readThreadDetail(ctx context.Context, id string) (threadDetail, 
 	var res struct {
 		Thread         json.RawMessage `json:"thread"`
 		Model          string          `json:"model"`
+		ModelProvider  string          `json:"modelProvider"`
+		Source         string          `json:"source"`
 		ApprovalPolicy *string         `json:"approvalPolicy"`
 		Sandbox        json.RawMessage `json:"sandbox"`
 	}
@@ -453,6 +540,8 @@ func (s *State) readThreadDetail(ctx context.Context, id string) (threadDetail, 
 	}
 	var detail threadDetail
 	detail.Model = res.Model
+	detail.ModelProvider = res.ModelProvider
+	detail.ModelSource = res.Source
 	if res.ApprovalPolicy != nil {
 		detail.ApprovalPolicy = *res.ApprovalPolicy
 	}
@@ -460,6 +549,22 @@ func (s *State) readThreadDetail(ctx context.Context, id string) (threadDetail, 
 	if len(res.Thread) > 0 {
 		if row, ok := decodeThreadRow(res.Thread); ok {
 			detail.Thread = row
+		}
+		var meta struct {
+			Model         string `json:"model"`
+			ModelProvider string `json:"modelProvider"`
+			Source        string `json:"source"`
+		}
+		if json.Unmarshal(res.Thread, &meta) == nil {
+			if detail.Model == "" {
+				detail.Model = meta.Model
+			}
+			if detail.ModelProvider == "" {
+				detail.ModelProvider = meta.ModelProvider
+			}
+			if detail.ModelSource == "" {
+				detail.ModelSource = meta.Source
+			}
 		}
 	}
 	if detail.Thread.ID == "" {

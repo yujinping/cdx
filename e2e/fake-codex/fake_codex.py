@@ -15,6 +15,16 @@ JSON-RPC 消息，stdout 每行写一个 JSON-RPC 消息。把 CODEX_BIN 指向�
   CDX_STATE_DIR   若存在，每轮 turn/start 先读动态控制文件：
                     <CDX_STATE_DIR>/fake-scenario  覆盖 FAKE_SCENARIO
                     <CDX_STATE_DIR>/fake-delay     覆盖 FAKE_DELAY
+                    <CDX_STATE_DIR>/fake-resume-error  非空时拒绝带 modelProvider 的 thread/resume
+                  并把收到的每条请求（method+params）追加到 <CDX_STATE_DIR>/fake-rpc.jsonl。
+
+provider 目录：modelProvider/list 返回 A/B 两个 provider；model/list 按 modelProvider
+返回各自目录（A: shared/only-a，B: shared/only-b，两个 shared 不合并）。线程记录
+model/modelProvider：thread/start、thread/resume 只按收到的 params 与
+params.config 记录，不推断 provider —— 顶层 modelProvider 优先，其次
+config.model_provider，两者都没收到就不写；config.model_providers 的 provider
+键记到 thread.modelProviders；响应顶层 modelProvider 与 thread 记录一致。
+t1 属于 A，t2 是没有 provider 的旧线程。
 
 turn/start 场景：
   default  流式回答「收到」，随后向客户端发审批请求（server request id 从 900 递增，
@@ -60,6 +70,8 @@ threads = {
         "updatedAt": 1,
         "createdAt": 1,
         "status": {"type": "idle"},
+        "model": "shared",
+        "modelProvider": "A",
     },
     "t2": {
         "id": "t2",
@@ -69,7 +81,21 @@ threads = {
         "updatedAt": 2,
         "createdAt": 2,
         "status": {"type": "idle"},
+        "model": "shared",
     },
+}
+
+
+def provider_model(model, provider, default=False):
+    return {"id": model, "model": model, "displayName": model,
+            "description": "%s 的 %s" % (provider, model), "hidden": False,
+            "isDefault": default, "defaultReasoningEffort": "high",
+            "supportedReasoningEfforts": [{"reasoningEffort": "high"}]}
+
+
+PROVIDER_MODELS = {
+    "A": [provider_model("shared", "A", default=True), provider_model("only-a", "A")],
+    "B": [provider_model("shared", "B"), provider_model("only-b", "B")],
 }
 next_thread = [3]
 turns = {}          # threadId -> [turn, ...]（按完成先后）
@@ -117,6 +143,17 @@ def write_control(name, obj):
     try:
         with open(os.path.join(CONTROL_DIR, name), "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def log_rpc(method, params):
+    """把收到的请求追加到 jsonl，供 E2E 断言调用顺序与参数形状。"""
+    if not CONTROL_DIR:
+        return
+    try:
+        with open(os.path.join(CONTROL_DIR, "fake-rpc.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"method": method, "params": params}, ensure_ascii=False) + "\n")
     except OSError:
         pass
 
@@ -381,8 +418,31 @@ def handle_response(msg):
 
 
 def thread_payload(thread):
-    return {"thread": dict(thread), "model": "m1", "cwd": thread.get("cwd") or "/tmp",
-            "approvalPolicy": "never", "sandbox": "danger-full-access"}
+    out = {"thread": {k: v for k, v in thread.items() if k not in ("model", "modelProvider")},
+           "model": thread.get("model") or "shared", "cwd": thread.get("cwd") or "/tmp",
+           "approvalPolicy": "never", "sandbox": "danger-full-access"}
+    if thread.get("modelProvider"):
+        out["modelProvider"] = thread["modelProvider"]
+    return out
+
+
+def record_thread_model_layer(thread, params):
+    """按 thread/start、thread/resume 收到的 params 记录模型层，不推断 provider。
+
+    顶层 modelProvider 优先，其次 params.config.model_provider；两者都没收到时
+    不写 modelProvider（假 app-server 不替客户端猜端点）。config.model_providers
+    只按收到的键记录到 thread.modelProviders，供 thread 响应与 E2E 核对模型层。
+    """
+    config = params.get("config") if isinstance(params.get("config"), dict) else {}
+    provider = params.get("modelProvider") or config.get("model_provider") or ""
+    if provider:
+        thread["modelProvider"] = provider
+    providers = config.get("model_providers")
+    if isinstance(providers, dict) and providers:
+        thread["modelProviders"] = sorted(str(key) for key in providers.keys())
+    model = params.get("model") or config.get("model")
+    if model:
+        thread["model"] = model
 
 
 def handle(msg):
@@ -392,21 +452,30 @@ def handle(msg):
     rid = msg.get("id")
     method = msg["method"]
     params = msg.get("params") or {}
+    log_rpc(method, params)
 
     if method == "initialize":
         send({"id": rid, "result": {"userAgent": "fake-codex/1", "codexHome": CODEX_HOME or "/tmp/fake-home",
                                     "platformFamily": "unix", "platformOs": "macos"}})
-    elif method == "model/list":
+    elif method == "modelProvider/list":
         send({"id": rid, "result": {"data": [
-            {"id": "m1", "model": "m1", "displayName": "Fake One", "description": "d", "hidden": False,
-             "isDefault": True, "defaultReasoningEffort": "high",
-             "supportedReasoningEfforts": [{"reasoningEffort": "high"}]},
-            {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True},
+            {"id": "A", "name": "Provider A", "isDefault": True},
+            {"id": "B", "name": "Provider B", "isDefault": False},
         ]}})
+    elif method == "model/list":
+        provider = params.get("modelProvider")
+        if provider in PROVIDER_MODELS:
+            data = list(PROVIDER_MODELS[provider])
+        else:
+            data = PROVIDER_MODELS["A"] + PROVIDER_MODELS["B"] + [
+                {"id": "m2", "model": "m2", "displayName": "Hidden", "hidden": True},
+            ]
+        send({"id": rid, "result": {"data": data}})
     elif method == "config/read":
         send({"id": rid, "result": {
-            "config": {"model": "m1", "model_provider": "fake-provider",
-                       "model_providers": {"fake-provider": {"env_key": "FAKE_PROVIDER_KEY"}}},
+            "config": {"model": "shared", "model_provider": "A",
+                       "model_providers": {"A": {"env_key": "FAKE_A_KEY"},
+                                           "B": {"env_key": "FAKE_B_KEY"}}},
             "layers": [{"name": {"type": "user", "file": CONFIG_FILE}, "version": "cfg-v1"}],
             "origins": {}}})
     elif method == "config/batchWrite":
@@ -435,7 +504,9 @@ def handle(msg):
             "updatedAt": now,
             "createdAt": now,
             "status": {"type": "idle"},
+            "model": "shared",
         }
+        record_thread_model_layer(thread, params)
         threads[tid] = thread
         send({"id": rid, "result": thread_payload(thread)})
     elif method == "thread/resume":
@@ -444,6 +515,14 @@ def handle(msg):
         if not thread:
             send({"id": rid, "error": {"code": -32001, "message": "thread not found: %s" % tid}})
             return
+        config = params.get("config") if isinstance(params.get("config"), dict) else {}
+        provider = params.get("modelProvider") or config.get("model_provider") or ""
+        if provider:
+            if read_control("fake-resume-error"):
+                send({"id": rid, "error": {"code": -32002,
+                                           "message": "fake resume 拒绝 provider %s" % provider}})
+                return
+        record_thread_model_layer(thread, params)
         out = thread_payload(thread)
         if not params.get("excludeTurns"):
             out["thread"]["turns"] = list(turns.get(tid, []))

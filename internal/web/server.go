@@ -27,8 +27,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yujinping/cdx/api"
 	"github.com/yujinping/cdx/internal/appserver"
 	"github.com/yujinping/cdx/internal/kernel"
+	"github.com/yujinping/cdx/internal/modelgw"
 )
 
 const sessionCookieName = "codex_web_session"
@@ -44,6 +46,12 @@ type Config struct {
 	StateDir  string
 	Public    fs.FS
 	Client    *appserver.Client
+	// CodexHome 是发现 Codex 配置 profile 的目录（通常是 $CODEX_HOME）。
+	// 留空时内核不读取磁盘配置，保持旧的 app-server 查询路径。
+	CodexHome string
+	// ManagedProviders supplies cdx-hosted model instances beside Codex's own
+	// configuration sources. It is an internal in-process dependency.
+	ManagedProviders modelgw.ManagedProviderSource
 	// RequireAuth makes unauthenticated HTML document requests return 401.
 	// dsh-auth uses that 401 to mint a web token and redirect the browser to
 	// ?token=..., which then seeds the normal session cookie.
@@ -82,10 +90,12 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg: cfg,
 		k: kernel.New(kernel.Config{
-			Version:  cfg.Version,
-			CWD:      cfg.CWD,
-			StateDir: cfg.StateDir,
-			Client:   cfg.Client,
+			Version:        cfg.Version,
+			CWD:            cfg.CWD,
+			StateDir:       cfg.StateDir,
+			Client:         cfg.Client,
+			ModelConfigDir: cfg.CodexHome,
+			ManagedProviders: cfg.ManagedProviders,
 		}),
 		stop:         make(chan struct{}),
 		staticAssets: map[string]*staticAsset{},
@@ -261,6 +271,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleFileSearch(w, r)
 	case r.Method == http.MethodGet && p == "/api/file":
 		s.handleFileView(w, r)
+	case r.Method == http.MethodPut && p == "/api/file":
+		s.handleFileSave(w, r)
 	case r.Method == http.MethodPost && p == "/api/files/resolve":
 		s.handleFileLinksResolve(w, r)
 	case r.Method == http.MethodGet && p == "/api/md2x/preview":
@@ -614,8 +626,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	type callResult struct {
 		raw json.RawMessage
 	}
-	results := make([]callResult, 4)
-	methods := []string{"model/list", "config/read", "account/read", "account/rateLimits/read"}
+	results := make([]callResult, 3)
+	methods := []string{"config/read", "account/read", "account/rateLimits/read"}
 	var wg sync.WaitGroup
 	for i, method := range methods {
 		wg.Add(1)
@@ -631,56 +643,50 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 
-	var modelsRes, cfgRes, acctRes, rateRes map[string]any
-	_ = json.Unmarshal(results[0].raw, &modelsRes)
-	_ = json.Unmarshal(results[1].raw, &cfgRes)
-	_ = json.Unmarshal(results[2].raw, &acctRes)
-	_ = json.Unmarshal(results[3].raw, &rateRes)
-
-	models := []map[string]any{}
-	if data, ok := modelsRes["data"].([]any); ok {
-		for _, item := range data {
-			m, ok := item.(map[string]any)
-			if !ok || truthy(m["hidden"]) {
-				continue
-			}
-			value := str(m["model"])
-			if value == "" {
-				value = str(m["id"])
-			}
-			label := str(m["displayName"])
-			if label == "" {
-				label = value
-			}
-			efforts := []string{}
-			if list, ok := m["supportedReasoningEfforts"].([]any); ok {
-				for _, e := range list {
-					if em, ok := e.(map[string]any); ok {
-						if v := str(em["reasoningEffort"]); v != "" {
-							efforts = append(efforts, v)
-						}
-					}
-				}
-			}
-			models = append(models, map[string]any{
-				"value": value, "label": label, "description": str(m["description"]),
-				"isDefault": truthy(m["isDefault"]), "defaultEffort": str(m["defaultReasoningEffort"]),
-				"efforts": efforts,
-			})
-		}
-	}
+	var cfgRes, acctRes, rateRes map[string]any
+	_ = json.Unmarshal(results[0].raw, &cfgRes)
+	_ = json.Unmarshal(results[1].raw, &acctRes)
+	_ = json.Unmarshal(results[2].raw, &rateRes)
 
 	cfg := cfgRes
 	if inner, ok := cfgRes["config"].(map[string]any); ok {
 		cfg = inner
 	}
+	provider := str(cfg["model_provider"])
+	defaultModel := str(cfg["model"])
+
+	choices := s.k.ModelChoices(ctx, provider, defaultModel)
+	models := make([]api.Model, 0, len(choices))
+	defaultSource := ""
+	for _, choice := range choices {
+		models = append(models, api.Model{
+			Value:          choice.Value,
+			Label:          choice.Label,
+			Description:    choice.Description,
+			IsDefault:      choice.IsDefault,
+			DefaultEffort:  choice.DefaultEffort,
+			Efforts:        choice.Efforts,
+			Provider:       choice.ProviderID,
+			ProviderLabel:  choice.ProviderName,
+			Source:         choice.SourceID,
+			SourceLabel:    choice.SourceLabel,
+			Disabled:       choice.Disabled,
+			DisabledReason: choice.DisabledReason,
+			VisionInput:    choice.VisionInput,
+			FunctionTools:  choice.FunctionTools,
+			CustomTools:    choice.CustomTools,
+		})
+		if defaultSource == "" && choice.SourceID == "base" && choice.ProviderID == provider && choice.Value == defaultModel {
+			defaultSource = choice.SourceID
+		}
+	}
+
 	account := acctRes["account"]
 	var requires any
 	if v, ok := acctRes["requiresOpenaiAuth"]; ok {
 		requires = v
 	}
 
-	provider := str(cfg["model_provider"])
 	providerKeyPresent := false
 	if providers, ok := cfg["model_providers"].(map[string]any); ok {
 		if pc, ok := providers[provider].(map[string]any); ok {
@@ -722,7 +728,8 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"account":            account,
 		"requiresOpenaiAuth": requires,
 		"models":             models,
-		"defaultModel":       str(cfg["model"]),
+		"defaultModel":       defaultModel,
+		"defaultSource":      defaultSource,
 		"pricing":            s.k.Store().LoadCostPricing(),
 		"provider":           provider,
 		"rateLimits":         rate,
@@ -761,6 +768,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, map[string]any{
 		"ok": true, "version": s.k.Version(), "appServer": s.k.Status(),
 		"pending": len(s.k.PendingRequests()), "uptimeSec": int(time.Since(s.k.StartedAt()).Seconds()),
+		"capabilities": []string{api.CapabilityFileSave},
 	})
 }
 
@@ -1422,6 +1430,11 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "不允许的 method: "+method)
 		return
 	}
+	selection, err := decodeModelSelection(body["modelSelection"], method)
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
 	timeout := 120000
 	if v, ok := body["timeoutMs"]; ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(string(v))); err == nil {
@@ -1443,7 +1456,11 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error(), "method": method}})
 		return
 	}
-	raw, err := s.callRPC(ctx, method, params, time.Duration(timeout)*time.Millisecond)
+	var ksel *kernel.ModelSelection
+	if selection != nil {
+		ksel = &kernel.ModelSelection{Source: selection.Source, Provider: selection.Provider, Model: selection.Model}
+	}
+	raw, err := s.callRPC(ctx, method, params, time.Duration(timeout)*time.Millisecond, ksel)
 	if err != nil {
 		sendJSON(w, 200, map[string]any{"ok": false, "error": map[string]any{"message": err.Error(), "method": method}})
 		return
@@ -1451,9 +1468,30 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	sendJSON(w, 200, map[string]any{"ok": true, "result": raw})
 }
 
-// callRPC 兜底处理 app-server 重启后的 turn/start（见 kernel.RPC）。
-func (s *Server) callRPC(ctx context.Context, method string, params json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
-	return s.k.RPC(ctx, method, params, timeout)
+// decodeModelSelection 解出 /api/rpc 顶层的模型对元数据。缺字段或 null 表示没有
+// 选择；只有 thread/start、thread/resume、turn/start 接受该字段，且必须同时给出
+// 非空的 provider 与 model。source 可空以兼容旧调用，非空时由内核按来源校验。
+func decodeModelSelection(raw json.RawMessage, method string) (*api.ModelSelection, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, nil
+	}
+	if method != "thread/start" && method != "thread/resume" && method != "turn/start" {
+		return nil, errors.New("modelSelection 只支持 thread/start、thread/resume、turn/start")
+	}
+	var sel api.ModelSelection
+	if err := json.Unmarshal(trimmed, &sel); err != nil {
+		return nil, errors.New("modelSelection 必须是 {source, provider, model} 对象")
+	}
+	if sel.Provider == "" || sel.Model == "" {
+		return nil, errors.New("modelSelection 需要同时提供 provider 与 model")
+	}
+	return &sel, nil
+}
+
+// callRPC 兜底处理 app-server 重启后的 turn/start（见 kernel.RPCWithModelSelection）。
+func (s *Server) callRPC(ctx context.Context, method string, params json.RawMessage, timeout time.Duration, selection *kernel.ModelSelection) (json.RawMessage, error) {
+	return s.k.RPCWithModelSelection(ctx, method, params, timeout, selection)
 }
 
 func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {

@@ -85,16 +85,39 @@ type Health struct {
 	AppServer string `json:"appServer"`
 	Pending   int    `json:"pending"`
 	UptimeSec int    `json:"uptimeSec"`
+	// Capabilities 列出本守护进程可用的接口能力。桌面端启动时比对它，
+	// 缺项说明端口上跑的是升级前留下的旧进程。
+	Capabilities []string `json:"capabilities"`
 }
+
+// 能力名。新增需要客户端配合的接口时写进 /api/health 的 capabilities。
+const CapabilityFileSave = "file.save"
 
 // Model 是 /api/bootstrap 里给前端模型选择器的模型条目。
 type Model struct {
-	Value         string   `json:"value"`
-	Label         string   `json:"label"`
-	Description   string   `json:"description"`
-	IsDefault     bool     `json:"isDefault"`
-	DefaultEffort string   `json:"defaultEffort"`
-	Efforts       []string `json:"efforts"`
+	Value          string   `json:"value"`
+	Label          string   `json:"label"`
+	Description    string   `json:"description"`
+	IsDefault      bool     `json:"isDefault"`
+	DefaultEffort  string   `json:"defaultEffort"`
+	Efforts        []string `json:"efforts"`
+	Provider       string   `json:"provider"`
+	ProviderLabel  string   `json:"providerLabel"`
+	Source         string   `json:"source"`
+	SourceLabel    string   `json:"sourceLabel,omitempty"`
+	Disabled       bool     `json:"disabled,omitempty"`
+	DisabledReason string   `json:"disabledReason,omitempty"`
+	VisionInput    string   `json:"visionInput,omitempty"`
+	FunctionTools  string   `json:"functionTools,omitempty"`
+	CustomTools    string   `json:"customTools,omitempty"`
+}
+
+// ModelSelection 是 POST /api/rpc 顶层包裹的模型对元数据，供 cdx 在
+// app-server 重启后按选中的 provider 与模型恢复线程；永不进入 Codex params。
+type ModelSelection struct {
+	Source   string `json:"source,omitempty"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // CostPrice 是一个时段的每百万 token 单价（币种见 CostPricing.Currency）。
@@ -152,6 +175,7 @@ type Bootstrap struct {
 	RequiresOpenaiAuth json.RawMessage   `json:"requiresOpenaiAuth"`
 	Models             []Model           `json:"models"`
 	DefaultModel       string            `json:"defaultModel"`
+	DefaultSource      string            `json:"defaultSource"`
 	Pricing            CostPricing       `json:"pricing"`
 	Provider           string            `json:"provider"`
 	RateLimits         json.RawMessage   `json:"rateLimits"`
@@ -371,12 +395,22 @@ type FileSearchResponse struct {
 	Scanned int               `json:"scanned"`
 }
 
-// FileViewResponse 是 GET /api/file 的响应（右栏文本预览）。
+// FileViewResponse 是 GET/PUT /api/file 的响应（右栏文本预览与保存）。
 type FileViewResponse struct {
-	OK   bool   `json:"ok"`
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-	Text string `json:"text"`
+	OK       bool   `json:"ok"`
+	Path     string `json:"path"`
+	Size     int64  `json:"size"`
+	Text     string `json:"text"`
+	Revision string `json:"revision"`
+	Editable bool   `json:"editable"`
+}
+
+// FileSaveRequest 是 PUT /api/file 的请求。Revision 来自最近一次读取或保存。
+type FileSaveRequest struct {
+	CWD      string `json:"cwd"`
+	Path     string `json:"path"`
+	Text     string `json:"text"`
+	Revision string `json:"revision"`
 }
 
 // ---------------------------------------------------------------- 设置/工作区

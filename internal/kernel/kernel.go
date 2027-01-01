@@ -12,15 +12,18 @@ import (
 	"time"
 
 	"github.com/yujinping/cdx/internal/appserver"
+	"github.com/yujinping/cdx/internal/modelgw"
 )
 
 // Config is everything a kernel needs to run. All fields are filled by the
 // host process (cmd/cdx for the daemon, or tests).
 type Config struct {
-	Version  string
-	CWD      string
-	StateDir string
-	Client   *appserver.Client
+	Version          string
+	CWD              string
+	StateDir         string
+	Client           *appserver.Client
+	ModelConfigDir   string
+	ManagedProviders modelgw.ManagedProviderSource
 }
 
 // Kernel is the in-process CDX engine.
@@ -68,6 +71,9 @@ func New(cfg Config) *Kernel {
 		terminalLauncher: launchSystemTerminal,
 	}
 	if cfg.Client != nil {
+		if cfg.ManagedProviders != nil {
+			cfg.Client.ExtraEnv = append(cfg.Client.ExtraEnv, cfg.ManagedProviders.Environment()...)
+		}
 		k.rpcCall = cfg.Client.Call
 		cfg.Client.Sink = func(ev any) {
 			if m, ok := ev.(map[string]any); ok {

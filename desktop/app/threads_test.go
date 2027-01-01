@@ -391,3 +391,47 @@ func TestUpsertThreadAndCurrentThread(t *testing.T) {
 		t.Fatalf("empty id should be ignored: %+v", s.Threads)
 	}
 }
+
+// The server already filtered the list by the search term; the sidebar must
+// not run a second local filter that drops rows the server returned (the
+// current and running rows are kept on purpose).
+func TestWorkspaceGroupsSkipsLocalSearchFilter(t *testing.T) {
+	s, _ := testState()
+	s.Workspaces = []api.WorkspaceView{{Path: "/work", Exists: true}}
+	s.WorkDir = "/work"
+	s.SearchQuery = "match"
+	s.CurrentID = "b"
+	s.Threads = []ThreadRow{
+		{ID: "a", Name: "match here", Cwd: "/work", UpdatedAt: 3},
+		{ID: "b", Name: "当前会话", Cwd: "/work", UpdatedAt: 2},
+		{ID: "c", Name: "运行中", Cwd: "/work", UpdatedAt: 1, Running: true},
+	}
+	groups := s.WorkspaceGroups()
+	if len(groups) != 1 {
+		t.Fatalf("groups = %+v", groups)
+	}
+	if len(groups[0].Threads) != 3 {
+		t.Fatalf("workspace rows = %+v, want all three server rows", groups[0].Threads)
+	}
+}
+
+// Workspace paths are ordered by updatedAt, like Web's threadGroups(): saved
+// workspaces, then the current cwd, then the remaining cwds newest first.
+func TestWorkspaceGroupsOrdersThreadCwdsByUpdatedAt(t *testing.T) {
+	s, _ := testState()
+	s.Workspaces = []api.WorkspaceView{{Path: "/saved", Exists: true}}
+	s.WorkDir = "/cwd"
+	s.Threads = []ThreadRow{
+		// A bigger createdAt must not outrank a newer updatedAt.
+		{ID: "a", Cwd: "/early", UpdatedAt: 5, CreatedAt: 1000},
+		{ID: "b", Cwd: "/late", UpdatedAt: 10},
+	}
+	var got []string
+	for _, g := range s.WorkspaceGroups() {
+		got = append(got, g.Path)
+	}
+	want := []string{"/saved", "/cwd", "/late", "/early"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("paths = %v, want %v", got, want)
+	}
+}

@@ -70,6 +70,7 @@ import {
 } from './artifacts.js';
 import { createArtifactTracker } from './artifacttracker.js';
 import { compatibleOpeners, currentOpener as resolveCurrentOpener, openerKind, isBrowserOpener } from './openers.js';
+import { CdxModelPair } from './modelpair.js';
 
 /* The app can be mounted under a path prefix (e.g. dsh-auth's
    /<user>/<slug>/). Derive the prefix from the current document URL and use
@@ -270,6 +271,13 @@ const state = {
   archivedView: false,
   search: '',
   models: [],
+  // 当前选择是完整的 (source, provider, model) 三元组；sessionModel 是线程带回的临时目录项。
+  modelChoice: null,
+  sessionModel: null,
+  // 服务端确认过的当前线程 provider / 来源（'' = 未确认）；modelExplicit 表示用户明确选过模型。
+  threadProvider: '',
+  threadSource: '',
+  modelExplicit: false,
   workspaces: [],
   hidden: [],
   expanded: {},
@@ -358,7 +366,10 @@ async function api(path, body, opts = {}) {
 }
 
 async function rpc(method, params = {}, timeoutMs, opts = {}) {
-  const j = await api('/api/rpc', { method, params, timeoutMs }, opts);
+  // modelSelection 是 cdx 自己的重试元数据，放 body 顶层，绝不进 Codex params。
+  const body = { method, params, timeoutMs };
+  if (opts.modelSelection) body.modelSelection = opts.modelSelection;
+  const j = await api('/api/rpc', body, opts);
   if (!j.ok) {
     const err = new Error(j.error?.message || `${method} 失败`);
     if (j.aborted) err.name = 'AbortError';
@@ -477,12 +488,12 @@ async function boot() {
 
   state.ddModel = createDropdown($('#dd-model'), {
     title: '模型',
-    onSelect: (v) => {
-      const prev = state.model;
-      LS.set('model', v);
-      state.model = v;
+    onSelect: (v, opt) => {
+      const prev = state.modelChoice;
+      setModelChoice({ source: opt?.source || '', provider: opt?.provider || '', model: opt?.model || '' });
+      state.modelExplicit = true;
       buildEffortOptions();
-      if (prev && v !== prev) warnCacheBreak('已换模型：缓存前缀会全部失效，下一轮输入按全价计费；任务切换建议新开会话。');
+      if (prev?.model && !CdxModelPair.same(prev, state.modelChoice)) warnCacheBreak('已换模型：缓存前缀会全部失效，下一轮输入按全价计费；任务切换建议新开会话。');
     },
   });
   state.ddEffort = createDropdown($('#dd-effort'), {
@@ -583,13 +594,58 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   let current = value;
   let index = -1;
   let open = false;
+  // 分组模式：一级是 provider，只展开/收起；叶子才是完整模型对。
+  let groups = null;
+  const expandedProviders = new Set();
 
   const currentOption = () => opts.find((o) => o.value === current) || opts[0] || null;
+
+  function rows() {
+    if (!groups) return opts.map((opt) => ({ kind: 'leaf', opt }));
+    const out = [];
+    for (const g of groups) {
+      out.push({ kind: 'group', group: g });
+      if (expandedProviders.has(g.value)) {
+        for (const opt of g.options) out.push({ kind: 'leaf', opt });
+      }
+    }
+    return out;
+  }
+
+  function leafHtml(o, i) {
+    const disabled = !!o.disabled;
+    return `
+          <button type="button" class="dd-item dd-leaf${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}${disabled ? ' disabled' : ''}"
+                  role="option" aria-selected="${o.value === current}"${disabled ? ' disabled' : ''} data-i="${i}">
+            <span class="dd-item-ico" aria-hidden="true">${o.icon || ''}</span>
+            <span class="dd-main">
+              <span class="dd-item-label">${esc(o.menuLabel || o.label)}</span>
+              ${o.desc ? `<span class="dd-item-desc">${esc(o.desc)}</span>` : ''}
+            </span>
+            <span class="dd-check" aria-hidden="true">✓</span>
+          </button>`;
+  }
+
+  function groupHtml(g, i) {
+    const expanded = expandedProviders.has(g.value);
+    const hasCurrent = g.options.some((o) => o.value === current);
+    return `
+          <button type="button" class="dd-item dd-group${hasCurrent ? ' cur' : ''}" data-i="${i}"
+                  aria-expanded="${expanded}"${g.options.length ? '' : ' disabled'}>
+            <span class="dd-main">
+              <span class="dd-item-label">${esc(g.label)}</span>
+              ${g.options.length ? '' : '<span class="dd-item-desc">没有可用模型</span>'}
+            </span>
+            ${hasCurrent ? '<span class="dd-check" aria-hidden="true">✓</span>' : ''}
+            <span class="dd-chev" aria-hidden="true">›</span>
+          </button>`;
+  }
 
   function paint() {
     const opt = currentOption();
     host.classList.toggle('danger', !!opt?.danger);
-    labelEl.textContent = opt ? opt.label : (host.dataset.placeholder || '');
+    const providerTag = groups && opt ? `${opt.providerDisplay || opt.providerLabel || opt.provider || 'provider 未确认'} · ` : '';
+    labelEl.textContent = opt ? providerTag + opt.label : (host.dataset.placeholder || '');
     labelEl.classList.toggle('placeholder', !opt);
     if (iconFor) {
       const ico = $('.dd-ico', host);
@@ -604,29 +660,47 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     trigger.setAttribute('aria-label', opt
       ? `${name ? `${name}：` : ''}${opt.menuLabel || opt.label}`
       : (name || host.dataset.placeholder || ''));
-    menu.innerHTML = `<div class="dd-list">${opts.length
-      ? opts.map((o, i) => `
-          <button type="button" class="dd-item${o.value === current ? ' sel' : ''}${o.danger ? ' danger' : ''}"
-                  role="option" aria-selected="${o.value === current}" data-i="${i}">
-            <span class="dd-item-ico" aria-hidden="true">${o.icon || ''}</span>
-            <span class="dd-main">
-              <span class="dd-item-label">${esc(o.menuLabel || o.label)}</span>
-              ${o.desc ? `<span class="dd-item-desc">${esc(o.desc)}</span>` : ''}
-            </span>
-            <span class="dd-check" aria-hidden="true">✓</span>
-          </button>`).join('')
+    const list = rows();
+    menu.innerHTML = `<div class="dd-list">${list.length
+      ? list.map((row, i) => (row.kind === 'group' ? groupHtml(row.group, i) : leafHtml(row.opt, i))).join('')
       : '<div class="dd-empty">没有可选项</div>'}</div>`;
   }
 
   function setOptions(next, preferred) {
+    groups = null;
+    expandedProviders.clear();
     opts = Array.isArray(next) ? next.slice() : [];
     if (preferred !== undefined) current = preferred;
     if (!opts.some((o) => o.value === current)) current = opts[0]?.value || '';
     paint();
   }
 
+  function setGroups(next, preferred) {
+    if (!Array.isArray(next)) { setOptions([], preferred); return; }
+    groups = next.map((g) => ({ ...g, options: (g.options || []).slice() }));
+    opts = groups.flatMap((g) => g.options);
+    if (preferred !== undefined) current = preferred;
+    if (!opts.some((o) => o.value === current)) current = opts[0]?.value || '';
+    const cur = opts.find((o) => o.value === current);
+    if (cur) {
+      const g = groups.find((gr) => gr.options.some((o) => o.value === cur.value));
+      if (g) expandedProviders.add(g.value);
+    }
+    for (const p of [...expandedProviders]) {
+      if (!groups.some((g) => g.value === p)) expandedProviders.delete(p);
+    }
+    paint();
+  }
+
   function setValue(next) {
     current = next;
+    if (groups) {
+      const cur = opts.find((o) => o.value === current);
+      if (cur) {
+        const g = groups.find((gr) => gr.options.some((o) => o.value === cur.value));
+        if (g) expandedProviders.add(g.value);
+      }
+    }
     paint();
   }
 
@@ -638,13 +712,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   function openMenu() {
     if (!opts.length || trigger.disabled) return;
     open = true;
-    // 设置面板里的下拉在独立的滚动区内，按滚动区顶部算可用高度，
-    // 否则会按视口高度算出一个被裁掉一截的长菜单。
-    const boundary = host.closest('.settings-scroll');
-    const boundaryTop = boundary ? boundary.getBoundingClientRect().top : 0;
-    const space = trigger.getBoundingClientRect().top - boundaryTop - 24;
-    const list = $('.dd-list', menu);
-    if (list) list.style.maxHeight = `${Math.max(96, Math.min(space, 420))}px`;
+    fitMenu();
     menu.hidden = false;
     menu.style.transform = '';
     // 右对齐的下拉在窄屏会顶出左边（模型菜单 330 宽，触发器靠右）；
@@ -657,10 +725,20 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     if (shift) menu.style.transform = `translateX(${Math.round(shift)}px)`;
     host.classList.add('open');
     trigger.setAttribute('aria-expanded', 'true');
-    const at = opts.findIndex((o) => o.value === current);
+    const at = rows().findIndex((row) => row.kind === 'leaf' && row.opt.value === current);
     markActive(at < 0 ? 0 : at);
     const active = $('.dd-item.active', menu);
     if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  // 设置面板里的下拉在独立的滚动区内，按滚动区顶部算可用高度，
+  // 否则会按视口高度算出一个被裁掉一截的长菜单。
+  function fitMenu() {
+    const boundary = host.closest('.settings-scroll');
+    const boundaryTop = boundary ? boundary.getBoundingClientRect().top : 0;
+    const space = trigger.getBoundingClientRect().top - boundaryTop - 24;
+    const list = $('.dd-list', menu);
+    if (list) list.style.maxHeight = `${Math.max(96, Math.min(space, 420))}px`;
   }
 
   function close() {
@@ -674,8 +752,20 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
   }
 
   function choose(i) {
-    const opt = opts[i];
-    if (!opt) return;
+    const row = rows()[i];
+    if (!row) return;
+    if (row.kind === 'group') {
+      // 一级只改变展开的 provider，不提交选择。
+      if (!row.group.options.length) return;
+      const p = row.group.value;
+      if (expandedProviders.has(p)) expandedProviders.delete(p); else expandedProviders.add(p);
+      paint();
+      if (open) fitMenu();
+      markActive(Math.min(i, rows().length - 1));
+      return;
+    }
+    const opt = row.opt;
+    if (opt?.disabled) return;
     close();
     trigger.focus();
     if (opt.value === current) return;
@@ -689,6 +779,9 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
     if (open) close(); else openMenu();
   });
   menu.addEventListener('click', (e) => {
+    // 菜单内点击会重渲染行列表，原 target 脱离 DOM 后会被 document 的
+    // 外部点击判定误当成「点在菜单外」而收起菜单；这里阻断冒泡。
+    e.stopPropagation();
     const item = e.target.closest('.dd-item');
     if (item) choose(Number(item.dataset.i));
   });
@@ -707,7 +800,7 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
       trigger.focus();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      markActive(Math.min(index + 1, opts.length - 1));
+      markActive(Math.min(index + 1, rows().length - 1));
       $('.dd-item.active', menu)?.scrollIntoView({ block: 'nearest' });
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
@@ -732,30 +825,92 @@ function createDropdown(host, { title = '', options = [], value = '', icon = '',
 
   setOptions(options, value);
   return {
-    setOptions, setValue, setDisabled, close,
+    setOptions, setGroups, setValue, setDisabled, close,
     get value() { return current; },
     get label() { return currentOption()?.label || ''; },
     get options() { return opts.slice(); },
   };
 }
 
-function buildModelSelect(j) {
-  const models = [...(j.models || [])];
-  const saved = LS.get('model', '');
-  const preferred = saved && models.some((m) => m.value === saved)
-    ? saved
-    : (j.defaultModel || models.find((m) => m.isDefault)?.value || models[0]?.value || '');
-  const options = models.map((m) => ({ value: m.value, label: m.label, desc: m.description }));
-  if (!options.length) options.push({ value: '', label: '跟随 config.toml' });
-  if (preferred && !options.some((o) => o.value === preferred)) {
-    options.unshift({ value: preferred, label: preferred, desc: j.provider ? `provider：${j.provider}` : '' });
+/* 目录 = bootstrap 的模型表 + 线程带回的临时项；按完整三元组去重。 */
+function modelCatalog() {
+  const models = state.models.slice();
+  const extra = state.sessionModel;
+  if (extra && !models.some((m) => CdxModelPair.same(m, extra))) models.push(extra);
+  return models;
+}
+
+function sourceLabelOf(source) {
+  const hit = state.models.find((m) => (m.source || '') === (source || '') && m.sourceLabel);
+  return hit?.sourceLabel || '';
+}
+
+/* state.modelChoice 是唯一的当前选择；LS 的 modelSelection 保存同一三元组。 */
+function setModelChoice(choice) {
+  const models = modelCatalog();
+  const picked = choice?.model ? CdxModelPair.pairOf(choice) : null;
+  if (picked && !models.some((m) => CdxModelPair.same(m, picked))) {
+    models.push({
+      source: picked.source,
+      sourceLabel: sourceLabelOf(picked.source),
+      provider: picked.provider,
+      providerLabel: picked.provider || 'provider 未确认',
+      value: picked.model,
+      label: picked.model,
+      description: picked.provider ? `provider：${picked.provider}` : 'provider 未确认',
+    });
   }
-  state.ddModel.setOptions(options, preferred || options[0].value);
-  state.model = state.ddModel.value;
+  if (!models.length) {
+    state.modelChoice = null;
+    state.ddModel.setOptions([{ value: '', label: '跟随 config.toml' }], '');
+    return;
+  }
+  if (picked) {
+    state.modelChoice = picked;
+  } else {
+    const first = models[0];
+    state.modelChoice = CdxModelPair.pairOf({
+      source: first.source || '',
+      provider: first.provider || '',
+      model: first.value ?? first.model,
+    });
+  }
+  LS.set('modelSelection', state.modelChoice);
+  state.ddModel.setGroups(CdxModelPair.group(models, state.modelChoice), CdxModelPair.key(state.modelChoice));
+}
+
+function buildModelSelect(j) {
+  const fallback = {
+    source: j?.defaultSource || '',
+    provider: j?.provider || '',
+    model: j?.defaultModel || '',
+  };
+  const choice = CdxModelPair.migrate(
+    LS.get('modelSelection', null), LS.get('model', ''), modelCatalog(), fallback,
+  );
+  setModelChoice(choice);
 }
 
 function currentModel() {
-  return state.models.find((m) => m.value === state.ddModel.value) || null;
+  return modelCatalog().find((m) => CdxModelPair.same(m, state.modelChoice)) || null;
+}
+
+/* provider 展示名：来源间同名 provider 用来源名消歧，返回「provider · source」；
+   不重名时保持「显示名（provider ID）」的旧文案。 */
+function providerDisplayName(provider, source = '') {
+  const models = modelCatalog();
+  const displayOf = (m) => m.providerLabel || m.provider || 'provider 未确认';
+  const hit = models.find((m) => (m.provider || '') === provider && (m.source || '') === (source || ''))
+    || models.find((m) => (m.provider || '') === provider);
+  const label = hit ? displayOf(hit) : (provider || 'provider 未确认');
+  const groups = new Set();
+  for (const m of models) {
+    if (displayOf(m) === label) groups.add(JSON.stringify([m.source || '', m.provider || '']));
+  }
+  if (groups.size > 1 && source) {
+    return `${label} · ${hit?.sourceLabel || source}`;
+  }
+  return label !== provider ? `${label}（${provider}）` : label;
 }
 
 const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '极高', max: '最大', ultra: '超强' };
@@ -1981,12 +2136,35 @@ function applyResumeSettings(res, thread) {
   } else if (res?.cwd) {
     setCwd(res.cwd);
   }
+  // 加载线程时服务端返回的 provider 才是线程已确认的状态；加载不算显式选择。
+  state.threadProvider = typeof res?.modelProvider === 'string' ? res.modelProvider : '';
+  state.threadSource = '';
+  state.modelExplicit = false;
   if (res?.model) {
-    const options = state.ddModel.options;
-    if (!options.some((o) => o.value === res.model)) {
-      options.unshift({ value: res.model, label: res.model, desc: '来自该会话' });
+    // 线程返回的 (provider, model) 是实际状态；缺 provider 时只标未确认，不从模型名推断。
+    const provider = typeof res.modelProvider === 'string' ? res.modelProvider : '';
+    // 来源只有从目录里唯一命中时才可确认；跨来源同名则保持未确认。
+    const hits = (state.models || []).filter(
+      (m) => (m.provider || '') === provider && (m.value ?? m.model) === res.model,
+    );
+    const source = hits.length === 1 ? (hits[0].source || '') : '';
+    state.sessionModel = {
+      source,
+      sourceLabel: sourceLabelOf(source),
+      provider,
+      providerLabel: provider || 'provider 未确认',
+      value: res.model,
+      label: res.model,
+      description: provider ? '来自该会话' : '来自该会话 · provider 未确认',
+    };
+    setModelChoice({ source, provider, model: res.model });
+    state.threadSource = source;
+  } else {
+    // 空线程走 thread/read 兜底时没有模型信息：临时项属于上一个线程，清掉不残留。
+    state.sessionModel = null;
+    if (state.modelChoice && !state.models.some((m) => CdxModelPair.same(m, state.modelChoice))) {
+      buildModelSelect(state.boot || {});
     }
-    state.ddModel.setOptions(options, res.model);
   }
   const sandbox = typeof res?.sandbox === 'string' ? res.sandbox : res?.sandbox?.type;
   // Show the thread's own policy; switching modes persists on explicit pick.
@@ -2226,6 +2404,10 @@ let resumeSeq = 0;
 let resumeAbort = null;
 
 async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
+  if (switchConfirmActive) {
+    toast('正在确认切换 provider，请先完成确认');
+    return;
+  }
   const seq = ++resumeSeq;
   if (resumeAbort) resumeAbort.abort();
   const abort = new AbortController();
@@ -2243,7 +2425,7 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
       if (err?.name === 'AbortError' || seq !== resumeSeq) return;
       // Empty threads have no rollout yet; metadata-only read still works.
       const r = await rpc('thread/read', { threadId: id }, undefined, { signal: abort.signal });
-      res = { thread: r.thread || {}, model: r.thread?.model, approvalPolicy: null, sandbox: null };
+      res = { thread: r.thread || {}, model: r.thread?.model, modelProvider: r.thread?.modelProvider, approvalPolicy: null, sandbox: null };
     }
     if (seq !== resumeSeq) return;
     const thread = res.thread || {};
@@ -2339,6 +2521,10 @@ async function resumeThread(id, { silent = false, keepDraft = false } = {}) {
 }
 
 function newThread(clearStorage = true, { focus = true } = {}) {
+  if (switchConfirmActive) {
+    toast('正在确认切换 provider，请先完成确认');
+    return;
+  }
   resumeSeq++;
   hideErrorBanner();
   closeMsgSearch({ restoreFocus: false });
@@ -2353,6 +2539,14 @@ function newThread(clearStorage = true, { focus = true } = {}) {
   }
   state.threadId = null;
   state.turnId = null;
+  // 新对话不继承上一个线程的 provider 确认与临时模型对。
+  state.threadProvider = '';
+  state.threadSource = '';
+  state.modelExplicit = false;
+  state.sessionModel = null;
+  if (state.ddModel && state.modelChoice && !state.models.some((m) => CdxModelPair.same(m, state.modelChoice))) {
+    buildModelSelect(state.boot || {});
+  }
   loadArtifactTurns('', { paint: false });
   state.mergeSig = '';
   state.running = false;
@@ -9043,13 +9237,26 @@ async function handleSlash(text) {
       toast(`当前模型：${state.ddModel.label || '(跟随 config)'}`);
       return true;
     }
-    const m = state.models.find((x) => x.value === arg || x.label.toLowerCase().includes(arg.toLowerCase()));
-    if (!m) { toast(`没找到模型：${arg}`); return true; }
-    state.ddModel.setValue(m.value);
-    LS.set('model', m.value);
+    const seen = new Set();
+    const hits = CdxModelPair.matches(arg, modelCatalog()).filter((m) => {
+      const k = CdxModelPair.key(m);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    if (!hits.length) { toast(`没找到模型：${arg}`); return true; }
+    if (hits.length > 1) {
+      const list = hits.map((m) => `${providerDisplayName(m.provider || '', m.source || '')} · ${m.label || m.value}`).join('、');
+      toast(`命中多个模型：${list}。用 /model <provider> <名称> 指定；选择未改变`);
+      return true;
+    }
+    const m = hits[0];
+    const choice = { source: m.source || '', provider: m.provider || '', model: m.value ?? m.model };
+    setModelChoice(choice);
+    state.modelExplicit = true;
     buildEffortOptions();
     warnCacheBreak('已换模型：缓存前缀会全部失效，下一轮输入按全价计费；任务切换建议新开会话。');
-    toast(`下一条消息使用 ${m.label}`);
+    toast(`下一条消息使用 ${providerDisplayName(choice.provider, choice.source)} · ${m.label || m.value}`);
     return true;
   }
   if (cmd === '/status') {
@@ -9072,6 +9279,10 @@ async function handleSlash(text) {
 }
 
 async function send() {
+  if (switchConfirmActive) {
+    toast('正在确认切换 provider，请先完成确认');
+    return;
+  }
   if (convoView.mode !== 'chat') setConvoView('chat');
   closeFilePop(); closeSkillPop();
   const inputEl = $('#input');
@@ -9120,7 +9331,69 @@ async function send() {
   await startTurn({ text, images, skills });
 }
 
+/* 发送前的唯一决定：新线程带 provider 创建；同来源同 provider 直接下一轮；
+   已有线程的显式来源或 provider 变化先恢复（有历史时先确认）。 */
+function sendDecision() {
+  const choice = CdxModelPair.pairOf(state.modelChoice) || { source: '', provider: '', model: '' };
+  const { source, provider, model } = choice;
+  const selection = provider && model ? { source, provider, model } : undefined;
+  const threadId = state.threadId;
+  if (!threadId) return { kind: 'start', threadId, source, provider, model, selection };
+  if (provider && state.modelExplicit
+      && (source !== (state.threadSource || '') || provider !== (state.threadProvider || ''))) {
+    const hasHistory = (state.historyTurns || []).length > 0 || state.items.size > 0;
+    return { kind: 'resume', threadId, source, provider, model, selection, confirm: hasHistory };
+  }
+  return { kind: 'turn', threadId, source, provider, model, selection };
+}
+
+// 切换确认弹窗打开期间的全局闩：挡住并发发送/新对话/切换会话，避免确认窗口里
+// 线程或选择被改掉后仍按旧决定发送。
+let switchConfirmActive = false;
+
+/* 取消切换时把草稿放回输入框，不吞掉用户已输入的内容。 */
+function restoreDraft(msg) {
+  const input = $('#input');
+  if (msg.text && input && !input.value) {
+    input.value = msg.text;
+    autosize();
+    LS.set('draft:' + threadKey(), msg.text);
+  }
+  if (msg.images?.length) {
+    state.images = msg.images.concat(state.images).slice(0, 6);
+    paintAttachments();
+  }
+  updateSendEnabled();
+}
+
 async function startTurn(msg) {
+  if (switchConfirmActive) {
+    restoreDraft(msg);
+    return;
+  }
+  const decision = sendDecision();
+  if (decision.kind === 'resume' && decision.confirm) {
+    switchConfirmActive = true;
+    let ok = false;
+    try {
+      ok = await appConfirm({
+        title: '切换 provider',
+        text: `当前会话上下文将发送给 ${providerDisplayName(decision.provider, decision.source)}，不能只发送新消息。`,
+        okText: '确认切换',
+      });
+    } finally {
+      switchConfirmActive = false;
+    }
+    // 确认期间线程或选择若已变化，旧决定作废：不发任何 RPC，草稿回填。
+    const unchanged = state.threadId === decision.threadId
+      && CdxModelPair.same(state.modelChoice, {
+        source: decision.source, provider: decision.provider, model: decision.model,
+      });
+    if (!ok || !unchanged) {
+      restoreDraft(msg);
+      return;
+    }
+  }
   state.running = true;
   state.turnStartedAt = Date.now();
   scheduleActivityLayout();
@@ -9135,7 +9408,8 @@ async function startTurn(msg) {
   updateStatus();
   const perm = permissionPreset(state.ddPerm.value);
   const settings = {
-    model: state.ddModel.value || undefined,
+    model: state.modelChoice?.model || undefined,
+    modelProvider: decision.provider || undefined,
     approvalPolicy: perm.approval,
     sandbox: perm.sandbox,
     sandboxPolicy: sandboxPolicy(perm.value),
@@ -9147,12 +9421,16 @@ async function startTurn(msg) {
       const res = await rpc('thread/start', {
         cwd: settings.cwd,
         model: settings.model,
+        modelProvider: settings.modelProvider,
         approvalPolicy: settings.approvalPolicy,
         sandbox: settings.sandbox,
-      });
+      }, undefined, decision.selection ? { modelSelection: decision.selection } : {});
       const thread = res.thread || {};
       state.threadId = thread.id || null;
       if (!state.threadId) throw new Error('thread/start 没有返回会话 ID');
+      // 新线程完成时记录 thread/start 的 provider/source，之后的同来源同 provider 发送不再恢复。
+      state.threadProvider = (typeof res.modelProvider === 'string' && res.modelProvider) || settings.modelProvider || '';
+      state.threadSource = state.threadProvider === (decision.provider || '') ? (decision.source || '') : '';
       loadArtifactTurns(state.threadId);
       state.title = thread.name || titleFromQuestion(msg.text) || '新对话';
       const now = Date.now();
@@ -9178,6 +9456,19 @@ async function startTurn(msg) {
       paintHeader();
       schedulePaintWorkspaces();
       api('/api/threads/rename', { threadId: state.threadId, name: state.title }).catch(() => {});
+    } else if (decision.kind === 'resume') {
+      // 显式切换：resume body 只含 threadId/model/modelProvider；内核核对目标 provider
+      // 已返回，这里再核对一次，失败绝不发 turn，也不动用户选择。
+      const res = await rpc('thread/resume', {
+        threadId: decision.threadId,
+        model: decision.model,
+        modelProvider: decision.provider,
+      }, undefined, decision.selection ? { modelSelection: decision.selection } : {});
+      if ((res?.modelProvider || '') !== decision.provider) {
+        throw new Error(`thread/resume 未确认 provider ${decision.provider}，本轮不发送`);
+      }
+      state.threadProvider = decision.provider;
+      state.threadSource = decision.source || '';
     }
     const turnParams = {
       threadId: state.threadId,
@@ -9192,19 +9483,10 @@ async function startTurn(msg) {
     pendingArtifactBaseline = baseline && state.threadId
       ? { threadId: state.threadId, baseline }
       : null;
-    let res;
-    try {
-      res = await rpc('turn/start', turnParams);
-    } catch (err) {
-      // 服务端重启后内存里的 thread 没了，先 resume 再重试一次。
-      if (state.threadId && /thread not found/i.test(String(err.message || ''))) {
-        await rpc('thread/resume', { threadId: state.threadId });
-        res = await rpc('turn/start', turnParams);
-      } else {
-        throw err;
-      }
-    }
-    state.turnId = res?.turn?.id || state.turnId;
+    // thread not found 的重试由内核按顶层 modelSelection 恢复并核对 provider。
+    const turnRes = await rpc('turn/start', turnParams, undefined,
+      decision.selection ? { modelSelection: decision.selection } : {});
+    state.turnId = turnRes?.turn?.id || state.turnId;
     hideErrorBanner('send');
     loadThreads({ reset: true }).catch(() => {});
   } catch (err) {
@@ -9220,14 +9502,7 @@ async function startTurn(msg) {
     }
     if (state.turnUsage?.active) finishTurnUsage();
     updateStatus();
-    if (msg.text && !$('#input').value) {
-      $('#input').value = msg.text;
-      autosize();
-    }
-    if (msg.images?.length) {
-      state.images = msg.images.concat(state.images).slice(0, 6);
-      paintAttachments();
-    }
+    restoreDraft(msg);
     reportOperationError(err, () => {
       if (msg.text && $('#input').value === msg.text) {
         $('#input').value = '';
@@ -9242,7 +9517,7 @@ async function startTurn(msg) {
 }
 
 function maybeSendQueued() {
-  if (state.running) return;
+  if (state.running || switchConfirmActive) return;
   if (!state.queue.length) return;
   const next = state.queue.shift();
   paintQueue();

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +14,13 @@ import (
 const (
 	MaxHighlightChars = 400000
 	MaxHighlightLines = 15000
+)
+
+var (
+	// ErrUnsavedFileChanges prevents a destructive file/tab transition.
+	ErrUnsavedFileChanges = errors.New("file has unsaved changes")
+	// ErrFileNotEditable rejects edits for a degraded or non-text view.
+	ErrFileNotEditable = errors.New("file view is not editable")
 )
 
 // Tab IDs and kinds for the right panel.
@@ -65,13 +73,19 @@ type ChangesState struct {
 
 // FileViewState is the file preview tab body.
 type FileViewState struct {
-	Path     string
-	Text     string
-	Size     int64
-	Mode     string // "preview" | "source"
-	Degraded bool
-	Error    string
-	Loading  bool
+	Path      string
+	Text      string
+	Size      int64
+	Mode      string // "preview" | "source"
+	Revision  string
+	Editable  bool
+	Dirty     bool
+	Saving    bool
+	SaveError string
+	Conflict  bool
+	Degraded  bool
+	Error     string
+	Loading   bool
 }
 
 // DiffState is the diff preview body.
@@ -391,13 +405,28 @@ func (s *State) CheckoutBranch(ctx context.Context, branch string) error {
 
 // OpenFileTab opens the file preview tab for path and loads it.
 func (s *State) OpenFileTab(ctx context.Context, path string) error {
+	if s.Panel.View.Dirty {
+		return ErrUnsavedFileChanges
+	}
 	s.Panel.OpenFile(path)
 	return s.LoadFileView(ctx, path)
+}
+
+// ClosePanelTab refuses to destroy the active file tab while its editor has a
+// draft. Callers should offer Save or an explicit Discard first.
+func (s *State) ClosePanelTab(id string) bool {
+	if s.Panel.View.Dirty && id == TabKindView+":"+s.Panel.View.Path {
+		return false
+	}
+	return s.Panel.CloseTab(id)
 }
 
 // LoadFileView fetches the text preview. Files over 400KB or 15000 lines are
 // marked Degraded so the UI can render plain text / offer source mode.
 func (s *State) LoadFileView(ctx context.Context, path string) error {
+	if s.Panel.View.Dirty {
+		return ErrUnsavedFileChanges
+	}
 	mode := firstNonEmpty(s.Panel.View.Mode, "preview")
 	if s.Panel.View.Path != path {
 		mode = "preview"
@@ -410,17 +439,93 @@ func (s *State) LoadFileView(ctx context.Context, path string) error {
 		return err
 	}
 	view := FileViewState{
-		Path:    path,
-		Text:    res.Text,
-		Size:    res.Size,
-		Mode:    mode,
-		Loading: false,
+		Path:     path,
+		Text:     res.Text,
+		Size:     res.Size,
+		Mode:     mode,
+		Revision: res.Revision,
+		Editable: res.Editable,
+		Loading:  false,
 	}
-	if res.Size > MaxHighlightChars || strings.Count(res.Text, "\n")+1 > MaxHighlightLines {
+	if fileViewDegraded(res.Text, res.Size) {
 		view.Degraded = true
+		view.Editable = false
 	}
 	s.Panel.View = view
 	return nil
+}
+
+// SetFileViewDraft records whether the editor differs from the loaded/saved
+// baseline. The editor itself remains UI-owned; Text stays the disk baseline so
+// Markdown preview never renders an unsaved buffer as if it were on disk.
+func (s *State) SetFileViewDraft(text string) {
+	v := &s.Panel.View
+	if !v.Editable || v.Degraded {
+		return
+	}
+	v.Dirty = text != v.Text
+	if !v.Dirty {
+		v.SaveError = ""
+		v.Conflict = false
+	}
+}
+
+// SaveFileView writes the editor's complete text after the loaded revision is
+// accepted by the daemon. It never clears dirty on failure.
+func (s *State) SaveFileView(ctx context.Context, text string) error {
+	v := &s.Panel.View
+	if !v.Editable || v.Degraded {
+		return ErrFileNotEditable
+	}
+	if v.Saving {
+		return nil
+	}
+	v.Dirty = text != v.Text
+	if !v.Dirty {
+		v.SaveError = ""
+		v.Conflict = false
+		return nil
+	}
+	v.Saving = true
+	v.SaveError = ""
+	v.Conflict = false
+	res, err := s.Backend.SaveFile(ctx, s.CurrentCwd(), v.Path, text, v.Revision)
+	v.Saving = false
+	if err != nil {
+		v.SaveError = err.Error()
+		v.Conflict = fileErrorCode(err) == "file_conflict"
+		return err
+	}
+	v.Text = res.Text
+	v.Size = res.Size
+	v.Revision = res.Revision
+	v.Editable = res.Editable
+	v.Dirty = false
+	v.SaveError = ""
+	v.Conflict = false
+	v.Degraded = fileViewDegraded(res.Text, res.Size)
+	if v.Degraded {
+		v.Editable = false
+	}
+	return nil
+}
+
+// DiscardFileViewChanges drops the editor draft without changing the last
+// loaded/saved baseline. Callers reset the editor text to View.Text.
+func (s *State) DiscardFileViewChanges() {
+	s.Panel.View.Dirty = false
+	s.Panel.View.SaveError = ""
+	s.Panel.View.Conflict = false
+}
+
+// ReloadFileView is the explicit destructive action behind “放弃并重新载入”.
+func (s *State) ReloadFileView(ctx context.Context) error {
+	path := s.Panel.View.Path
+	if path == "" {
+		return nil
+	}
+	s.DiscardFileViewChanges()
+	return s.LoadFileView(ctx, path)
 }
 
 // SetFileViewMode switches the file preview between markdown preview and source.
@@ -428,7 +533,22 @@ func (s *State) SetFileViewMode(mode string) {
 	if mode != "source" {
 		mode = "preview"
 	}
+	if mode == "preview" && s.Panel.View.Dirty {
+		return
+	}
 	s.Panel.View.Mode = mode
+}
+
+func fileViewDegraded(text string, size int64) bool {
+	return size > MaxHighlightChars || strings.Count(text, "\n")+1 > MaxHighlightLines
+}
+
+func fileErrorCode(err error) string {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		return coded.ErrorCode()
+	}
+	return ""
 }
 
 // OpenDiffTab opens the diff tab for path (side: worktree|staged).

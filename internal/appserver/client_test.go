@@ -2,6 +2,8 @@ package appserver
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -172,5 +174,20 @@ func TestClientDiagnosticsReadOnly(t *testing.T) {
 	feedEvent(c, "thread/started", `{"thread":{"id":"t1","cwd":"/w"}}`)
 	if c.TrackedThreads() != 1 {
 		t.Fatalf("tracked after thread/started = %d", c.TrackedThreads())
+	}
+}
+
+func TestCodexHomeForModelConfigDiscovery(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("user home: %v", err)
+	}
+	t.Setenv("CODEX_HOME", "")
+	if got, want := CodexHome(), filepath.Join(home, ".codex"); got != want {
+		t.Fatalf("CodexHome() = %q, want %q", got, want)
+	}
+	t.Setenv("CODEX_HOME", "  /tmp/custom-codex-home  ")
+	if got := CodexHome(); got != "/tmp/custom-codex-home" {
+		t.Fatalf("CodexHome() with CODEX_HOME = %q, want trimmed custom home", got)
 	}
 }

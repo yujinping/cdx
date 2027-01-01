@@ -20,6 +20,7 @@ type UsageChoice struct {
 	MenuLabel string
 	Tip       string
 	Tone      string // "" | "warn" | "bad"
+	Pct       float64 // 上下文占比，仅 "ctx" 有值（0–100），供 UI 画环形进度
 }
 
 // CostSummary is the cost panel: this turn, session total, and what cache
@@ -208,6 +209,7 @@ func UsageChoices(tokens int64, hit *cacheHit, ctx *ctxStat) []UsageChoice {
 			MenuLabel: "上下文 " + label,
 			Tip:       fmt.Sprintf("本轮输入 %s / %s tokens（不含生成输出）", FmtTokens(ctx.Used), FmtTokens(ctx.Win)),
 			Tone:      tone,
+			Pct:       pct,
 		})
 	} else {
 		choices = append(choices, UsageChoice{Value: "ctx", Available: false, Label: "上下文 —", MenuLabel: "上下文 —"})

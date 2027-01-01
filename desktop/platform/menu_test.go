@@ -167,3 +167,29 @@ func TestInstallMenuInstallsAndToleratesUnsupported(t *testing.T) {
 		t.Fatalf("nil host: %v", err)
 	}
 }
+
+func TestInstallMenuLocalizesOnlyAfterSuccessfulInstall(t *testing.T) {
+	tests := []struct {
+		name       string
+		host       MenuHost
+		wantErr    bool
+		wantCalled bool
+	}{
+		{name: "installed", host: &fakeMenuHost{}, wantCalled: true},
+		{name: "nil host", host: nil},
+		{name: "unsupported", host: &fakeMenuHost{err: fmt.Errorf("%w: menu bar", vapp.ErrUnsupported)}},
+		{name: "install error", host: &fakeMenuHost{err: errors.New("boom")}, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called := 0
+			err := installMenu(tc.host, Actions{}, func() { called++ })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("installMenu error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if got := called == 1; got != tc.wantCalled {
+				t.Fatalf("localizer called = %d, want called %v", called, tc.wantCalled)
+			}
+		})
+	}
+}

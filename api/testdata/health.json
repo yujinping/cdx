@@ -1,5 +1,8 @@
 {
   "appServer": "down",
+  "capabilities": [
+    "file.save"
+  ],
   "ok": true,
   "pending": 0,
   "uptimeSec": 0,

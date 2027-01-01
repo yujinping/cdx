@@ -1,0 +1,20 @@
+{
+  "code": 0,
+  "data": {
+    "models": [
+      {
+        "id": "fixture-model",
+        "name": "Fixture Model",
+        "description": "Synthetic catalog entry",
+        "maxInputTokens": 131072,
+        "maxOutputTokens": 8192,
+        "supportsReasoning": true,
+        "supportsToolCall": true
+      },
+      {
+        "id": "disabled-model",
+        "disabled": true
+      }
+    ]
+  }
+}

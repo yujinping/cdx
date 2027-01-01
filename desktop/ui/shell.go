@@ -13,6 +13,9 @@ import (
 // the whole window from the model, and nothing declared here is kept past the
 // frame.
 func (m *Model) page() {
+	// A NativeView is declared by each paint: clear last frame's declaration
+	// so leaving a Markdown preview hides it immediately.
+	m.md.declared = 0
 	if w := vui.PageBounds().Width; w > 0 {
 		m.pageW = w
 	}
@@ -243,7 +246,7 @@ func (m *Model) fileTabButton(tab app.Tab) {
 		tabUnderline(line)
 	})
 	if col.Clicked() {
-		m.mainTab = tab.ID
+		m.requestMainTab(&tab)
 	}
 	if col.Shortcut(0, "mouse_middle") {
 		vui.After(func() { m.closeMainTab(tab.ID) })
@@ -276,6 +279,14 @@ func (m *Model) turnCountText() string {
 // neighbour (the next tab first, else the previous, else back to the
 // conversation), the rule convoTabAfterClose uses in public/convo-tabs.js.
 func (m *Model) closeMainTab(id string) {
+	if id == app.TabKindView+":"+m.S.Panel.View.Path && m.sourceBufferDirty() {
+		m.askFilePrompt(filePromptClose, "", id, "")
+		return
+	}
+	m.closeMainTabNow(id)
+}
+
+func (m *Model) closeMainTabNow(id string) {
 	index := -1
 	for i := range m.S.Panel.Tabs {
 		if m.S.Panel.Tabs[i].ID == id {

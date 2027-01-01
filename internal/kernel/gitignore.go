@@ -46,8 +46,10 @@ func gitIgnoredPaths(dir string, paths []string) map[string]bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "check-ignore", "--stdin")
-	cmd.Stdin = strings.NewReader(strings.Join(paths, "\n") + "\n")
+	// -z keeps git from quoting unusual path bytes (non-ASCII, spaces), so the
+	// paths it prints are the entry paths themselves.
+	cmd := exec.CommandContext(ctx, "git", "-C", dir, "check-ignore", "--stdin", "-z")
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
 	out, err := cmd.Output()
 	if err != nil {
 		// Exit 1 means nothing matched; 128 means "not a git repository" or a
@@ -55,9 +57,9 @@ func gitIgnoredPaths(dir string, paths []string) map[string]bool {
 		return nil
 	}
 	set := make(map[string]bool, 8)
-	for _, line := range strings.Split(string(out), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			set[line] = true
+	for _, path := range strings.Split(string(out), "\x00") {
+		if path != "" {
+			set[path] = true
 		}
 	}
 	return set
