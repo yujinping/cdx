@@ -75,15 +75,16 @@ func paintPermissionMenuItem(parts vui.MenuItemParts) {
 	foreground := parts.Foreground
 	preset := permissionPresetValue(parts.Label)
 	icon := permissionPresetIcon(preset)
+	presetColor := permissionPresetColor(theme, preset)
 	iconY := labelY + (labelHeight-iconSize)/2
-	canvas.DrawIcon(icon, gfx.Rect{X: bounds.X + rowPadX, Y: iconY, Width: iconSize, Height: iconSize},
-		permissionPresetColor(theme, preset))
+	canvas.DrawIcon(icon, gfx.Rect{X: bounds.X + rowPadX, Y: iconY, Width: iconSize, Height: iconSize}, presetColor)
 
 	right := checkReserve
 	labelX := bounds.X + rowPadX + iconSize + iconGap
 	labelWidth := max(0, bounds.Width-(rowPadX+iconSize+iconGap)-right)
+	// 标题与图标同色：三档靠绿/暗黄/红区分。
 	canvas.Label(parts.Label, gfx.Rect{X: labelX, Y: labelY, Width: labelWidth, Height: labelHeight}, gfx.TextStyle{
-		Size: theme.Metrics.FontSizeM, Weight: gfx.WeightRegular, Color: foreground,
+		Size: theme.Metrics.FontSizeM, Weight: gfx.WeightRegular, Color: presetColor,
 	})
 
 	if parts.Checked {

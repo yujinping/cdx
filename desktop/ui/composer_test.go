@@ -481,7 +481,7 @@ func TestComposerFullAccessNeedsAckAndUsesDangerPicker(t *testing.T) {
 	if !ok {
 		t.Fatalf("找不到完全权限触发器: %v", labelValues(snap))
 	}
-	assertPaintedRGB(t, snap, triggerIconClip(hit), gfx.RGB24(0xc62828))
+	assertPaintedRGB(t, snap, triggerIconClip(hit), gfx.RGB24(0xdc2626)) // 菜单同款 danger 红（浅色主题）
 
 	clickHit(t, d, "完全权限")
 	if err := d.Paint(); err != nil {
@@ -1413,8 +1413,14 @@ func TestPermissionPresetIconsShareTheShieldAndDifferByColor(t *testing.T) {
 			t.Errorf("permissionPresetIcon(%q) must be the shared shield-with-check glyph", value)
 		}
 	}
-	light := gfx.Theme{Success: gfx.RGB24(0x16a34a), Warning: gfx.RGB24(0xd97706), Background: gfx.RGB24(0xffffff)}
-	dark := gfx.Theme{Success: gfx.RGB24(0x22c55e), Warning: gfx.RGB24(0xf59e0b), Background: gfx.RGB24(0x111111)}
+	light := gfx.Theme{
+		Success: gfx.RGB24(0x16a34a), Warning: gfx.RGB24(0xd97706), Danger: gfx.RGB24(0xe7000b),
+		Background: gfx.RGB24(0xffffff),
+	}
+	dark := gfx.Theme{
+		Success: gfx.RGB24(0x22c55e), Warning: gfx.RGB24(0xf59e0b), Danger: gfx.RGB24(0xff6467),
+		Background: gfx.RGB24(0x111111),
+	}
 	if got := permissionPresetColor(light, "read-only"); got != gfx.RGB24(0x15803d) {
 		t.Errorf("read-only light colour = %+v, want the darker green", got)
 	}
@@ -1427,11 +1433,11 @@ func TestPermissionPresetIconsShareTheShieldAndDifferByColor(t *testing.T) {
 	if got := permissionPresetColor(dark, "workspace-write"); got != gfx.RGB24(0xc08a2e) {
 		t.Errorf("workspace-write dark colour = %+v, want the darker amber", got)
 	}
-	if got := permissionPresetColor(light, "full-access"); got != gfx.RGB24(0xc62828) {
-		t.Errorf("full-access light colour = %+v, want the existing danger red", got)
+	if got := permissionPresetColor(light, "full-access"); got != light.Danger {
+		t.Errorf("full-access light colour = %+v, want the menu's destructive red %+v", got, light.Danger)
 	}
-	if got := permissionPresetColor(dark, "full-access"); got != gfx.RGB24(0xff9e9e) {
-		t.Errorf("full-access dark colour = %+v, want the existing danger red", got)
+	if got := permissionPresetColor(dark, "full-access"); got != dark.Danger {
+		t.Errorf("full-access dark colour = %+v, want the menu's destructive red %+v", got, dark.Danger)
 	}
 }
 

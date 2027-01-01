@@ -91,8 +91,8 @@ var composerThemeCases = []struct {
 	foreground gfx.Color
 	danger     gfx.Color
 }{
-	{"light", false, gfx.RGB24(0x71717a), gfx.RGB24(0xa1a1aa), gfx.RGB24(0x18181b), gfx.RGB24(0xc62828)},
-	{"dark", true, gfx.RGB24(0x9b9ba4), gfx.RGB24(0x6b6b75), gfx.RGB24(0xededef), gfx.RGB24(0xff9e9e)},
+	{"light", false, gfx.RGB24(0x71717a), gfx.RGB24(0xa1a1aa), gfx.RGB24(0x18181b), gfx.RGB24(0xdc2626)},
+	{"dark", true, gfx.RGB24(0x9b9ba4), gfx.RGB24(0x6b6b75), gfx.RGB24(0xededef), gfx.RGB24(0xf87171)},
 }
 
 func triangleInClip(p vapp.Primitive, clip gfx.Rect) bool {
@@ -423,7 +423,12 @@ func TestComposerPermissionTriggerIsIconOnly(t *testing.T) {
 			if normalizedShape(snap, clip) == "" {
 				t.Fatal("权限触发器没有图标")
 			}
-			assertPaintedRGB(t, snap, clip, theme.muted)
+			// 工作区内修改：暗一档的琥珀色，按明/暗主题取色。
+			amber := gfx.RGB24(0xb45309)
+			if theme.dark {
+				amber = gfx.RGB24(0xc08a2e)
+			}
+			assertPaintedRGB(t, snap, clip, amber)
 			b := hit.Bounds
 			if err := d.Move(b.X+b.Width/2, b.Y+b.Height/2); err != nil {
 				t.Fatal(err)
@@ -458,8 +463,9 @@ func TestComposerPermissionDangerIconFollowsTheme(t *testing.T) {
 	}
 }
 
-// 权限菜单三档各用不同的图标，完全权限行仍是危险色。
-func TestComposerPermissionMenuUsesDistinctIcons(t *testing.T) {
+// 权限菜单三档共用盾牌对勾图标，按档位着色：绿 / 暗黄 / 菜单同款危险红；
+// 完全权限行的红色文字仍与图标同色。
+func TestComposerPermissionMenuSharesShieldWithPresetColors(t *testing.T) {
 	for _, theme := range composerThemeCases {
 		t.Run(theme.name, func(t *testing.T) {
 			m, _ := newTestModel(t)
@@ -473,35 +479,39 @@ func TestComposerPermissionMenuUsesDistinctIcons(t *testing.T) {
 				t.Fatal(err)
 			}
 			snap := d.Snapshot()
-			labels := []string{"仅可查看", "工作区内修改", "完全权限"}
+			green := gfx.RGB24(0x15803d)
+			amber := gfx.RGB24(0xb45309)
+			if theme.dark {
+				green = gfx.RGB24(0x3f9a61)
+				amber = gfx.RGB24(0xc08a2e)
+			}
+			want := map[string]gfx.Color{"仅可查看": green, "工作区内修改": amber, "完全权限": theme.danger}
 			sigs := map[string]string{}
-			for _, label := range labels {
+			for label, color := range want {
 				h, ok := lastHitByLabel(snap, label)
 				if !ok {
 					t.Fatalf("权限菜单项 %q 缺失", label)
 				}
-				got := normalizedShape(snap, menuIconClip(h))
+				clip := menuIconClip(h)
+				got := normalizedShape(snap, clip)
 				if got == "" {
 					t.Fatalf("权限菜单项 %q 没有图标", label)
 				}
 				sigs[label] = got
+				assertPaintedRGB(t, snap, clip, color)
 			}
-			if sigs["仅可查看"] == sigs["工作区内修改"] ||
-				sigs["工作区内修改"] == sigs["完全权限"] ||
-				sigs["仅可查看"] == sigs["完全权限"] {
-				t.Fatal("权限菜单三档图标应互不相同")
+			if sigs["仅可查看"] != sigs["工作区内修改"] || sigs["工作区内修改"] != sigs["完全权限"] {
+				t.Fatal("权限菜单三档应共用同一个盾牌对勾图标")
 			}
-			// 完全权限行沿用 Web .dd-item.danger 的红色文字。
-			danger, ok := bottomLabel(snap, "完全权限")
-			if !ok {
-				t.Fatalf("找不到完全权限菜单项: %v", labelValues(snap))
-			}
-			normal, ok := bottomLabel(snap, "仅可查看")
-			if !ok {
-				t.Fatalf("找不到仅可查看菜单项: %v", labelValues(snap))
-			}
-			if sameRGB(danger.Color, normal.Color) {
-				t.Fatalf("完全权限菜单项应使用危险色, got %+v", danger.Color)
+			// 每一行菜单标题都跟自己的图标同色。
+			for label, color := range want {
+				text, ok := bottomLabel(snap, label)
+				if !ok {
+					t.Fatalf("找不到 %q 菜单项: %v", label, labelValues(snap))
+				}
+				if !sameRGB(text.Color, color) {
+					t.Fatalf("%q 菜单标题 = %+v, want the icon colour %+v", label, text.Color, color)
+				}
 			}
 		})
 	}
