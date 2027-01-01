@@ -115,3 +115,14 @@ func permissionPresetValue(label string) string {
 	}
 	return ""
 }
+
+// fullAccessConfirmRecipe paints the confirmation's main button as a filled
+// danger surface: the very red the 不限 preset uses (theme.Danger) with the
+// on-danger ink. Primary's hover / pressed / disabled dimming is kept and only
+// the hue swaps, so the warning colour carries from the picker into the dialog.
+func fullAccessConfirmRecipe(theme gfx.Theme, _ vui.ButtonVariant, state gfx.State) vui.ButtonLook {
+	look := components.ButtonRecipe(theme, vui.ButtonPrimary, state)
+	look.Background = theme.Danger.WithAlpha(look.Background.Alpha)
+	look.Foreground = theme.DangerForeground
+	return look
+}

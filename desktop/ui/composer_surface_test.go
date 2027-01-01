@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	vapp "github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -596,6 +597,54 @@ func TestComposerPermissionCurrentCheckUsesNeutralColor(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 完全权限确认弹窗的主按钮沿用「不限」那一档的红：底色就是档位红，
+// 文字用 DangerForeground，警告色从菜单一路带到确认动作。
+func TestComposerFullAccessConfirmButtonFillsWithPresetRed(t *testing.T) {
+	for _, theme := range composerThemeCases {
+		t.Run(theme.name, func(t *testing.T) {
+			m, _ := newTestModel(t)
+			if theme.dark {
+				m.applyTheme("dark")
+			}
+			m.S.Permission = "workspace-write"
+			d := openDriver(t, m)
+			clickHit(t, d, "工作区内修改")
+			if err := d.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			clickHit(t, d, "完全权限")
+			if err := d.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			clickHit(t, d, "我已了解风险，并愿意继续")
+			if err := d.Paint(); err != nil {
+				t.Fatal(err)
+			}
+			// 让弹窗的淡入动画走完，颜色才是最终值。
+			if err := d.Advance(400 * time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			snap := d.Snapshot()
+			hit, ok := hitByLabel(snap, "启用完全权限")
+			if !ok {
+				t.Fatalf("找不到确认按钮: %v", labelValues(snap))
+			}
+			pt := gfx.Point{X: hit.Bounds.X + 10, Y: hit.Bounds.Y + hit.Bounds.Height/2}
+			fill, ok := topFillAt(snap, pt)
+			if !ok || !sameFill(fill, theme.danger) {
+				t.Fatalf("确认按钮底色 = %+v (found=%v), want 不限红 %+v", fill, ok, theme.danger)
+			}
+			text, ok := bottomLabel(snap, "启用完全权限")
+			if !ok {
+				t.Fatal("确认按钮文字没画出来")
+			}
+			if !sameRGB(text.Color, gfx.RGB24(0xffffff)) {
+				t.Fatalf("确认按钮文字颜色 = %+v, want white", text.Color)
+			}
+		})
 	}
 }
 

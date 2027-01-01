@@ -794,7 +794,7 @@ func (m *Model) composerRiskModal() {
 			m.composer.riskOpen = false
 			m.composer.riskAck = false
 		}
-		if vui.Button("启用完全权限").Small().Primary().Disabled(!m.composer.riskAck).Clicked() {
+		if vui.Button("启用完全权限").Small().Danger().ButtonRecipe(fullAccessConfirmRecipe).Disabled(!m.composer.riskAck).Clicked() {
 			m.S.SetPermission("full-access")
 			m.composer.riskOpen = false
 			m.composer.riskAck = false
